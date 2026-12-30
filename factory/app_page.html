@@ -210,35 +210,35 @@ const THEMES = [{"name": "classic", "label": "Classic", "drawing": "factory"}, {
   #wins .win { position: absolute; top: 6vh; left: 50%; transform: translateX(-50%); width: min(680px, 94vw); max-height: 86vh; background: var(--card); border: 1px solid var(--rule); border-radius: 12px; padding: 18px 22px 24px; overflow-y: auto; box-shadow: 0 18px 50px rgb(0 0 0 / .3); }
   #wins:empty { display: none; }
   #wins .win .top { display: flex; gap: 8px; align-items: center; cursor: move; user-select: none; touch-action: none; margin: -6px -8px 2px; padding: 6px 8px; border-radius: 8px; } #wins .win .top:hover { background: var(--floor); } #wins .win .top .grip { font: 500 11px var(--mono); color: var(--soft); letter-spacing: .06em; text-transform: uppercase; } #wins .win .top .x { margin-left: auto; }
-  #wins .win .hist { display: flex; gap: 12px; width: 100%; text-align: left; border: 0; border-left: 3px solid var(--rule); border-radius: 0; background: transparent; padding: 4px 0 4px 8px; font-size: 13.5px; }
-  #wins .win button.hist:hover { background: var(--floor); } #wins .win .hist .t { font: 500 12px var(--mono); color: var(--soft); white-space: nowrap; min-width: 92px; }
-  #wins .win .pager { display: flex; gap: 8px; align-items: center; margin-top: 8px; font-size: 12.5px; color: var(--soft); }
-  #wins .win h3 { font: 600 17px/1.3 var(--sans); margin: 8px 0 10px; overflow-wrap: anywhere; }
-  #wins .win .k { font: 600 11px var(--mono); text-transform: uppercase; letter-spacing: .08em; color: var(--soft); margin: 14px 0 3px; }
-  #wins .win p { margin: 0 0 6px; overflow-wrap: anywhere; } #wins .win a { color: var(--accent); }
-  #wins .win .act { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--rule); } #wins .win .act button { margin: 6px 8px 0 0; } #wins .win .act .go { background: var(--accent); color: var(--card); border-color: var(--accent); font-weight: 600; }
-  #wins .win .act textarea { display: block; width: 100%; font: inherit; color: var(--ink); background: var(--floor); border: 1px solid var(--rule); border-radius: 6px; padding: 8px; margin: 4px 0 8px; resize: vertical; }
-  #wins .win .act input[type=text] { display: block; width: 100%; font: inherit; color: var(--ink); background: var(--floor); border: 1px solid var(--rule); border-radius: 6px; padding: 8px; margin: 4px 0 8px; }
-  #wins .win .act label { display: block; font-weight: 600; margin-top: 6px; }
-  #wins .win .asked { border-left: 3px solid var(--rule); padding: 4px 0 6px 10px; margin: 0 0 10px; } #wins .win .asked .st { font-weight: 600; } #wins .win .asked a { margin-right: 12px; }
-  #wins .win .act .said { margin-top: 10px; font-weight: 600; }
-  #wins .win .talk p { white-space: pre-wrap; overflow-wrap: anywhere; } #wins .win .talk .theirs { margin-left: 0; } #wins .win .act .said.stop { color: var(--stop-ink); }
-  #wins .win ul { margin: 0 0 6px; padding-left: 20px; } #wins .win ul.theirs { padding-left: 30px; } #wins .win li { margin: 0 0 3px; overflow-wrap: anywhere; }
-  #wins .win .theirs { border-left: 3px solid var(--rule); padding-left: 10px; }
-  #wins .win .row { display: flex; gap: 8px; width: 100%; text-align: left; border: 0; border-left: 3px solid var(--rule); border-radius: 0; background: transparent; padding: 3px 0 3px 8px; }
-  #wins .win .row:hover { background: var(--floor); } #wins .win .row .n { font: 500 12.5px var(--mono); color: var(--soft); } #wins .win .row .w { margin-left: auto; font-size: 12px; color: var(--soft); white-space: nowrap; }
+  :is(#wins, #panel) .win .hist { display: flex; gap: 12px; width: 100%; text-align: left; border: 0; border-left: 3px solid var(--rule); border-radius: 0; background: transparent; padding: 4px 0 4px 8px; font-size: 13.5px; }
+  :is(#wins, #panel) .win button.hist:hover { background: var(--floor); } :is(#wins, #panel) .win .hist .t { font: 500 12px var(--mono); color: var(--soft); white-space: nowrap; min-width: 92px; }
+  :is(#wins, #panel) .win .pager { display: flex; gap: 8px; align-items: center; margin-top: 8px; font-size: 12.5px; color: var(--soft); }
+  :is(#wins, #panel) .win h3 { font: 600 17px/1.3 var(--sans); margin: 8px 0 10px; overflow-wrap: anywhere; }
+  :is(#wins, #panel) .win .k { font: 600 11px var(--mono); text-transform: uppercase; letter-spacing: .08em; color: var(--soft); margin: 14px 0 3px; }
+  :is(#wins, #panel) .win p { margin: 0 0 6px; overflow-wrap: anywhere; } :is(#wins, #panel) .win a { color: var(--accent); }
+  :is(#wins, #panel) .win .act { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--rule); } :is(#wins, #panel) .win .act button { margin: 6px 8px 0 0; } :is(#wins, #panel) .win .act .go { background: var(--accent); color: var(--card); border-color: var(--accent); font-weight: 600; }
+  :is(#wins, #panel) .win .act textarea { display: block; width: 100%; font: inherit; color: var(--ink); background: var(--floor); border: 1px solid var(--rule); border-radius: 6px; padding: 8px; margin: 4px 0 8px; resize: vertical; }
+  :is(#wins, #panel) .win .act input[type=text] { display: block; width: 100%; font: inherit; color: var(--ink); background: var(--floor); border: 1px solid var(--rule); border-radius: 6px; padding: 8px; margin: 4px 0 8px; }
+  :is(#wins, #panel) .win .act label { display: block; font-weight: 600; margin-top: 6px; }
+  :is(#wins, #panel) .win .asked { border-left: 3px solid var(--rule); padding: 4px 0 6px 10px; margin: 0 0 10px; } :is(#wins, #panel) .win .asked .st { font-weight: 600; } :is(#wins, #panel) .win .asked a { margin-right: 12px; }
+  :is(#wins, #panel) .win .act .said { margin-top: 10px; font-weight: 600; }
+  :is(#wins, #panel) .win .talk p { white-space: pre-wrap; overflow-wrap: anywhere; } :is(#wins, #panel) .win .talk .theirs { margin-left: 0; } :is(#wins, #panel) .win .act .said.stop { color: var(--stop-ink); }
+  :is(#wins, #panel) .win ul { margin: 0 0 6px; padding-left: 20px; } :is(#wins, #panel) .win ul.theirs { padding-left: 30px; } :is(#wins, #panel) .win li { margin: 0 0 3px; overflow-wrap: anywhere; }
+  :is(#wins, #panel) .win .theirs { border-left: 3px solid var(--rule); padding-left: 10px; }
+  :is(#wins, #panel) .win .row { display: flex; gap: 8px; width: 100%; text-align: left; border: 0; border-left: 3px solid var(--rule); border-radius: 0; background: transparent; padding: 3px 0 3px 8px; }
+  :is(#wins, #panel) .win .row:hover { background: var(--floor); } :is(#wins, #panel) .win .row .n { font: 500 12.5px var(--mono); color: var(--soft); } :is(#wins, #panel) .win .row .w { margin-left: auto; font-size: 12px; color: var(--soft); white-space: nowrap; }
   /* The cost window: totals, small tables, and how the cost has moved. */
-  #wins .win .tiles { display: flex; flex-wrap: wrap; gap: 10px; margin: 6px 0 4px; }
-  #wins .win .tile { flex: 1 1 150px; border: 1px solid var(--rule); border-radius: 8px; padding: 8px 12px; background: var(--floor); }
-  #wins .win .tile b { display: block; font: 700 22px/1.2 var(--sans); } #wins .win .tile span { font-size: 12.5px; color: var(--soft); }
-  #wins .win .quiet { color: var(--soft); font-size: 13px; } #wins .win .warn { background: color-mix(in srgb, var(--wait) 22%, var(--card)); border-radius: 6px; padding: 6px 10px; font-size: 13px; }
-  #wins .win .warn.stop { background: color-mix(in srgb, var(--stop) 22%, var(--card)); }
-  #wins .win .scroll { overflow-x: auto; }
-  #wins .win table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 0 0 4px; }
-  #wins .win th { font: 600 11px var(--mono); color: var(--soft); text-align: right; padding: 3px 0 3px 12px; border-bottom: 1px solid var(--rule); white-space: nowrap; }
-  #wins .win td { text-align: right; padding: 3px 0 3px 12px; border-bottom: 1px solid var(--rule); font-variant-numeric: tabular-nums; white-space: nowrap; }
-  #wins .win th:first-child, #wins .win td:first-child { text-align: left; padding-left: 0; white-space: normal; overflow-wrap: anywhere; }
-  #wins .win svg.moved { width: 100%; height: 56px; margin: 4px 0 6px; } #wins .win svg.moved rect { fill: var(--accent); } #wins .win svg.moved rect:hover { fill: var(--ink); } #wins .win svg.moved line { stroke: var(--rule); stroke-width: 1; }
+  :is(#wins, #panel) .win .tiles { display: flex; flex-wrap: wrap; gap: 10px; margin: 6px 0 4px; }
+  :is(#wins, #panel) .win .tile { flex: 1 1 150px; border: 1px solid var(--rule); border-radius: 8px; padding: 8px 12px; background: var(--floor); }
+  :is(#wins, #panel) .win .tile b { display: block; font: 700 22px/1.2 var(--sans); } :is(#wins, #panel) .win .tile span { font-size: 12.5px; color: var(--soft); }
+  :is(#wins, #panel) .win .quiet { color: var(--soft); font-size: 13px; } :is(#wins, #panel) .win .warn { background: color-mix(in srgb, var(--wait) 22%, var(--card)); border-radius: 6px; padding: 6px 10px; font-size: 13px; }
+  :is(#wins, #panel) .win .warn.stop { background: color-mix(in srgb, var(--stop) 22%, var(--card)); }
+  :is(#wins, #panel) .win .scroll { overflow-x: auto; }
+  :is(#wins, #panel) .win table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 0 0 4px; }
+  :is(#wins, #panel) .win th { font: 600 11px var(--mono); color: var(--soft); text-align: right; padding: 3px 0 3px 12px; border-bottom: 1px solid var(--rule); white-space: nowrap; }
+  :is(#wins, #panel) .win td { text-align: right; padding: 3px 0 3px 12px; border-bottom: 1px solid var(--rule); font-variant-numeric: tabular-nums; white-space: nowrap; }
+  :is(#wins, #panel) .win th:first-child, :is(#wins, #panel) .win td:first-child { text-align: left; padding-left: 0; white-space: normal; overflow-wrap: anywhere; }
+  :is(#wins, #panel) .win svg.moved { width: 100%; height: 56px; margin: 4px 0 6px; } :is(#wins, #panel) .win svg.moved rect { fill: var(--accent); } :is(#wins, #panel) .win svg.moved rect:hover { fill: var(--ink); } :is(#wins, #panel) .win svg.moved line { stroke: var(--rule); stroke-width: 1; }
   footer { color: var(--soft); font-size: 12px; padding: 4px 22px 16px; }
   .look { white-space: nowrap; margin-left: 6px; } .look select { font: inherit; color: var(--ink); background: var(--card); border: 1px solid var(--rule); border-radius: 6px; padding: 2px 6px; margin-left: 4px; }
   select:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
@@ -258,7 +258,7 @@ const THEMES = [{"name": "classic", "label": "Classic", "drawing": "factory"}, {
   [data-drawing="transit"] .unattended strong { color: var(--tr-board-ink); }
   [data-drawing="transit"] .next { margin: 10px 64px 0; }
   [data-drawing="transit"] .notice { margin: 10px 64px 0; background: var(--card); border: 1px solid var(--rule); } [data-drawing="transit"] .notice.stop { border-left: 4px solid var(--ink); font-weight: 500; }
-  [data-drawing="transit"] #wins .win .warn, [data-drawing="transit"] #wins .win .warn.stop { background: var(--floor); border: 1px solid var(--rule); }
+  [data-drawing="transit"] :is(#wins, #panel) .win .warn, [data-drawing="transit"] :is(#wins, #panel) .win .warn.stop { background: var(--floor); border: 1px solid var(--rule); }
   [data-drawing="transit"] #stage { padding: 0; }
   .tr-frame { position: relative; } .tr-wrap { overflow-x: auto; overflow-y: hidden; }
   .tr-frame.tr-more-right .tr-wrap { mask-image: linear-gradient(to right, black calc(100% - 56px), transparent); } .tr-frame.tr-more-left .tr-wrap { mask-image: linear-gradient(to left, black calc(100% - 56px), transparent); }
@@ -340,14 +340,50 @@ const THEMES = [{"name": "classic", "label": "Classic", "drawing": "factory"}, {
   #star { display: flex; align-items: center; justify-content: space-between; gap: 12px; max-width: 560px; margin: 18px auto 6px; padding: 10px 14px;
     background: var(--card); border: 1px solid var(--rule); border-radius: 10px; font-size: 13px; color: var(--soft); }
   #star p { margin: 0; } #star a { color: var(--accent); } #star button { font-size: 13px; padding: 4px 10px; flex: none; }
+  /* THE SHELL: a menu down the left (the project, then its sections) and one working area. On a narrow screen the menu
+     folds away behind "Menu". The floor's drawing is one section; the windows that were opened over it (requests, the
+     merge, the cost) are sections of their own, each with its own address: #OWNER/REPO/SECTION. */
+  .shell { display: grid; grid-template-columns: 236px minmax(0, 1fr); min-height: 100vh; }
+  #rail { position: sticky; top: 0; align-self: start; height: 100vh; overflow-y: auto; border-right: 1px solid var(--rule); background: var(--card); padding: 16px 12px 24px; display: flex; flex-direction: column; gap: 14px; }
+  #rail h1 { font: 600 16px/1.25 var(--sans); padding: 0 6px; }
+  #rail .pick { display: flex; flex-direction: column; gap: 4px; padding: 0 6px; }
+  #rail .pick .k { font: 600 11px var(--mono); text-transform: uppercase; letter-spacing: .08em; color: var(--soft); }
+  #rail select.project { margin: 0; width: 100% !important; border-color: var(--rule); background: var(--floor); padding: 5px 6px; }
+  #rail .project { overflow-wrap: anywhere; }
+  #sections { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+  #sections a { display: block; padding: 7px 10px; border-radius: 7px; color: var(--ink); text-decoration: none; font-size: 14px; }
+  #sections a:hover { background: var(--floor); } #sections a[aria-current="page"] { background: color-mix(in srgb, var(--accent) 14%, var(--card)); color: var(--accent); font-weight: 600; }
+  #sections a:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  body:not(.ready) #sections { display: none; }
+  #work { min-width: 0; }
+  #menu { display: none; }
+  #cost, #ask { display: none !important; }      /* (v0.137.0) "Numbers and cost" and "Requests" in the menu are the way there now */
+  #panel { padding: 6px 22px 24px; } #panel:empty { display: none; }
+  #panel .win { position: static; transform: none; width: auto; max-width: 920px; max-height: none; margin: 0 !important; background: var(--card); border: 1px solid var(--rule); border-radius: 12px; padding: 18px 22px 24px; overflow: visible; box-shadow: none; }
+  #panel .win > h3 { font-size: 20px; margin-top: 0; }
+  body:not([data-section="floor"]) :is(#stage, #key, #history, #transit-below, #logbox, #next) { display: none !important; }
+  @media (max-width: 760px) {
+    .shell { grid-template-columns: minmax(0, 1fr); }
+    #rail { position: fixed; inset: 0 auto 0 0; width: min(300px, 86vw); z-index: 45; transform: translateX(-105%); transition: transform .18s ease; box-shadow: 0 0 40px rgb(0 0 0 / .3); }
+    body.menu-open #rail { transform: none; }
+    #menu { display: inline-block; }
+    #panel { padding: 6px 10px 24px; } #panel .win { padding: 14px 14px 20px; }
+  }
+  @media (prefers-reduced-motion: reduce) { #rail { transition: none; } }
   #star[hidden], #signin:not([hidden]) ~ #star, #nofloor:not([hidden]) ~ #star, #looking:not([hidden]) ~ #star, #notsetup:not([hidden]) ~ #star { display: none; }
 </style>
 </head>
 <body>
 <div id="unattended" class="unattended" role="alert" hidden><strong>Unattended mode is on</strong><span id="unattended-said"></span></div>
-<header>
+<div class="shell">
+<nav id="rail" aria-label="Your factory">
   <h1>Open Factory Floor</h1>
-  <span class="project" id="project" title="Your project's factory floor"></span><select class="project" id="floors" hidden aria-label="Your project's factory floor" title="Choose a project to see it."></select><button id="floors-more" type="button" hidden title="Lists more of the projects open to you here.">Show more projects</button><span id="floors-said" role="status" hidden></span>
+  <div class="pick"><span class="k">Project</span><span class="project" id="project" title="Your project's factory floor"></span><select class="project" id="floors" hidden aria-label="Your project's factory floor" title="Choose a project to see it."></select><button id="floors-more" type="button" hidden title="Lists more of the projects open to you here.">Show more projects</button><span id="floors-said" role="status" hidden></span></div>
+  <ul id="sections"></ul>
+</nav>
+<div id="work">
+<header>
+  <button id="menu" type="button" aria-controls="rail" aria-expanded="false">Menu</button>
   <span class="meta"><span id="who"></span><span id="showing" hidden></span><span id="asof"></span><span id="auto" hidden><label for="auto-on" title="While this tab is in front, the page asks for the newest reading by itself every five minutes, as pressing “Read again” would, and stops after eight hours with nobody at it. Kept in this browser only."><input type="checkbox" id="auto-on" checked> Update by itself</label> <span id="auto-said" role="status"></span></span><button id="refresh" type="button" title="Reads today's work from GitHub again. Each reading uses some of your hourly GitHub allowance.">Read again</button><button id="cost" type="button" hidden title="What this factory cost to run over the last seven days, at list price. Working it out asks GitHub several hundred questions, so it is done only when you ask, and kept for an hour.">Cost</button><button id="ask" type="button" hidden title="Ask the builder for a change to this project, in your own words, and see where your requests stand.">Request</button></span>
 </header>
 <div id="notices"></div>
@@ -400,9 +436,12 @@ const THEMES = [{"name": "classic", "label": "Classic", "drawing": "factory"}, {
 </div>
 <section id="transit-below" hidden></section>
 <section id="logbox" hidden><h2>The history, to read</h2><ol id="log"></ol></section>
+<div id="panel"></div>
 <div id="shade" hidden></div>
 <div id="wins"></div>
 <aside id="star" class="star" hidden aria-label="A request"><p>Enjoying Open Factory Floor? <a href="https://github.com/openfactoryfloor/factory" target="_blank" rel="noopener noreferrer">Give us a star on GitHub</a> to let us know.</p><button id="star-dismiss" type="button">Dismiss</button></aside>
+</div>
+</div>
 <footer><span id="foot">Read only: this page looks and changes nothing.</span> Titles and review notes are other people's words, shown as written. <span class="look"><label for="theme">Theme</label> <select id="theme" title="How this page looks to you, kept in this browser only."></select></span></footer>
 <script>
 "use strict";
@@ -417,6 +456,9 @@ const short = (text, n) => { text = String(text || ""); return text.length > n ?
 const BELT = 232, BT = 36, TOP = 64, CW = 34, CH = 20, PACE = 620;    // PACE: how fast a crate rides a belt, in pixels a second
 const reduced = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 let shape = null, state = null, past = null, project = null, at = null, playing = false, reading = false, running = 0, speed = 1, W = 1400, G = {};
+// The sections a project's floor has (the menu down the left), and which one is shown: #OWNER/REPO/SECTION.
+const SECTION_IDS = ["floor", "requests", "changes", "releases", "numbers", "settings"];
+let section = "floor", sectionHost = null;
 let fits = true, svg = null, crateLayer = null, outText = null, unsureText = null, crates = new Map(), where = new Map(), spots = {}, arms = {}, lamps = {}, counts = {};
 
 /* ── the theme ──────────────────────────────────────────────────────────────── */
@@ -508,6 +550,7 @@ function reveal(d) {
   if (box.top < 12) host.scrollTop += box.top - 12; else if (box.bottom > window.innerHeight - 12) host.scrollTop += Math.min(box.top - 12, box.bottom - window.innerHeight + 12);
 }
 function closeWin(d) {
+  if (d.parentElement && d.parentElement.id === "panel") return showSection(section);      // a section's own "Cancel": the section afresh
   d.remove();
   const left = wins();
   if (!left.length) document.getElementById("shade").hidden = true; else { const top = left[left.length - 1], x = top.querySelector(".x"); if (x) x.focus({preventScroll: true}); reveal(top); }
@@ -517,13 +560,15 @@ function closeAll() { for (const d of wins()) d.remove(); document.getElementByI
 function drawer(title, rows, url, list, action, place) {
   place = place || nextPlace; nextPlace = null;
   if (!deeper) closeAll();
-  const n = wins().length, d = el("aside", "win");
-  d.setAttribute("role", "dialog"); d.setAttribute("aria-modal", "true"); d.setAttribute("aria-label", title);
+  // A section's own panel lies in the working area, in place of the one before; anything opened from inside it is a
+  // window over it, as from the floor.
+  const inSection = sectionHost && !deeper, n = wins().length, d = el(inSection ? "section" : "aside", "win");
+  if (inSection) d.setAttribute("aria-label", title); else { d.setAttribute("role", "dialog"); d.setAttribute("aria-modal", "true"); d.setAttribute("aria-label", title); }
   // Each lies lower than every one under it, so no window ever lies over another's top bar and Close; the step to
   // the left starts again every sixth. A pile taller than the browser window scrolls (the layer they lie in does).
   d.style.marginTop = n * 48 + "px"; d.style.marginLeft = (window.innerWidth < 920 ? 0 : (n % 6) * -22) + "px";
   const close = el("button", "x", "Close"), bar = el("div", "top"); close.type = "button"; close.addEventListener("click", () => closeWin(d));
-  add(d, add(bar, el("span", "grip", n ? "drag to move aside" : ""), close), el("h3", null, title));
+  if (inSection) d.append(el("h3", null, title)); else add(d, add(bar, el("span", "grip", n ? "drag to move aside" : ""), close), el("h3", null, title));
   // Dragged by its top bar, to see the one underneath.
   bar.addEventListener("pointerdown", e => {
     if (e.target.closest("button")) return;
@@ -599,6 +644,7 @@ function drawer(title, rows, url, list, action, place) {
     }
     d.append(box);
   } else if (list && list.note) d.append(el("p", "theirs", list.note));
+  if (inSection) { sectionHost.replaceChildren(d); return d; }
   document.getElementById("wins").append(d); document.getElementById("shade").hidden = false; close.focus({preventScroll: true}); reveal(d);
   return d;
 }
@@ -688,8 +734,8 @@ function fillCost(box, got, wrong) {
     box.append(el("p", "quiet", "Each row is one report: the days up to that date, so neighbouring rows overlap. One is kept for each day a report was made, the last ninety." + (kept.length === 1 ? " The history begins with this one." : "")));
   }
 }
-function showCost() {
-  const d = drawer("What this factory cost to run", []), box = el("div");
+function showCost(rows) {
+  const d = drawer(rows ? "Numbers and cost" : "What this factory cost to run", rows || []), box = el("div");
   d.append(box);
   fillCost(box, {working: true});
   let tries = 0;
@@ -704,7 +750,7 @@ function showCost() {
   };
   ask();
 }
-document.getElementById("cost").addEventListener("click", showCost);
+document.getElementById("cost").addEventListener("click", () => goSection("numbers"));
 // THE REQUEST PAGE: ask the builder for a change in your own words, and see where your requests stand. Sent as you,
 // with your own GitHub access (the server checks that GitHub lets you write to the project, every time). Your list is
 // asked of this page's server again every two minutes, only while this window is open, the tab is in front, and one
@@ -928,7 +974,7 @@ function showAsk() {
   top.append(el("p", "quiet", "Reading your requests…"));
   read();
 }
-document.getElementById("ask").addEventListener("click", showAsk);
+document.getElementById("ask").addEventListener("click", () => goSection("requests"));
 document.addEventListener("keydown", e => {
   // While windows are open, Tab moves among the things in the one on top and does not wander onto the floor behind.
   const open = wins();
@@ -3016,7 +3062,14 @@ let floors = [], floorNote = "", me = null, endedWhy = "";
 const recall = () => { try { return localStorage.getItem("factory.floor") || ""; } catch (e) { return ""; } };
 const remember = name => { try { if (name) localStorage.setItem("factory.floor", name); else localStorage.removeItem("factory.floor"); } catch (e) { /* a browser that keeps nothing: the address still says which */ } };
 const briefly = (key, value) => { try { if (value === undefined) { const was = sessionStorage.getItem(key); sessionStorage.removeItem(key); return was; } sessionStorage.setItem(key, value); } catch (e) { /* said or not, the page goes on */ } return null; };
-function named() { let name = ""; try { name = decodeURIComponent(location.hash.slice(1)); } catch (e) { /* not a name */ } return FLOOR.test(name) ? name : ""; }
+function hashParts() {
+  // #OWNER/REPO, or #OWNER/REPO/SECTION: the project, and which of its sections is shown (the floor when none is named).
+  let name = ""; try { name = decodeURIComponent(location.hash.slice(1)); } catch (e) { /* not a name */ }
+  const bits = name.split("/"), last = bits.length === 3 && SECTION_IDS.includes(bits[2]) ? bits.pop() : "";
+  name = bits.join("/");
+  return {name: FLOOR.test(name) ? name : "", section: last};
+}
+function named() { return hashParts().name; }
 function goToFloor(name) { remember(name); history.replaceState(null, "", "#" + name); location.reload(); }
 function chooserWidth(pick) {
   // As wide as the name chosen, not as the longest name in its list, so that its arrow stays beside the name. A
@@ -3036,6 +3089,7 @@ function chooseFloor() {
   listFloors();
   if (floors.length < 2) { if (asked && asked !== project) history.replaceState(null, "", location.pathname + location.search); return; }
   remember(project); history.replaceState(null, "", "#" + project);
+  if (section !== "floor") history.replaceState(null, "", address(section));      // and the section the address named, kept
 }
 function listFloors() {
   // The floors loaded so far: one is named, two or more are a chooser. "Show more projects" is there while the
@@ -3044,7 +3098,10 @@ function listFloors() {
   label.textContent = project;
   if (floors.length >= 2) {
     label.hidden = true; pick.hidden = false;
-    pick.replaceChildren(...floors.map(f => { const o = el("option", null, f.id); o.value = f.id; o.selected = f.id === project; return o; }));
+    const options = floors.map(f => { const o = el("option", null, f.id); o.value = f.id; o.selected = f.id === project; return o; });
+    // (v0.137.0) grouped by the account that owns them, where there are several: the owner's name as the group's label, as text
+    const owners = [...new Set(floors.map(f => f.id.split("/")[0]))];
+    pick.replaceChildren(...(owners.length < 2 ? options : owners.map(owner => { const g = el("optgroup"); g.label = owner; g.append(...options.filter(o => o.value.split("/")[0] === owner)); return g; })));
     chooserWidth(pick);
   }
   document.getElementById("floors-more").hidden = !floorsNext;
@@ -3144,6 +3201,8 @@ async function linkedFloor() {
   } catch (e) { if (e.signIn) throw e; /* not open to you, or not just now: chooseFloor says so */ }
 }
 window.addEventListener("hashchange", () => { const name = named(); if (name && name !== project) location.reload(); });
+// The back button, and an address typed in for the same project: its section, in place.
+window.addEventListener("popstate", () => { const {name, section: wanted} = hashParts(); if (!name || name === project) showSection(wanted || "floor"); });
 // The floor being looked at has stopped being open to this person (GitHub says so now), while they are still
 // signed in: the page starts afresh, on another floor of theirs if there is one.
 async function closedToMe() {
@@ -3293,6 +3352,7 @@ async function read(again) {
       : state.hoppers && state.hoppers.cut_short ? "This project has more waiting requests than were read: the hoppers show the first of them." : floorNote, !!state.reading_failed);
     floorNote = "";
     stamp(); writeLog(); snap(); document.getElementById("cost").hidden = false; document.getElementById("ask").hidden = false;
+    document.body.classList.add("ready"); showSection(section);
     if (state.reading) { tries = 0; lookBegan = Date.now(); newer = setTimeout(lookForNewer, waitFor(0)); }
   } catch (e) {
     if (e.signIn) askToSignIn(); else if (e.noFloor) noFloor(); else if (e.notSetUp) notSetUp(e.guide);
@@ -3685,6 +3745,73 @@ startLoading();
 // It reads when it opens, when you press "Read again", after you decide something, and by itself every five minutes
 // while its tab is in front ("reading again by itself", above). One reading of a busy project is several hundred
 // requests of your hourly GitHub allowance, most of them "not modified" and free; never more than one in five minutes.
+/* ── the sections ───────────────────────────────────────────────────────────── */
+// Each section shows what the floor already shows, in its own place: nothing here asks GitHub anything the floor did not
+// already ask, and every button that decides is the same one, with the same checks behind it, as in the windows.
+const MERGE_SAID = {"nothing": "A person merges every change.", "ordinary": "Ordinary changes merge by themselves once their tests and review pass; risky ones wait for a person.",
+  "everything": "Every change that passes its tests and review merges by itself; the release gate still holds what it is told to."};
+function sectionFloor() { return null; }
+function sectionRequests() {
+  if (document.getElementById("ask").hidden) return drawer("Requests", [["Not here", "Requests can be sent from a project's factory floor once it has been read. Sign in, or read the floor again."]]);
+  return showAsk();
+}
+function sectionChanges() {
+  const open = ((state && state.open) || []).slice().sort((a, b) => (b.stands === "ready") - (a.stands === "ready") || b.number - a.number);
+  return drawer("Changes", WINDOWS.merge("factory").concat(numberRows()), null,
+    {title: "Open changes", items: open.map(c => ({number: c.number, title: c.title, waited: null, open: () => openChange(c)})), note: open.length ? null : "No change is open."}, null, "merge");
+}
+function sectionReleases() {
+  const lines = (shape && shape.lines) || [], rows = [];
+  if (shape && shape.lines_error) rows.push(["The release lines", "The factory file's lines cannot be used: " + short(shape.lines_error, 150)]);
+  if (!lines.length && !(shape && shape.lines_error)) rows.push(["The release lines", "This factory names no release lines yet."]);
+  for (const line of lines) rows.push(["Line “" + line.id + "”", lineNow(line.id)]);
+  const gated = lines.map(line => ({line, st: (line.stations || []).find(s => s.kind === "gate")})).filter(x => x.st);
+  return drawer("Releases", rows, null, gated.length ? {title: "Gates", items: gated.map(({line, st}) => ({label: line.id, title: "The gate on “" + line.id + "”", open: () => openGate(line, st)}))} : null);
+}
+function sectionNumbers() { return document.getElementById("cost").hidden ? drawer("Numbers and cost", numberRows()) : showCost(numberRows()); }
+function sectionSettings() {
+  const b = (shape && shape.builder) || null, rows = [["What this is", "What the project's factory file says, read only. To change it, change factory.yml in a pull request, which is reviewed like any other change."]];
+  if (shape) {
+    rows.push(["How changes merge", MERGE_SAID[shape.merge_by_itself] || "As GitHub's rules for the project say: the factory merges nothing by itself."]);
+    if (shape.branch) rows.push(["Main branch", shape.branch]);
+    rows.push(["Risk areas", (shape.risk_areas || []).map(a => a.area + (a.why ? ": " + a.why : "")), true]);
+    rows.push(["Release lines", (shape.lines || []).map(l => l.id + (l.unattended ? " (releases by itself unless held)" : " (a person starts every release)"))]);
+    rows.push(["Hoppers", (shape.hoppers || []).map(h => h.id + " (label “" + h.label + "”" + (h.pick_up === "agent" ? ", built by the builder" : ", picked up by a person") + ")")]);
+    if (b) {
+      rows.push(["The builder", "Works on at most " + plural(b.at_once, "change") + " at a time" + (b.go ? "; the go-ahead label is “" + b.go + "”" : "") + "."]);
+      rows.push(["The builder's check", b.check ? "Each built change is checked before it is opened, as the factory file says." : "Not set: a built change goes straight to the project's own tests."]);
+      rows.push(["Pictures", b.show ? "Each built change carries before and after pictures, as the factory file says." : "Not set."]);
+    }
+    if (shape.hoppers_error) rows.push(["Hoppers", "The factory file's hoppers cannot be used: " + short(shape.hoppers_error, 150)]);
+  }
+  return drawer("Project settings", rows);
+}
+const SECTIONS = [{id: "floor", label: "Floor", show: sectionFloor}, {id: "requests", label: "Requests", show: sectionRequests}, {id: "changes", label: "Changes", show: sectionChanges},
+  {id: "releases", label: "Releases", show: sectionReleases}, {id: "numbers", label: "Numbers and cost", show: sectionNumbers}, {id: "settings", label: "Project settings", show: sectionSettings}];
+function address(s) { return "#" + project + (s && s !== "floor" ? "/" + s : ""); }
+function goSection(s) {
+  document.body.classList.remove("menu-open"); document.getElementById("menu").setAttribute("aria-expanded", "false");
+  if (s !== section && project) history.pushState(null, "", address(s));      // its own address: a link to it, and the back button, work
+  showSection(s);
+}
+function listSections() {
+  const list = document.getElementById("sections");
+  list.replaceChildren(...SECTIONS.map(s => { const a = el("a", null, s.label); a.href = address(s.id); if (s.id === section) a.setAttribute("aria-current", "page"); a.addEventListener("click", e => { e.preventDefault(); goSection(s.id); }); return add(el("li"), a); }));
+}
+function showSection(s) {
+  section = SECTIONS.some(x => x.id === s) ? s : "floor";
+  document.body.dataset.section = section;
+  const panel = document.getElementById("panel");
+  closeAll(); panel.replaceChildren();
+  if (project) listSections();
+  if (section === "floor" || !document.body.classList.contains("ready")) return;
+  sectionHost = panel;
+  try { SECTIONS.find(x => x.id === section).show(); } finally { sectionHost = null; }
+  window.scrollTo(0, 0);
+}
+document.getElementById("menu").addEventListener("click", () => { const open = document.body.classList.toggle("menu-open"); document.getElementById("menu").setAttribute("aria-expanded", String(open)); });
+document.addEventListener("keydown", e => { if (e.key === "Escape" && document.body.classList.contains("menu-open")) { document.body.classList.remove("menu-open"); document.getElementById("menu").setAttribute("aria-expanded", "false"); } });
+section = hashParts().section || "floor"; document.body.dataset.section = section;
 </script>
 </body>
 </html>

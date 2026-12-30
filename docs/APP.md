@@ -14,6 +14,19 @@ Without `--repo` it takes `GITHUB_REPOSITORY`, or the `origin` of the checkout i
 
 ## What you see
 
+**A menu down the left, and one working area** (from 0.137.0). At the top of the menu is the project, or a chooser of your projects grouped by their owner, then the project's sections:
+
+| Section | What it holds |
+|---|---|
+| Floor | The drawing of the factory, below, with its history and its key |
+| Requests | Ask the builder for a change in your own words, and see where your requests stand ([the Request page](REQUESTS.md)): what was the "Request" window |
+| Changes | Every open change, the ones that have passed first, and the numbers for merged changes: what was the merge's window. A change opens over it, with its own buttons |
+| Releases | Where each release line stands, and each gate: a held release can be started from the gate, as before |
+| Numbers and cost | How the factory is doing, and what it cost to run over the last seven days, worked out only when you open it: what was the "Cost" window |
+| Project settings | What the project's factory file says (how changes merge, the risk areas, the release lines, the hoppers, the builder, its check and its pictures), read only. A setting is changed in `factory.yml`, in a pull request, which is reviewed like any other change |
+
+Each section has its own address, `#OWNER/REPO/SECTION` (`requests`, `changes`, `releases`, `numbers`, `settings`; the floor has none), so a section can be linked and the back button goes back through them. On a narrow screen the menu folds away behind "Menu". Nothing here asks GitHub anything the floor did not already ask: each section shows what the floor's readings already hold, and every button that decides is the same one, with the same checks behind it.
+
 **While it loads** (from 0.105.0), every part of the page is already in its place, at about its size: the drawing, the playback bar, "Needs a person", the key and the history to read. What has not come yet is a quiet grey placeholder that pulses gently (and stands still if your device asks for less motion), never a number; the key is there at once. Each part fills in where it stands as its reading arrives: the factory's shape first, then today's work, then the history. If a reading fails, the page says so in its usual words and nothing is left waiting. A screen reader hears the one line that says what is being read.
 
 **A red band at the top, when [unattended mode](UNATTENDED.md) is on.** It says the mode is on, who acknowledged it and when, and that nothing waits for a person. It is in every theme and every way the app is hosted, and it cannot be closed: it goes when the mode is turned off. The history says which passes and releases were made with no person because of it.

@@ -269,6 +269,38 @@ const THEMES = [{"name": "classic", "label": "Classic", "drawing": "factory"}, {
   body:not(.ready) #sections { display: none; }
   #work { min-width: 0; }
   #menu { display: none; }
+  /* (v0.139.0) No bar across the working area: on a phone, "Menu" and where you are; the rest is in the menu's foot. */
+  #topbar { display: none; align-items: center; gap: 10px; padding: 10px 10px 0; } #topbar #where { font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  /* The foot of the menu: one quiet line about the reading, then the account, with a small menu for signing out, the
+     theme and updating by itself. */
+  #rail .pick:has(#project:empty):has(#project-pick[hidden]) { display: none; }      /* no project yet (signed out): no empty box */
+  #railfoot { margin-top: auto; border-top: 1px solid var(--rule); padding: 10px 6px 0; display: flex; flex-direction: column; gap: 8px; }
+  #rail #railfoot .meta { margin: 0; display: flex; flex-wrap: wrap; gap: 2px 6px; align-items: baseline; justify-content: flex-start; font-size: 12px; color: var(--soft); }
+  #rail #railfoot .meta #asof:not(:empty)::after { content: " ·"; }
+  #rail #railfoot .textbtn { min-height: 0; padding: 0; border: 0; background: none; color: var(--accent); font: inherit; text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
+  #railfoot .account { position: relative; display: flex; align-items: center; gap: 8px; min-width: 0; }
+  #railfoot .badge { width: 26px; height: 26px; border-radius: 6px; background: var(--plate); color: var(--plate-ink); display: grid; place-items: center; font: 600 11px var(--mono); flex: none; }
+  #railfoot .badge:empty { display: none; }
+  #railfoot .whois { flex: 1; min-width: 0; display: flex; flex-direction: column; } #railfoot .whois b { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #railfoot .whois b:empty { display: none; } #railfoot .whois #who, #railfoot #foot-out { color: var(--soft); font-size: 12px; } #railfoot .whois #who:empty { display: none; }
+  #rail #railfoot #acct { flex: none; min-height: 0; padding: 2px 8px; border: 1px solid var(--rule); border-radius: 6px; background: var(--card); color: var(--ink); font: 600 14px/1 var(--sans); cursor: pointer; }
+  #acct-pop { position: absolute; left: 0; right: 0; bottom: calc(100% + 6px); z-index: 25; display: flex; flex-direction: column; gap: 10px; padding: 10px 12px; background: var(--card);
+    border: 1px solid var(--rule); border-radius: 8px; box-shadow: 0 8px 24px color-mix(in srgb, var(--ink) 16%, transparent); font-size: 13px; }
+  #acct-pop[hidden] { display: none; } #acct-pop #signout-place:empty { display: none; } #acct-pop button { align-self: flex-start; padding: 4px 10px; font-size: 13px; min-height: 0; }
+  #acct-pop #auto { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 2px 6px; } #acct-pop .look select { font-size: 13px; }
+  /* The picker: a button with the choice and a chevron, and its list directly under it, inside the menu. */
+  .picker { position: relative; }
+  .pick-btn { width: 100%; display: flex; align-items: center; gap: 8px; background: var(--floor); border: 1px solid var(--rule); border-radius: 8px; padding: 8px 10px; text-align: left; color: var(--ink); font: 600 14px var(--sans); cursor: pointer; }
+  .pick-btn .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .pick-btn .chev { color: var(--soft); font-size: 11px; }
+  .pick-btn:focus-visible, .pick-option:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .pick-list { position: absolute; left: 0; right: 0; top: calc(100% + 4px); z-index: 20; margin: 0; padding: 4px; list-style: none; background: var(--card); border: 1px solid var(--rule); border-radius: 8px;
+    box-shadow: 0 8px 24px color-mix(in srgb, var(--ink) 16%, transparent); max-height: 280px; overflow: auto; }
+  .pick-option { display: flex; gap: 8px; align-items: center; border-radius: 6px; padding: 7px 8px; cursor: pointer; font-size: 14px; }
+  .pick-option .name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+  .pick-option:hover, .pick-option:focus, .pick-option[aria-selected="true"] { background: color-mix(in srgb, var(--ink) 8%, var(--card)); outline: none; }
+  .pick-option[aria-selected="true"] .name { font-weight: 600; }
+  .pick-group { font: 500 11px var(--mono); color: var(--soft); text-transform: uppercase; letter-spacing: .06em; padding: 8px 8px 2px; }
+  .picker .count { margin-left: auto; font: 500 11px var(--mono); border-radius: 999px; padding: 1px 7px; background: color-mix(in srgb, var(--wait) 22%, var(--card)); color: var(--wait-ink); }
   #cost, #ask { display: none !important; }      /* (v0.138.0) "Numbers and cost" and "Requests" in the menu are the way there now */
   #panel { padding: 6px 22px 24px; } #panel:empty { display: none; }
   #panel { display: flex; flex-direction: column; gap: 16px; max-width: 1040px; }
@@ -303,17 +335,16 @@ const THEMES = [{"name": "classic", "label": "Classic", "drawing": "factory"}, {
   .s-opt.on { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); } .s-opt.on .dot { border-color: var(--accent); background: radial-gradient(var(--accent) 45%, transparent 50%); }
   #floorhead, #waiting { margin: 0 22px; max-width: 1040px; } #floorhead { margin-top: 14px; } #waiting { margin-top: 12px; margin-bottom: 8px; } #floorhead:empty, #waiting:empty { display: none; }
   body:not([data-section="floor"]) :is(#stage, #key, #history, #transit-below, #logbox, #next, #floorhead, #waiting) { display: none !important; }
-  @media (max-width: 760px) {
+  @media (max-width: 1100px) {      /* (v0.139.0) the menu folds away below 1100px: the floor has the whole width */
     .shell { grid-template-columns: minmax(0, 1fr); }
     #rail { position: fixed; inset: 0 auto 0 0; width: min(300px, 86vw); z-index: 45; transform: translateX(-105%); transition: transform .18s ease; box-shadow: 0 0 40px rgb(0 0 0 / .3); }
     body.menu-open #rail { transform: none; }
     #menu { display: inline-block; }
+    #topbar { display: flex; }
+  }
+  @media (max-width: 760px) {
     #panel { padding: 6px 10px 24px; } :is(#panel .win, .s-card) { padding: 14px; } #floorhead, #waiting { margin-left: 10px; margin-right: 10px; }
     .s-row, .s-two { grid-template-columns: minmax(0, 1fr); }
-    /* The header's working controls on one compact line beside "Menu", so the section's heading is near the top. */
-    #work > header { flex-wrap: nowrap; align-items: center; gap: 8px; padding: 8px 10px; }
-    #work > header .meta { flex: 1 1 auto; min-width: 0; flex-wrap: nowrap; justify-content: flex-start; gap: 8px; overflow-x: auto; white-space: nowrap; font-size: 12px; scrollbar-width: none; }
-    #work > header .meta button { padding: 4px 8px; font-size: 12px; flex: none; }
   }
   @media (prefers-reduced-motion: reduce) { #rail { transition: none; } }
   /* The Transit drawing (a theme that names it puts on data-drawing="transit"). Its colours are its theme's tokens. */
@@ -332,6 +363,23 @@ const THEMES = [{"name": "classic", "label": "Classic", "drawing": "factory"}, {
   [data-drawing="transit"] :is(#wins, #panel) .win .warn, [data-drawing="transit"] :is(#wins, #panel) .win .warn.stop { background: var(--floor); border: 1px solid var(--rule); }
   [data-drawing="transit"] #stage { padding: 0; }
   .tr-frame { position: relative; } .tr-wrap { overflow-x: auto; overflow-y: hidden; }
+  .tr-frame.tr-fitted .tr-wrap { overflow: hidden; mask-image: none !important; } .tr-frame.tr-fitted .tr-scroll { display: none !important; }
+  /* Laid out down the page where the map would be too small to read: each place under the last, with its number. */
+  .tr-frame.tr-down .tr-wrap, .tr-frame.tr-down .tr-scroll { display: none !important; }
+  /* On a phone the map runs down the page: the main line down the left in its colour, each place a stop on it with its
+     number in the ring (amber where a person is needed), and each release line a branch off it, in its own colour. */
+  .tr-column { display: flex; flex-direction: column; gap: 0; padding: 4px 0 8px 8px; }
+  .tr-cgroup { position: relative; border-left: 8px solid var(--tr-line-main); margin-left: 14px; padding: 4px 0 10px 22px; }
+  .tr-cgroup.tr-in { border-left-color: var(--rule); border-left-style: dotted; }
+  .tr-cgroup.tr-branch { margin-left: 44px; border-top-left-radius: 22px; margin-top: 6px; }
+  .tr-cgroup.tr-branch::before { content: ""; position: absolute; left: -38px; top: -6px; width: 30px; height: 22px; border-bottom: 8px solid; border-left: 8px solid; border-bottom-left-radius: 22px; border-color: inherit; }
+  .tr-cgroup h3 { margin: 0 0 4px; font: 600 11px var(--mono); text-transform: uppercase; letter-spacing: .06em; color: var(--soft); }
+  .tr-crow { display: flex; align-items: center; gap: 10px; padding: 4px 0; }
+  .tr-cnum { flex: none; margin-left: -42px; width: 32px; height: 32px; border-radius: 50%; border: 4px solid var(--ink); background: var(--card); display: grid; place-items: center; font: 600 12px var(--mono); color: var(--ink); box-sizing: border-box; }
+  .tr-cnum.hold { border-color: var(--wait); background: color-mix(in srgb, var(--wait) 30%, var(--card)); }
+  .tr-in .tr-cnum { border-radius: 4px; background: var(--plate); color: var(--plate-ink); border-color: var(--plate); }
+  .tr-column .tr-label, .tr-column .tr-label * { text-align: left !important; }
+  .tr-column .tr-label { position: static !important; left: auto !important; top: auto !important; width: auto !important; height: auto !important; align-items: flex-start !important; justify-content: flex-start !important; flex: 1; min-width: 0; }
   .tr-frame.tr-more-right .tr-wrap { mask-image: linear-gradient(to right, black calc(100% - 56px), transparent); } .tr-frame.tr-more-left .tr-wrap { mask-image: linear-gradient(to left, black calc(100% - 56px), transparent); }
   .tr-frame.tr-more-left.tr-more-right .tr-wrap { mask-image: linear-gradient(to right, transparent, black 56px, black calc(100% - 56px), transparent); }
   .tr-scroll { position: absolute; top: 2px; z-index: 4; width: 44px; height: 44px; border-radius: 22px; padding: 0; font: 600 22px/1 var(--sans); background: var(--card); border: 1px solid var(--rule); box-shadow: 0 2px 8px rgb(0 0 0 / .3); }
@@ -396,7 +444,7 @@ const THEMES = [{"name": "classic", "label": "Classic", "drawing": "factory"}, {
   .tr-rows li.tr-on { color: var(--tr-board-person); font-weight: 600; }
   .tr-board-note { margin: 12px 0 0; font-size: 12.5px; color: var(--tr-board-soft); }
   .tr-key { background: var(--tr-panel); border: 1px solid var(--rule); border-radius: 12px; padding: 14px 24px; color: var(--ink); font-size: 13px; }
-  .tr-key h2 { font: 600 16px var(--sans); margin: 0 0 6px; } .tr-key-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(270px, 1fr)); gap: 2px 24px; }
+  .tr-key h2 { font: 600 16px var(--sans); margin: 0 0 6px; } .tr-key-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(270px, 100%), 1fr)); gap: 2px 24px; }
   .tr-key-grid div { display: flex; align-items: center; gap: 12px; } .tr-sw { width: 28px; height: 28px; flex: none; margin: 0; }
 
   .tr-sw.tr-ring circle { stroke-width: 3; } .tr-loop-k { stroke: var(--stop); stroke-width: 3; stroke-dasharray: 6 4; fill: none; }
@@ -419,14 +467,16 @@ const THEMES = [{"name": "classic", "label": "Classic", "drawing": "factory"}, {
 <div class="shell">
 <nav id="rail" aria-label="Your factory">
   <h1>Open Factory Floor</h1>
-  <div class="pick"><span class="k">Project</span><span class="project" id="project" title="Your project's factory floor"></span><select class="project" id="floors" hidden aria-label="Your project's factory floor" title="Choose a project to see it."></select><button id="floors-more" type="button" hidden title="Lists more of the projects open to you here.">Show more projects</button><span id="floors-said" role="status" hidden></span></div>
+  <div class="pick"><span class="k" id="project-k">Project</span><div class="picker" id="project-pick" hidden></div><span class="project" id="project" title="Your project's factory floor"></span><select class="project" id="floors" hidden aria-label="Your project's factory floor" title="Choose a project to see it."></select><button id="floors-more" type="button" hidden title="Lists more of the projects open to you here.">Show more projects</button><span id="floors-said" role="status" hidden></span></div>
   <ul id="sections"></ul>
+  <div id="railfoot">
+    <p class="meta" id="reading-line"><span id="showing" hidden></span><span id="asof"></span> <button id="refresh" class="textbtn" type="button" title="Reads today's work from GitHub again. Each reading uses some of your hourly GitHub allowance.">Read again</button><button id="cost" type="button" hidden title="What this factory cost to run over the last seven days, at list price. Working it out asks GitHub several hundred questions, so it is done only when you ask, and kept for an hour.">Cost</button><button id="ask" type="button" hidden title="Ask the builder for a change to this project, in your own words, and see where your requests stand.">Request</button></p>
+    <div class="account"><span class="badge" id="badge" aria-hidden="true"></span><span class="whois"><b id="login"></b><span id="who"></span><span id="foot-out" hidden>Not signed in</span></span><button id="acct" type="button" aria-expanded="false" aria-controls="acct-pop" title="Signing out, the theme, and updating by itself">⋯</button>
+      <div id="acct-pop" hidden><span id="signout-place"></span><span id="auto" hidden><label for="auto-on" title="While this tab is in front, the page asks for the newest reading by itself every five minutes, as pressing “Read again” would, and stops after eight hours with nobody at it. Kept in this browser only."><input type="checkbox" id="auto-on" checked> Update by itself</label> <span id="auto-said" role="status"></span></span><span class="look"><label for="theme">Theme</label> <select id="theme" title="How this page looks to you, kept in this browser only."></select></span></div></div>
+  </div>
 </nav>
 <div id="work">
-<header>
-  <button id="menu" type="button" aria-controls="rail" aria-expanded="false">Menu</button>
-  <span class="meta"><span id="who"></span><span id="showing" hidden></span><span id="asof"></span><span id="auto" hidden><label for="auto-on" title="While this tab is in front, the page asks for the newest reading by itself every five minutes, as pressing “Read again” would, and stops after eight hours with nobody at it. Kept in this browser only."><input type="checkbox" id="auto-on" checked> Update by itself</label> <span id="auto-said" role="status"></span></span><button id="refresh" type="button" title="Reads today's work from GitHub again. Each reading uses some of your hourly GitHub allowance.">Read again</button><button id="cost" type="button" hidden title="What this factory cost to run over the last seven days, at list price. Working it out asks GitHub several hundred questions, so it is done only when you ask, and kept for an hour.">Cost</button><button id="ask" type="button" hidden title="Ask the builder for a change to this project, in your own words, and see where your requests stand.">Request</button></span>
-</header>
+<div id="topbar"><button id="menu" type="button" aria-controls="rail" aria-expanded="false">Menu</button><span id="where"></span></div>
 <div id="notices"></div>
 <p id="next" class="next" hidden></p>
 <section id="signin" hidden>
@@ -485,7 +535,7 @@ const THEMES = [{"name": "classic", "label": "Classic", "drawing": "factory"}, {
 <aside id="star" class="star" hidden aria-label="A request"><p>Enjoying Open Factory Floor? <a href="https://github.com/openfactoryfloor/factory" target="_blank" rel="noopener noreferrer">Give us a star on GitHub</a> to let us know.</p><button id="star-dismiss" type="button">Dismiss</button></aside>
 </div>
 </div>
-<footer><span id="foot">Read only: this page looks and changes nothing.</span> Titles and review notes are other people's words, shown as written. <span class="look"><label for="theme">Theme</label> <select id="theme" title="How this page looks to you, kept in this browser only."></select></span></footer>
+<footer><span id="foot">Read only: this page looks and changes nothing.</span> Titles and review notes are other people's words, shown as written.</footer>
 <script>
 "use strict";
 // Every word that came from a project (a title, a reviewer's note, a label) is put on the page as text, never as markup.
@@ -2346,7 +2396,7 @@ const drawingIs = name => document.documentElement.getAttribute("data-drawing") 
 // lines' widths and dashes are set on the drawing from these, not written again in the styles). Colours are the theme's.
 const TRANSIT = {line: 10, thin: 8, flowWidth: 4, flowGap: 16, flowCycle: 800, reworkWidth: 3, reworkDash: 6, corner: 43, ring: 28, ringEdge: 4, gateW: 14, gateH: 36, pillH: 44,
   dot: 12, dotEdge: 3, markedDot: 13, firstQueue: 24, queueStep: 14, hopperW: 72, hopperH: 56, hopperStep: 96, binW: 48, binH: 40, minSpacing: 85, spacing: 150, mainMin: 116,
-  row: 156, legStep: 14, side: 64, labelH: 66, tagH: 38, firstGap: 84, endGap: 60, moveMs: 600, fadeMs: 300, stepMs: 600};
+  row: 156, legStep: 14, side: 64, labelH: 66, tagH: 38, firstGap: 84, endGap: 60, moveMs: 600, fadeMs: 300, stepMs: 600, builtGap: 70, lineMin: 420};
 const TR_COLOURS = 6;                                        // release lines take tr-line-1 to tr-line-6 in order, and round again
 // A label's words, fitted to its width by a fixed measure of the letters (the widest each face's letters run, a
 // little over): the plan picks the longest wording that fits, so that the page never has to cut it; the page still
@@ -2393,11 +2443,11 @@ function transitPlan(shape, wide, T) {
   const main = [{key: "built", name: "Built here", notes: ["by people and agents", "people, agents", "built"]}];
   if (tested) main.push({key: "tests", name: "Tests", notes: ["automated tests", "tests"]});
   if (reviewed) main.push({key: "review", name: "Review", notes: ["independent review", "reviewed"]});
-  const hx = hops.map((h, i) => T.side + T.hopperW / 2 + i * T.hopperStep), builtX = hx[hx.length - 1] + 70;
+  const hx = hops.map((h, i) => T.side + T.hopperW / 2 + i * T.hopperStep), builtX = hx[hx.length - 1] + T.builtGap;
   // The release lines lay their stations from the right, all ending at one place; the longest at no less than the
   // least spacing. The main line keeps its comfortable spacing unless that would leave them too little room.
   const longest = Math.max(0, ...lines.map(l => (l.stations || []).length));
-  const reach = ms => builtX + Math.max(main.length, 2) * ms + bundle + Math.max(bundle / 2 + T.firstGap + longest * T.minSpacing + T.endGap, 420);
+  const reach = ms => builtX + Math.max(main.length, 2) * ms + bundle + Math.max(bundle / 2 + T.firstGap + longest * T.minSpacing + T.endGap, T.lineMin, pw / 2 + 106 + 18 + (lines.length ? 190 : 260) + 4);      // and room for "No release" and its words
   const ms = reach(T.spacing) <= wide ? T.spacing : Math.max(T.mainMin, T.spacing - (reach(T.spacing) - wide) / Math.max(main.length, 2));
   const W = Math.ceil(Math.max(wide, reach(ms))), mergeX = builtX + Math.max(main.length, 2) * ms + bundle, terminusX = W - T.endGap, sendX = builtX + Math.max(1, main.length - 1) * ms;
   main.forEach((s, i) => { s.x = builtX + i * ms; });
@@ -2409,7 +2459,7 @@ function transitPlan(shape, wide, T) {
   plan.paths.main = mainPath;
   hops.forEach((h, i) => { h.x = hx[i]; if (i) plan.paths["hop:" + i] = trPath(hx[i], spout).to(hx[i], M); h.path = i ? "hop:" + i : "main"; h.joins = mainPath.atX(hx[i]) ?? 0;
     const w = T.hopperStep - 6;
-    label(h.place, "hopper-name", hx[i] - w / 2, top + 14, w, 34, {name: trFit([h.name], w, "hop"), note: trFit(h.id == null ? ["finished work"] : h.person ? ["needs a go-ahead", "needs go-ahead", "go-ahead"] : ["starts by itself", "by itself"], w, "small")}); });
+    label(h.place, "hopper-name", hx[i] - w / 2, top + 14, w, 34, {name: trFit([h.name], w, "hop"), note: trFit(h.id == null ? ["finished work", "finished"] : h.person ? ["needs a go-ahead", "needs go-ahead", "go-ahead"] : ["starts by itself", "by itself"], w, "small")}); });
   box("zone", T.side, top - 12, 200, 14);
   const mw = Math.min(130, ms - 4);
   main.forEach((s, i) => { s.d = mainPath.atX(s.x); label(s.key, "station", s.x - mw / 2, M + 22, mw, T.labelH, {name: s.name, note: trFit(s.notes, mw, "note")});
@@ -2651,7 +2701,7 @@ let tr = null;                                               // the map as it is
 const TR_MARKS = {person: "M-1.7 -2.6 v5.2 M1.7 -2.6 v5.2", back: "M-2.3 -2.3 l4.6 4.6 M2.3 -2.3 l-4.6 4.6"};      // the hold, and the cross: a dot in a state says it in shape too
 function transitBuild() {
   sayUnattended();
-  const stage = document.getElementById("stage"), below = document.getElementById("transit-below"), T = TRANSIT, plan = transitPlan(shape, Math.max(320, Math.round(stage.clientWidth || 1200)));
+  const stage = document.getElementById("stage"), below = document.getElementById("transit-below"), laid = transitFitted(shape, Math.max(320, Math.round(stage.clientWidth || 1200))), T = laid.T, plan = laid.plan;
   document.getElementById("key").hidden = true;
   // The factory drawing's own parts are not on the page: its functions that read them find nothing to do.
   svg = null; crateLayer = null; rackLayer = null; moreLayer = null; crates = new Map(); where = new Map(); spots = {}; lamps = {}; counts = {}; arms = {}; tally = {}; quietSaid = {}; fitted = [];
@@ -2750,6 +2800,7 @@ function transitBuild() {
     frame.classList.toggle("tr-more-left", left); frame.classList.toggle("tr-more-right", right); back.hidden = !left; on.hidden = !right; };
   wrap.addEventListener("scroll", edges, {passive: true});
   stage.replaceChildren(frame);
+  trFitStage(stage, frame, wrap, map, plan);
   // In a narrow window, the map opens on the main line's stations rather than on the empty room under the hoppers.
   if (wrap.clientWidth < 700 && plan.W > wrap.clientWidth) wrap.scrollLeft = Math.max(0, plan.main[0].x - 56);
   edges();
@@ -2761,6 +2812,53 @@ function transitBuild() {
   below.hidden = false;
   document.getElementById("followbox").hidden = true;
   trBar(true);
+}
+// THE MAP FITS THE ROOM THERE IS (v0.139.0). Wider than the working area, it is drawn smaller to fit (CSS zoom, so
+// that it takes the room it is drawn in, and nothing scrolls sideways), down to TR_FLOOR: its smallest words, 11px,
+// are then about 9px. Where it would have to be smaller than that, it is laid out down the page instead: each place
+// of the map, in the map's order (what comes in, the main line, then each release line), one under another, with
+// its number and the very label the map shows, which opens the same window. The changes' dots are on the map only.
+const TR_FLOOR = 0.85, TR_PHONE = 700;
+// The map's spacing, from the roomiest to the tightest: the first that fits the width there is is the one drawn. The
+// tightest keeps every minimum the map's labels need (a station's words, a hopper's name) and the spacing its tests
+// hold (stations on a line never closer than 85).
+const TR_TIGHTER = [{}, {side: 40, hopperStep: 88, builtGap: 60, mainMin: 104, spacing: 140, firstGap: 84, endGap: 56, lineMin: 360, row: 152},
+  {side: 28, hopperStep: 84, builtGap: 50, mainMin: 96, spacing: 120, firstGap: 80, endGap: 52, lineMin: 320, row: 150}];
+function transitFitted(shape, room) {
+  let last = null;
+  for (const tighter of TR_TIGHTER) {
+    const T = {...TRANSIT, ...tighter}, plan = transitPlan(shape, room, T);
+    last = {T, plan};
+    if (plan.W <= room) return last;
+  }
+  return last;                                              // the tightest: drawn smaller to fit (trFitStage)
+}
+function trFitStage(stage, frame, wrap, map, plan) {
+  const room = Math.max(1, stage.clientWidth), scale = Math.min(1, room / plan.W);
+  frame.classList.remove("tr-fitted", "tr-down");
+  map.style.zoom = "";
+  tr.col = null;
+  if (scale >= TR_FLOOR && window.innerWidth >= TR_PHONE) {
+    if (scale < 1) { map.style.zoom = String(Math.floor(scale * 1000) / 1000); frame.classList.add("tr-fitted"); }
+    return;
+  }
+  frame.classList.add("tr-down");
+  const col = el("div", "tr-column"), counts = [];
+  const row = (key, count) => { const L = tr.labels[key]; if (!L) return null; const n = el("span", "tr-cnum"); counts.push([key, n, count]); return add(el("div", "tr-crow"), n, L); };
+  const group = (title, rows, colour, cls) => { const g = add(el("section", "tr-cgroup" + (cls ? " " + cls : "")), el("h3", null, title), ...rows.filter(Boolean)); if (colour) g.style.borderColor = "var(--" + colour + ")"; return g; };
+  col.append(group("What comes in", plan.hops.map(h => row(h.place, "funnel")), null, "tr-in"),
+    group("The main line", [...plan.main.map(s => row(s.key, "ring")), row("merge", null), plan.bin.show ? row("bin", "bin") : null, row("none", null)], null),
+    ...plan.rows.map(r => group("Line “" + r.line.id + "”", [row(r.id + ":tag", null), ...r.stations.map(st => row(st.key, st.gate ? null : "ring")), row(r.id, null)], r.colour, "tr-branch")));
+  tr.col = {counts};
+  frame.append(col);
+}
+// The numbers beside each place when the map is laid out down the page: the map's own (trApply).
+function trColumnCounts(view) {
+  if (!tr || !tr.col) return;
+  for (const [key, n, kind] of tr.col.counts) {
+    n.textContent = kind === "ring" ? (view.rings[key] || "") : kind === "funnel" ? (view.funnels[key] || "") : kind === "bin" ? (view.bin || "") : "";
+    n.classList.toggle("hold", !!(view.holds[key] || view.hopHold[key]));
+  }
 }
 function trDotMarks(g) { add(g, S("path", {class: "tr-mk tr-mk-person", d: TR_MARKS.person}), S("path", {class: "tr-mk tr-mk-back", d: TR_MARKS.back})); return g; }
 function trKey() {
@@ -2979,6 +3077,7 @@ function trApply(view, early) {
     set(tr.labels[r.id + ":tag"].querySelector(".tr-batch"), view.tags[r.id]);
   }
   for (const key in view.aria) if (tr.labels[key]) tr.labels[key].setAttribute("aria-label", view.aria[key]);
+  trColumnCounts(view);
   trBoard(view.board);
 }
 function trBoard(board) {
@@ -3142,6 +3241,62 @@ function chooseFloor() {
   remember(project); history.replaceState(null, "", "#" + project);
   if (section !== "floor") history.replaceState(null, "", address(section));      // and the section the address named, kept
 }
+/* ── a picker: the choice on a button, and a small list directly under it, in the menu ─────────────────────────── */
+// (v0.139.0) Not the browser's own <select>, whose list is the system's window: a listbox of the page's own, opened
+// under its button, with each entry's count of things waiting where it is known, closed by a choice, Escape or a
+// click elsewhere, and worked by keyboard (arrows, Home, End, Enter, Space) and screen readers (listbox and options).
+// `items`: [{id, label, count, group}]; `pick(id)` is what choosing one does. Every word is set as text.
+let pickerSeq = 0;
+function picker(host, name, items, current, pick) {
+  const n = ++pickerSeq, chosen = items.find(i => i.id === current) || items[0];
+  const button = el("button", "pick-btn"), list = el("ul", "pick-list"), shown = el("span", "name", chosen ? chosen.label : "");
+  button.type = "button"; button.id = "picker-" + n; list.id = "picker-" + n + "-list";
+  button.setAttribute("aria-haspopup", "listbox"); button.setAttribute("aria-expanded", "false"); button.setAttribute("aria-controls", list.id);
+  button.setAttribute("aria-label", name + ": " + (chosen ? chosen.label : "none"));
+  add(button, shown, el("span", "chev", "▾"));      // (the counts are in the list, as the picture has them)
+  list.setAttribute("role", "listbox"); list.setAttribute("aria-label", name); list.tabIndex = -1; list.hidden = true;
+  const options = [];
+  let group = null;
+  for (const it of items) {
+    if (it.group && it.group !== group) { group = it.group; const g = el("li", "pick-group", group); g.setAttribute("role", "presentation"); list.append(g); }
+    const o = el("li", "pick-option"); o.id = list.id + "-" + options.length; o.setAttribute("role", "option"); o.setAttribute("aria-selected", String(it.id === (chosen && chosen.id)));
+    o.dataset.id = it.id; o.tabIndex = -1;
+    add(o, el("span", "name", it.label), it.count ? add(el("span", "count", String(it.count)), null) : null);
+    if (it.count) o.setAttribute("aria-label", it.label + ", " + plural(it.count, "thing") + " waiting");
+    o.addEventListener("click", () => choose(it.id));
+    o.addEventListener("mousemove", () => { if (document.activeElement !== o) o.focus({preventScroll: true}); });
+    options.push(o); list.append(o);
+  }
+  const open = () => { if (!list.hidden) return; closePickers(); list.hidden = false; button.setAttribute("aria-expanded", "true");
+    (options.find(o => o.getAttribute("aria-selected") === "true") || options[0] || list).focus(); };
+  const close = back => { if (list.hidden) return; list.hidden = true; button.setAttribute("aria-expanded", "false"); if (back) button.focus(); };
+  const choose = id => { close(true); if (!chosen || id !== chosen.id) pick(id); };
+  button.addEventListener("click", e => { e.stopPropagation(); if (list.hidden) open(); else close(true); });
+  button.addEventListener("keydown", e => { if (["ArrowDown", "ArrowUp", "Enter", " "].includes(e.key)) { e.preventDefault(); open(); } });
+  list.addEventListener("keydown", e => {
+    const at = options.indexOf(document.activeElement), go = i => { const o = options[Math.max(0, Math.min(options.length - 1, i))]; if (o) o.focus(); };
+    if (e.key === "ArrowDown") { e.preventDefault(); go(at + 1); }
+    else if (e.key === "ArrowUp") { e.preventDefault(); go(at - 1); }
+    else if (e.key === "Home") { e.preventDefault(); go(0); }
+    else if (e.key === "End") { e.preventDefault(); go(options.length - 1); }
+    else if (e.key === "Enter" || e.key === " ") { e.preventDefault(); if (at >= 0) choose(options[at].dataset.id); }
+    else if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); close(true); }
+    else if (e.key === "Tab") close(false);
+  });
+  list.addEventListener("click", e => e.stopPropagation());
+  host.replaceChildren(button, list);
+  host.close = () => close(false);
+  return host;
+}
+function closePickers() { for (const p of document.querySelectorAll(".picker")) if (p.close) p.close(); closeAccount(false); }
+// The account's small menu, at the foot of the menu: signing out, the theme, and updating by itself.
+function closeAccount(back) { const pop = document.getElementById("acct-pop"), b = document.getElementById("acct"); if (pop.hidden) return; pop.hidden = true; b.setAttribute("aria-expanded", "false"); if (back) b.focus(); }
+document.getElementById("acct").addEventListener("click", e => { e.stopPropagation(); const pop = document.getElementById("acct-pop");
+  if (!pop.hidden) return closeAccount(true); for (const p of document.querySelectorAll(".picker")) if (p.close) p.close();
+  pop.hidden = false; document.getElementById("acct").setAttribute("aria-expanded", "true"); const first = pop.querySelector("button, input, select"); if (first) first.focus(); });
+document.getElementById("acct-pop").addEventListener("click", e => e.stopPropagation());
+document.getElementById("acct-pop").addEventListener("keydown", e => { if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); closeAccount(true); } });
+document.addEventListener("click", closePickers);
 function listFloors() {
   // The floors loaded so far: one is named, two or more are a chooser. "Show more projects" is there while the
   // server says there are more (`next`).
@@ -3156,7 +3311,20 @@ function listFloors() {
     chooserWidth(pick);
   }
   document.getElementById("floors-more").hidden = !floorsNext;
+  // (v0.139.0) shown as the page's own picker, with the native chooser above kept as the one it works through
+  pick.hidden = true; label.hidden = true;
+  drawProjectPicker();
 }
+// The project picker: the projects listed so far, grouped by owner where there are several; the number of things
+// waiting beside the one on show (the others' are not read here).
+function drawProjectPicker() {
+  if (!project) return;
+  document.getElementById("where").textContent = project;
+  const ids = floors.length ? floors.map(f => f.id) : [project], several = new Set(ids.map(id => id.split("/")[0])).size > 1, here = state ? waitingTotal() : 0;
+  picker(Object.assign(document.getElementById("project-pick"), {hidden: false}), "Project",
+    ids.map(id => ({id, label: several ? id.split("/")[1] : id, group: several ? id.split("/")[0] : null, count: id === project ? here : 0})), project, id => goToFloor(id));
+}
+const waitingTotal = () => { const w = waitingNow(); return w.changes.concat(w.releases).reduce((a, r) => a + r.n, 0); };
 document.getElementById("floors").addEventListener("change", e => goToFloor(e.target.value));
 // A FLOOR WHOSE PROJECTS ARE RECORDS IN ITS STORE lists them a page at a time, in GitHub's order: `more` says there
 // is a next page and `next` is what to ask for it with. A page may come back empty while the floor is still looking
@@ -3268,7 +3436,7 @@ function hideFloor() {
   document.getElementById("next").hidden = true;                 // the next step goes with the floor it was for
   stopLoading();
   for (const id of ["stage", "key", "history", "logbox", "transit-below"]) { const e = document.getElementById(id); if (e) e.hidden = true; }
-  document.getElementById("who").textContent = ""; document.getElementById("asof").textContent = ""; document.getElementById("auto").hidden = true;
+  for (const id of ["who", "login", "badge", "asof"]) document.getElementById(id).textContent = ""; document.getElementById("auto").hidden = true;
 }
 // The project has no factory file yet (the server says `not_set_up`): a card that says so and where to read how to
 // set it up, in place of the floor. The guide's address is the server's, and is used only when it is an https one.
@@ -3426,8 +3594,12 @@ async function whoIsLooking() {
     access = await api("projects/" + project + "/access");
     const can = access.archived && access.standing !== "none" ? "this project is archived: nobody can change it" : {admin: "an admin of this project", write: "may change this project", read: "may read this project", none: "no standing on this project"}[access.standing] || "";
     const who = document.getElementById("who");
-    who.textContent = (access.login ? "@" + access.login : "your GitHub access") + (can ? " · " + can : "");
-    if (mayDecide()) { who.textContent += " · can decide from here"; document.getElementById("foot").textContent = "This page can decide: it merges a change that has passed, sends one back or to the bin with your reason, releases what a gate holds, or gives a request the go-ahead, when you press and confirm. Each is done on GitHub as you. It does nothing by itself."; }
+    // (v0.139.0) At the foot of the menu: who, in bold with their initials, and what GitHub lets them do, under it.
+    const login = access.login ? "@" + access.login : "Your GitHub access";
+    document.getElementById("login").textContent = login;
+    document.getElementById("badge").textContent = access.login ? access.login.replace(/[^A-Za-z0-9]/g, "").slice(0, 2).toUpperCase() : "";
+    who.textContent = can || "";
+    if (mayDecide()) { who.textContent += (who.textContent ? " · " : "") + "can decide from here"; document.getElementById("foot").textContent = "This page can decide: it merges a change that has passed, sends one back or to the bin with your reason, releases what a gate holds, or gives a request the go-ahead, when you press and confirm. Each is done on GitHub as you. It does nothing by itself."; }
     who.title = mayDecide() ? "The app was started with --decide and GitHub lets you write to this project. Click a change waiting to be merged to merge it, the gate to release what is held, or a waiting request to give it the go-ahead."
       : access.standing === "none" ? "GitHub gives this account no standing on this project." : access.archived ? "This project is archived: nobody can change it." : access.could_decide ? "GitHub lets you write to this project, so you will be able to decide from here (release what is held, give a go-ahead) when the app is started with --decide. As started, it only looks."
       : "GitHub lets you read this project. Deciding from here is for people GitHub lets write to it.";
@@ -3682,6 +3854,7 @@ document.getElementById("refresh").addEventListener("click", () => { pause(); at
 let oneClick = false;
 function askToSignIn() {
   autoStop();
+  document.getElementById("foot-out").hidden = false;              // (v0.139.0) said at the foot of the menu, where the account is: the one sign-in button is on the card
   if (state || document.getElementById("nofloor").hidden === false) { briefly("factory.ended", endedWhy || "1"); return location.reload(); }      // a session that ended: nothing of it stays in the page
   hideFloor();
   document.getElementById("refresh").hidden = true; document.getElementById("cost").hidden = true; document.getElementById("ask").hidden = true; document.getElementById("foot").textContent = "Nothing is shown until you have signed in.";
@@ -3789,7 +3962,7 @@ startLoading();
     const kept = document.getElementById("signin-kept"); kept.textContent = stayWords(me); kept.hidden = !kept.textContent;
     return askToSignIn();
   }
-  if (me && me.sign_in) { const out = el("button", null, "Sign out"); out.type = "button"; out.addEventListener("click", signOut); document.querySelector("header .meta").prepend(out);
+  if (me && me.sign_in) { const out = el("button", null, "Sign out"); out.type = "button"; out.addEventListener("click", signOut); document.getElementById("signout-place").append(out);
     const words = stayWords(me); if (words) { out.title = words; document.getElementById("nofloor-out").title = words; } }
   read();
 })();
@@ -3829,7 +4002,9 @@ function changeStands(c) {
   if (c.stands === "sent_back") return ["stop", "Sent back" + ((c.in_short || []).length ? ": " + short(c.in_short[0], 70) : ""), "See"];
   if (c.stands === "error") return ["stop", "The review could not decide", "See"];
   if (c.stands === "person") return ["wait", "Needs your review", "Review"];
-  if (tested() && c.tests !== "passed") return ["idle", "Being tested", "See"];
+  // (v0.139.0) Where it stands is the report's own word. A missing test result is said as that, never as "being
+  // tested": the reading cannot tell checks that are running from checks that never reported on this version.
+  if (c.stands === "ready" && tested() && c.tests !== "passed") return ["idle", "Passed review; no test result", "See"];
   if (c.stands === "ready") return c.merges_by_itself === true ? ["go", "Merging by itself", "See"] : ["go", "Ready to merge", "Merge"];
   return ["idle", "Waiting for review", "See"];
 }
@@ -4008,6 +4183,7 @@ function showSection(s) {
 // A new reading: the menu's numbers and the section in front, drawn again from it, leaving any window open over it.
 // Requests and Numbers and cost keep what they show (a request being written, the cost being asked) and are not asked again.
 function freshSection() {
+  drawProjectPicker();
   if (drawnSection !== project + "/" + section) return showSection(section);
   if (section === "requests" || section === "numbers") { listSections(); return; }
   drawSection();

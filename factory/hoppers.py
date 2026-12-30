@@ -78,6 +78,34 @@ class HopperError(ValueError):
     """The factory file's `hoppers` or `bin` cannot be used."""
 
 
+CHECK_KEYS = ("setup", "run", "minutes", "setup_after_change", "attempts")
+CHECK_MINUTES = 10               # `builder.check.minutes` unless said: how long `setup`, and then `run`, may each take
+CHECK_ATTEMPTS = 2               # `builder.check.attempts` unless said: further builds in the same run after a failed check (0 to 2)
+
+
+def checked_settings(check) -> dict:
+    """`builder.check` read strictly (docs/BUILDER.md, "Its own check, before the pull request"): the commands are
+    run, so anything that is not exactly what is described makes the factory file unusable."""
+    if not isinstance(check, dict):
+        raise HopperError("`builder.check` is a mapping with `run` (and optionally `setup`, `minutes`, `setup_after_change`, `attempts`)")
+    unknown = sorted((k for k in check if k not in CHECK_KEYS), key=str)
+    if unknown:
+        raise HopperError(f"`builder.check` has a key it does not know: {str(unknown[0])[:40]}")
+    command = lambda v: isinstance(v, str) and 0 < len(v.strip()) and len(v) <= 2000 and "\0" not in v      # noqa: E731
+    if not command(check.get("run")):
+        raise HopperError("`builder.check.run` is the command that checks the project, as one line of text of at most 2,000 characters")
+    if "setup" in check and not command(check["setup"]):
+        raise HopperError("`builder.check.setup` is the command that installs what the check needs, as text of at most 2,000 characters")
+    minutes, attempts, after = check.get("minutes", CHECK_MINUTES), check.get("attempts", CHECK_ATTEMPTS), check.get("setup_after_change", False)
+    if type(minutes) is not int or not 1 <= minutes <= 30:
+        raise HopperError("`builder.check.minutes` must be a whole number from 1 to 30")
+    if type(attempts) is not int or not 0 <= attempts <= 2:
+        raise HopperError("`builder.check.attempts` must be a whole number from 0 to 2")
+    if type(after) is not bool:
+        raise HopperError("`builder.check.setup_after_change` is true or false")
+    return {"setup": check.get("setup") or "", "run": check["run"], "minutes": minutes, "attempts": attempts, "setup_after_change": after}
+
+
 def settings(cfg: dict) -> dict | None:
     """{"hoppers": [{"id", "label"}], "bin": {...} or None} from the factory file; None when it names neither.
     Raises HopperError for anything it cannot use: a misspelt key read as absent would hide a hopper."""
@@ -150,7 +178,7 @@ def settings(cfg: dict) -> dict | None:
     if "builder" in raw and not isinstance(builder, dict):
         raise HopperError("`builder` must be a mapping; take the key out if there is nothing to say")
     builder = builder or {}
-    unknown = sorted((k for k in builder if k not in ("at_once", "go", "stuck_most", "stuck_most_project", "waiting_most", "agent_files", "failed_output")), key=str)
+    unknown = sorted((k for k in builder if k not in ("at_once", "go", "stuck_most", "stuck_most_project", "waiting_most", "agent_files", "failed_output", "check")), key=str)
     if unknown:
         raise HopperError(f"`builder` has a key it does not know: {str(unknown[0])[:40]}")
     at_once, go = builder.get("at_once", AT_ONCE), builder.get("go")
@@ -173,6 +201,7 @@ def settings(cfg: dict) -> dict | None:
     failed_output = builder.get("failed_output", True)
     if type(failed_output) is not bool:
         raise HopperError("`builder.failed_output` is true or false: whether a failed check's own output is shown to the builder's model")
+    check = checked_settings(builder.get("check")) if "check" in builder else None
     taken_labels = seen_labels | ({the_bin["label"].lower()} if the_bin and the_bin["label"] else set())
     if go is not None and not (isinstance(go, str) and LABEL.fullmatch(go) and go.strip() == go and go.lower() not in taken_labels):
         raise HopperError("`builder.go` is the name of a GitHub label of its own, not a hopper's or the bin's")
@@ -181,7 +210,8 @@ def settings(cfg: dict) -> dict | None:
                           + (" (with unattended mode on, a hopper with no `pick_up` is one an agent picks up from: give it `pick_up: person` "
                              "to keep it for people)" if any(h.get("unattended") for h in out) else ""))
     return {"hoppers": out, "bin": the_bin, "builder": {"at_once": at_once, "go": go, "stuck_most": stuck_most, "stuck_most_project": stuck_most_project, "waiting_most": waiting_most,
-                                                           "agent_files": [n.lower() for n in agent_files], "failed_output": failed_output}}
+                                                           "agent_files": [n.lower() for n in agent_files], "failed_output": failed_output,
+                                                           "check": check}}
 
 
 def _labels(issue: dict) -> set[str]:

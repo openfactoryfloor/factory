@@ -41,6 +41,7 @@ from __future__ import annotations
 import argparse
 import base64
 import datetime
+import hashlib
 import json
 import os
 import re
@@ -823,6 +824,108 @@ def _build(gh, environ, work, cfg, model, only, now, call, run, fetch, again) ->
     return result
 
 
+# ── its own check, before the pull request (v0.134.0; docs/BUILDER.md, "Its own check, before the pull request") ────
+# The project's `builder.check` commands are run in a job of their own that holds nothing (the `check` jobs in
+# .github/workflows/builder.yml, factory/check_job.py). This job (the model's) only says what to run and on what;
+# the record job takes back a pass or a fail and the bounded words, and pushes the build job's own patch.
+ATTEMPTS_MOST = 3                # builds in one run, the first among them: three jobs in the workflow, and this in code
+CHECK_SAID_MOST = 8000           # characters of a check's output carried back (failed_output.MOST)
+VERDICTS = ("passed", "failed", "not run")
+
+
+def check_plan(gh, cfg: dict, result: dict, work: str, attempt: int = 1, left: int | None = None, run=subprocess.run) -> dict | None:
+    """What the check job is to run for this result, or None (nothing declared, or nothing built to check). Read here,
+    from the factory file as the build began (the default branch's, review_gate.load_config): never from the work
+    directory, which the model has changed. `left`: how many more builds this run may make after this one, inside
+    the builds its request may still use (hoppers.builds_allowed less builds_used), and `builder.check.attempts`."""
+    wanted = (((hoppers.settings(cfg) or {}).get("builder") or {}).get("check")) if cfg else None
+    if not wanted or result.get("action") not in ("build", "revise", "rebuild") or not result.get("patch"):
+        return None
+    if left is None:
+        try:
+            issue = gh.get(f"issues/{result['item']}")
+            the_bin = ((hoppers.settings(cfg) or {}).get("bin") or {})
+            used = builds_used(gh.get(f"pulls/{result['pr']}"), rebuilds_asked(gh, result["pr"])) if result.get("pr") else 0
+            room = hoppers.builds_allowed(issue, the_bin.get("sent_back") or 1) - used - 1
+        except (urllib.error.URLError, OSError, ValueError, KeyError, TypeError):
+            room = 0                                     # not known: no build more than this one
+        left = max(0, min(wanted["attempts"], room, ATTEMPTS_MOST - 1))
+    return {"setup": wanted["setup"], "run": wanted["run"], "minutes": wanted["minutes"], "setup_after_change": wanted["setup_after_change"],
+            "base": git(work, "rev-parse", "HEAD", run=run).strip().lower(), "attempt": attempt, "left": left,
+            "patch_sha": hashlib.sha256(result["patch"].encode()).hexdigest()}
+
+
+def verdict(checked, patch: str) -> dict | None:
+    """The check job's word, read strictly, or None when there is none for this patch: {"verdict", "said", "run"}.
+    Only a pass or a fail and the bounded words are taken from it; a word about another patch (`patch_sha`) is none."""
+    if not isinstance(checked, dict) or checked.get("verdict") not in VERDICTS or not isinstance(checked.get("said", ""), str) \
+            or checked.get("patch_sha") != hashlib.sha256(str(patch or "").encode()).hexdigest():
+        return None
+    from . import failed_output
+    return {"verdict": checked["verdict"], "said": failed_output.clean(checked.get("said", ""))[-CHECK_SAID_MOST:],
+            "run": reviewer.tidy(str(checked.get("run") or ""), 200)}
+
+
+CHECK_SAID = "<!-- factory-check {verdict} -->"
+CHECK_SEEN = re.compile(r"<!-- factory-check (passed|failed|not run|none) -->")
+
+
+def check_words(cfg: dict, seen: dict | None) -> list[str]:
+    """The pull request's lines about its own check: passed, still fails (its last lines, quoted as other people's
+    words), could not be run, or nothing declared."""
+    wanted = (((hoppers.settings(cfg) or {}).get("builder") or {}).get("check")) if cfg else None
+    if not wanted:
+        return [CHECK_SAID.format(verdict="none"), "Not checked before it was opened: the factory file declares no check (`builder.check`).", ""]
+    command = f"`{reviewer.clean_code(wanted['run'], 200)}`"
+    if seen is None or seen["verdict"] == "not run":
+        return [CHECK_SAID.format(verdict="not run"), f"Its own check ({command}) could not be run before it was opened.", ""]
+    if seen["verdict"] == "passed":
+        return [CHECK_SAID.format(verdict="passed"), f"Its own check passed before it was opened ({command}).", ""]
+    rows = [r for r in seen["said"].splitlines() if r.strip()][-CHECK_LINES_SHOWN:]
+    return [CHECK_SAID.format(verdict="failed"), f"Its own check still fails ({command}). Its last lines (the check's own output):",
+            *[f"> `{reviewer.clean_code(r, 200)}`" for r in rows], ""]
+
+
+CHECK_LINES_SHOWN = 10           # of a failing check's output, at most this many of its last lines on the pull request
+
+
+def again_after_check(gh, environ, work: str, cfg: dict, model, previous: dict, plan: dict, checked: dict, attempt: int, call=None, run=subprocess.run) -> dict | None:
+    """One more build in the same run, after the check job said the last one fails: the model is given its own change
+    (in `work`, checked out at the plan's base, with the earlier patch applied here) and the check's own output, and
+    asked to put it right. The new result, with the whole change from the base; None when there is to be no other
+    build, or it came to nothing (the record job then opens the earlier one, marked as still failing)."""
+    if not (type(attempt) is int and 2 <= attempt <= ATTEMPTS_MOST and attempt - 1 <= plan.get("left", 0) and plan.get("attempt") == attempt - 1):
+        return None                                      # attempts capped here, whatever the workflow asked
+    seen = verdict(checked, previous.get("patch"))
+    if seen is None or seen["verdict"] != "failed" or git(work, "rev-parse", "HEAD", run=run).strip().lower() != plan["base"]:
+        return None
+    git(work, "apply", "--index", "--whitespace=nowarn", "-", feed=previous["patch"], run=run)
+    issue = gh.get(f"issues/{previous['item']}")
+    if too_long(issue) or closed(gh, previous["item"]) is not False:
+        return None
+    pr = gh.get(f"pulls/{previous['pr']}") if previous.get("pr") else None
+    from . import failed_output
+    told = (f"Your change was checked before it was opened, and the project's own check (`{reviewer.clean_code(plan['run'], 200)}`) FAILED. "
+            + (CAN_SEE if failed_output.wanted(cfg) and seen["said"] else CANNOT_SEE))
+    if failed_output.wanted(cfg) and seen["said"]:
+        fence = secrets.token_hex(6)
+        told += "\n\n" + "\n".join([failed_output.WORDS, f"--- {fence} START: the check's own output ---", seen["said"], f"--- {fence} END ---"])
+    hopper = hopper_now(gh, cfg, issue, previous["item"]) if previous.get("pr") else pick_hopper(cfg, issue)
+    done = model_step(build_prompt(issue, told), environ, work, model, call or reviewer.call_claude, run, cfg, hopper, door_item(issue, pr))
+    if "skip" in done or "kind" in done:
+        return None
+    result = {**previous, "patch": done["patch"], "title": done["form"]["title"], "summary": done["form"]["summary"], "untested": done["form"]["untested"]}
+    if reviewer.leaks(json.dumps(result), environ) or len(json.dumps(result)) > MAX_RESULT:
+        return None
+    return result
+
+
+def pick_hopper(cfg: dict, issue: dict) -> str | None:
+    """The hopper a new item waits in, from its labels now (hoppers.hopper_of), for the model's instructions."""
+    found = hoppers.hopper_of(issue, hoppers.settings(cfg) or {})
+    return found["id"] if found else None
+
+
 def fetch_branch(work: str, branch: str, environ=None, run=subprocess.run) -> None:
     """Puts `branch`'s head into the checkout in `work`, as a detached version. The record job's checkout can
     reach the repository by itself. The build job's holds no credential, so there the workflow's read-only token is
@@ -883,7 +986,7 @@ def _check_result(result) -> dict:
             "summary": [reviewer.tidy(s, 300) for s in result["summary"][:10]], "untested": reviewer.tidy(result["untested"], 300), **again}
 
 
-def describe(result: dict, who: str | None = None, door: str | None = None) -> str:
+def describe(result: dict, who: str | None = None, door: str | None = None, check: list[str] | None = None) -> str:
     """The pull request's description. The first line is GitHub's own closing words; the model's sentences are
     quoted in code spans, where nothing in them is acted on."""
     quote = lambda words: [f"> `{reviewer.clean_code(w, 300)}`" for w in words if w]      # noqa: E731
@@ -894,6 +997,7 @@ def describe(result: dict, who: str | None = None, door: str | None = None) -> s
         lines += ["What it says it did (its own words):", *quote(result["summary"]), ""]
     if result["untested"]:
         lines += ["What it says it could not check:", *quote([result["untested"]]), ""]
+    lines += check or []                                 # its own check before it was opened (check_words), when the run asked
     # Last, after everything quoted: for a door request, who merges it (hoppers.door_recorded), then whose request it is.
     return "\n".join(lines + [MARK % result["item"], *([hoppers.DOOR_RECORD.format(how=door)] if door in ("person", "itself") else []),
                               *([hoppers.REQUESTER_MARK.format(who=who)] if who and hoppers.REQUESTER_SEEN.fullmatch(hoppers.REQUESTER_MARK.format(who=who)) else [])]) + "\n"
@@ -913,7 +1017,7 @@ def to_the_bin(gh, number: int, label: str, kind: str, said: str, cfg: dict | No
 
 
 def record(gh, result, work: str, cfg: dict, branch: str, start: list[str] = (), start_with_pr: list[str] = (), now: datetime.datetime | None = None,
-           run=subprocess.run, run_gate=None, opener=None) -> str:
+           run=subprocess.run, run_gate=None, opener=None, checked="absent") -> str:
     """The record step. Returns one line saying what it did.
 
     `opener` is the same repository reached with the builder's own account (the `builder_token` secret), when
@@ -923,7 +1027,10 @@ def record(gh, result, work: str, cfg: dict, branch: str, start: list[str] = (),
     named workflows are started here instead."""
     result = check_result(result)
     marked = [marked_or_said(gh, cfg, n) for n in result.get("capped") or []]
-    said = _record(gh, result, work, cfg, branch, start, start_with_pr, now, run, run_gate, opener)
+    # The words about its own check, only from a run that knows of the check jobs (`checked` given, even as None: a
+    # workflow from before 0.134.0 gives nothing and its pull requests say nothing new).
+    check = None if checked == "absent" or result["action"] not in ("build", "revise", "rebuild") else check_words(cfg, verdict(checked, result.get("patch")))
+    said = _record(gh, result, work, cfg, branch, start, start_with_pr, now, run, run_gate, opener, check)
     return " ".join([*marked, said]) if marked else said
 
 
@@ -965,14 +1072,14 @@ def mark_capped(gh, cfg: dict, number: int) -> str:
     return f"Pull request #{number} has had every build its key allows: marked for a person."
 
 
-def _record(gh, result, work, cfg, branch, start, start_with_pr, now, run, run_gate, opener) -> str:
+def _record(gh, result, work, cfg, branch, start, start_with_pr, now, run, run_gate, opener, check=None) -> str:
     if result["action"] == "skip":
         return "Nothing to record."
     number = result["item"]
     if result["action"] == "rebuild":
-        return record_rebuild(gh, result, work, cfg, branch, start, start_with_pr, run, run_gate, opener)
+        return record_rebuild(gh, result, work, cfg, branch, start, start_with_pr, run, run_gate, opener, check)
     if result["action"] in ("revise", "stuck"):
-        return record_again(gh, result, work, cfg, branch, start, start_with_pr, run, run_gate, opener)
+        return record_again(gh, result, work, cfg, branch, start, start_with_pr, run, run_gate, opener, check)
     # The rule is asked again here, by the job that can write: the item must still be one the builder may start.
     picked = pick(gh, cfg, now or datetime.datetime.now(datetime.timezone.utc), number, limits=False)
     if "item" not in picked:
@@ -999,7 +1106,7 @@ def _record(gh, result, work, cfg, branch, start, start_with_pr, now, run, run_g
     git(work, "push", "-q", "origin", f"HEAD:refs/heads/{name}", run=run)
     mark_pushed(gh, git(work, "rev-parse", "HEAD", run=run).strip())      # (v0.129.0: what lets it be rebuilt by itself later)
     try:
-        made = json.loads((opener or gh)._request("POST", "pulls", {"title": title, "head": name, "base": branch, "body": describe(result, hoppers.requester(picked["item"]), door_record(picked["item"]))}))
+        made = json.loads((opener or gh)._request("POST", "pulls", {"title": title, "head": name, "base": branch, "body": describe(result, hoppers.requester(picked["item"]), door_record(picked["item"]), check)}))
     except urllib.error.HTTPError as e:
         # The branch would otherwise be left behind and read, next run, as a change that was built and not accepted.
         gh._request("DELETE", f"git/refs/heads/{name}")
@@ -1098,7 +1205,7 @@ def merging(gh, opener, cfg: dict, made: dict, item: int, patch: str, branch: st
         pass                             # the trail could not be written; the pull request itself still says what happened
 
 
-def record_again(gh, result: dict, work: str, cfg: dict, branch: str, start, start_with_pr, run, run_gate, opener) -> str:
+def record_again(gh, result: dict, work: str, cfg: dict, branch: str, start, start_with_pr, run, run_gate, opener, check=None) -> str:
     """The record step for a built change taken up again: a new version pushed onto its branch, or, when the
     builder could not put it right, the bin's label on the pull request and the reason, for a person."""
     number, the_bin = result["pr"], ((hoppers.settings(cfg) or {}).get("bin") or {})
@@ -1170,7 +1277,9 @@ def record_again(gh, result: dict, work: str, cfg: dict, branch: str, start, sta
     gh._request("POST", f"issues/{number}/comments", {"body": "\n".join(
         [REVISED_SAID + " and pushed a new version. The checks and the review judge it afresh.", ""]
         + (["What it says it changed (its own words):", *quote(result["summary"]), ""] if result["summary"] else [])
-        + (["What it says it could not check:", *quote([result["untested"]]), ""] if result["untested"] else []))})
+        + (["What it says it could not check:", *quote([result["untested"]]), ""] if result["untested"] else []) + (check or []))})
+    if check:
+        new_check_block(gh, number, check)
     wanted = [] if opener else [(w, {"ref": name}) for w in start] + [(w, {"ref": branch, "inputs": {"pr": str(number)}}) for w in start_with_pr]
     failed = []
     for workflow, body in wanted:
@@ -1186,7 +1295,7 @@ def record_again(gh, result: dict, work: str, cfg: dict, branch: str, start, sta
     return said + "."
 
 
-def record_rebuild(gh, result: dict, work: str, cfg: dict, branch: str, start, start_with_pr, run, run_gate, opener) -> str:
+def record_rebuild(gh, result: dict, work: str, cfg: dict, branch: str, start, start_with_pr, run, run_gate, opener, check=None) -> str:
     """The record step for a rebuild: the new version, made on the default branch's latest code, replaces the branch,
     pushed with a lease on the commit the builder last pushed (`head`): a commit that landed on the branch since is
     never overwritten. Everything that allowed it is asked again first, by the job that can write."""
@@ -1217,7 +1326,9 @@ def record_rebuild(gh, result: dict, work: str, cfg: dict, branch: str, start, s
         [REBUILT_SAID + " It clashed with what was merged since, so the builder built its request again on the code as it is "
          "now. The checks and the review judge it afresh.", ""]
         + (["What it says it did (its own words):", *quote(result["summary"]), ""] if result["summary"] else [])
-        + (["What it says it could not check:", *quote([result["untested"]]), ""] if result["untested"] else []))})
+        + (["What it says it could not check:", *quote([result["untested"]]), ""] if result["untested"] else []) + (check or []))})
+    if check:
+        new_check_block(gh, number, check)
     wanted = [] if opener else [(w, {"ref": name}) for w in start] + [(w, {"ref": branch, "inputs": {"pr": str(number)}}) for w in start_with_pr]
     failed = []
     for workflow, body in wanted:
@@ -1231,6 +1342,37 @@ def record_rebuild(gh, result: dict, work: str, cfg: dict, branch: str, start, s
         raise BuilderError(said + ", but " + " and ".join(([f"could not start {', '.join(failed)}"] if failed else [])
                                                          + (["the review gate did not finish: re-run it"] if code else [])) + ".")
     return said + "."
+
+
+def new_check_block(gh, number: int, check: list[str]) -> None:
+    """A new version's check, put in place of the old one in the pull request's description, where the Request page
+    reads it (intake.built_words). Never raises: the comment already says it."""
+    try:
+        body = str((gh.get(f"pulls/{number}") or {}).get("body") or "").replace("\r\n", "\n")
+        rows, out, skipping = body.split("\n"), [], False
+        for row in rows:
+            if CHECK_SEEN.fullmatch(row):
+                skipping = True
+                continue
+            if skipping:
+                if row == "":
+                    skipping = False
+                continue
+            out.append(row)
+        mark = next((i for i, r in enumerate(out) if r.startswith("<!-- factory-builder item=")), len(out))
+        gh._request("PATCH", f"pulls/{number}", {"body": "\n".join(out[:mark] + check + out[mark:])})
+    except (urllib.error.URLError, OSError, ValueError, AttributeError, TypeError):
+        pass
+
+
+def read_json(path: str):
+    """A file's JSON, or None when it is empty or not JSON."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            text = f.read()
+        return json.loads(text) if text.strip() else None
+    except (OSError, ValueError):
+        return None
 
 
 def workflows(text: str) -> list[str]:
@@ -1251,6 +1393,15 @@ def main(argv: list[str] | None = None) -> int:
     one.add_argument("--out", required=True)
     one.add_argument("--item", type=int, default=None)
     one.add_argument("--model", default=None)
+    again = steps.add_parser("again", help="(a later build job) build once more after the check job said the last build fails")
+    again.add_argument("--work", required=True, help="a checkout of the plan's base")
+    again.add_argument("--branch", required=True, help="the default branch")
+    again.add_argument("--out", required=True)
+    again.add_argument("--previous", required=True, help="the earlier build job's result")
+    again.add_argument("--plan", required=True, help="the earlier build job's check plan")
+    again.add_argument("--checked", required=True, help="the check job's word on it")
+    again.add_argument("--attempt", type=int, required=True)
+    again.add_argument("--model", default=None)
     three = steps.add_parser("start-again", help="(the reviewer's record job) the item to start the builder for after this send-back, or nothing")
     three.add_argument("--pr", required=True)
     three.add_argument("--branch", required=True, help="the default branch")
@@ -1259,6 +1410,7 @@ def main(argv: list[str] | None = None) -> int:
     two.add_argument("--result", required=True)
     two.add_argument("--start", default="", help="workflow files to start on the new branch, comma-separated")
     two.add_argument("--start-with-pr", default="", help="workflow files to start with the pull request's number, comma-separated")
+    two.add_argument("--checked", default=None, help="(0.134.0) the check job's word on the result handed over: a file, empty when no check ran")
     args = parser.parse_args(argv)
     gh = review_gate.GitHub(os.environ["GITHUB_REPOSITORY"], os.environ["GITHUB_TOKEN"])
     try:
@@ -1279,10 +1431,30 @@ def main(argv: list[str] | None = None) -> int:
                     f.write(f"item={item}\n")
             print(f"A place is free: item #{item} is the next to build." if item is not None else "Nothing to start the builder for.")
             return 0
+        if args.step == "again":
+            previous, plan, checked = (read_json(p) for p in (args.previous, args.plan, args.checked))
+            try:
+                previous = {**check_result(previous), "model": (previous or {}).get("model", "")} if isinstance(previous, dict) else None
+            except reviewer.ReviewerError:
+                previous = None
+            result = again_after_check(gh, os.environ, args.work, cfg, args.model or None, previous, plan, checked, args.attempt) \
+                if previous and isinstance(plan, dict) and previous["action"] in ("build", "revise", "rebuild") else None
+            plan = check_plan(gh, cfg, result, args.work, args.attempt, (plan or {}).get("left", 0)) if result else None
+            with open(args.out, "w", encoding="utf-8") as f:
+                json.dump({"result": result, "plan": plan} if result else {}, f)
+            print(f"Built attempt {args.attempt} after its own check failed." if result else "No other build: the earlier one is opened as it is.")
+            if os.environ.get("GITHUB_OUTPUT"):
+                with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
+                    f.write(f"result={json.dumps(result) if result else ''}\nplan={json.dumps(plan) if plan else ''}\n")
+            return 0
         if args.step == "build":
             result = build(gh, os.environ, args.work, cfg, args.model or None, args.item)
             with open(args.out, "w", encoding="utf-8") as f:
                 json.dump(result, f)
+            plan = check_plan(gh, cfg, result, args.work)
+            if os.environ.get("GITHUB_OUTPUT"):
+                with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
+                    f.write(f"plan={json.dumps(plan) if plan else ''}\n")
             print({"build": "Built item #%s." % result.get("item"), "bin": "Could not build item #%s." % result.get("item"),
                    "revise": "Built a new version of pull request #%s." % result.get("pr"),
                    "stuck": "Could not put pull request #%s right." % result.get("pr")}.get(result["action"], "Nothing built: " + result.get("why", "")))
@@ -1295,8 +1467,9 @@ def main(argv: list[str] | None = None) -> int:
             except json.JSONDecodeError:
                 result = None
         own = os.environ.get("FACTORY_BUILDER_TOKEN") or ""
+        checked = "absent" if args.checked is None else read_json(args.checked)
         print(record(gh, result, args.work, cfg, args.branch, workflows(args.start), workflows(args.start_with_pr),
-                     opener=review_gate.GitHub(os.environ["GITHUB_REPOSITORY"], own) if own else None))
+                     opener=review_gate.GitHub(os.environ["GITHUB_REPOSITORY"], own) if own else None, checked=checked))
     except (reviewer.ReviewerError, BuilderError, hoppers.HopperError, config.ConfigError) as e:
         print(str(e), file=sys.stderr)
         return 1

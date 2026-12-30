@@ -52,6 +52,8 @@ builder:
   waiting_most: 5              # optional: no new item of one requester's starts while more than this many of their changes wait on a person (1 to 20; 5)
   agent_files: [.aider.conf.yml] # optional: more names of agents' instruction files a door request's change may not touch (REQUESTS.md)
   failed_output: true            # optional: a failed check's own output is shown to the builder's model (BUILDER.md); false keeps it from the model's provider
+  check:                         # optional (0.134.0): the change's own check before its pull request is opened (BUILDER.md)
+    run: python -m unittest
   go: factory-go               # optional: a label by which a person lets one waiting item go ahead
 ```
 
@@ -100,7 +102,7 @@ All of this is read exactly as the status report reads it. A change in the bin i
 
 **Taking turns.** Among the requesters with a request ready, the builder takes the one **served least recently** first: the one the newest pull request built for which is the oldest, or who has none. Then it takes that requester's oldest ready request. It reads that from GitHub, the newest 100 pull requests in one read, and only when more than one requester is waiting, so nothing is remembered between runs. Each built pull request says whose request it was built for, in a hidden line the builder writes. With `at_once: 1`, two requesters with requests waiting therefore alternate. `at_once` stays one number for the whole project. A start by hand for one item ("Run workflow" with an item) builds that item, a person having chosen it, but is still refused when its requester is held or the backstop is reached.
 
-**Upgrading:** the three hours a built change may stand with nothing happening before it gives up its place is a fixed constant, not a setting: a project whose review or tests run longer than that loses the place while they run. The factory refuses a `builder` key it does not know, so update every pinned version to one that knows `stuck_most`, `stuck_most_project`, `waiting_most`, `agent_files` and `failed_output` (0.133.0) before you write any of them in `factory.yml`. That includes the merger: it reads the hoppers and the bin, and with a factory file it cannot use it merges nothing by itself.
+**Upgrading:** the three hours a built change may stand with nothing happening before it gives up its place is a fixed constant, not a setting: a project whose review or tests run longer than that loses the place while they run. The factory refuses a `builder` key it does not know, so update every pinned version to one that knows `stuck_most`, `stuck_most_project`, `waiting_most`, `agent_files`, `failed_output` (0.133.0) and `check` (0.134.0) before you write any of them in `factory.yml`. That includes the merger: it reads the hoppers and the bin, and with a factory file it cannot use it merges nothing by itself.
 
 The report says all of this beside each hopper and item:
 

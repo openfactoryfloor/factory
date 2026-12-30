@@ -329,6 +329,7 @@ def gather(gh, cfg: dict | None, days: int, prices: dict, exact: bool, now: date
     how = {pr["number"]: ended(pr, bin_label) for pr in pulls}
     rows, changes, asked, checked, unchecked = {}, {}, 0, set(), []
     untied = {"runs": 0, "machine_usd": 0.0, "model_usd": 0.0}
+    counted: dict[int, list[int]] = {}                   # {change: [machine minutes, model calls]}
     for run in runs:
         file = str(run.get("path") or "").rsplit("/", 1)[-1] or "(unnamed)"
         if file not in known and file.startswith("factory") and file not in checked:
@@ -367,6 +368,9 @@ def gather(gh, cfg: dict | None, days: int, prices: dict, exact: bool, now: date
         # A change GitHub ties a run to is open, or it would not: one not among those read was not touched in the period.
         mine = untied if number is None else changes.setdefault(number, {"change": number, "ended": how.get(number, "still open"), "runs": 0, "machine_usd": 0.0, "model_usd": 0.0})
         mine["runs"] += 1
+        if number is not None:                           # counted, not priced: for the minutes and calls per merged change
+            held = counted.setdefault(number, [0, 0])
+            held[0], held[1] = held[0] + sum(mins.values()), held[1] + len(spent)
         mine["machine_usd"] += sum(mins[k] * prices[k] for k in mins)
         mine["model_usd"] += sum(n["usd"] for n in spent)
     for row in rows.values():
@@ -380,11 +384,14 @@ def gather(gh, cfg: dict | None, days: int, prices: dict, exact: bool, now: date
         if these:
             outcomes.append({"ended": word, "changes": len(these), "runs": sum(c["runs"] for c in these),
                              "machine_usd": round(sum(c["machine_usd"] for c in these), 4), "model_usd": round(sum(c["model_usd"] for c in these), 4)})
+    merged = [n for n, c in changes.items() if c["ended"] == "merged"]
+    merged_each = {"changes": len(merged), "minutes": round(sum(counted[n][0] for n in merged) / len(merged), 1),
+                   "calls": round(sum(counted[n][1] for n in merged) / len(merged), 1)} if merged else None
     lines, from_hoppers = (by_line(gh, cfg, changes), by_hopper(gh, cfg, changes, pulls)) if changes and lines_and_hoppers else (None, None)
     for c in [*top, untied]:
         c["machine_usd"], c["model_usd"] = round(c["machine_usd"], 4), round(c["model_usd"], 4)
     return {"repository": gh.repo, "days": days, "as_of": now.strftime("%Y-%m-%dT%H:%M:%SZ"), "exact": exact, "public": public, "prices": prices, "cut_short": cut,
-            "runs": len(runs), "workflows": ordered, "changes": top, "outcomes": outcomes, "on_no_change": untied, "changes_cut_short": changes_cut,
+            "runs": len(runs), "workflows": ordered, "changes": top, "outcomes": outcomes, "merged_each": merged_each, "on_no_change": untied, "changes_cut_short": changes_cut,
             "by_line": lines, "by_hopper": from_hoppers, "names_not_checked": sorted(unchecked),
             "machine_usd": round(sum(r["machine_usd"] for r in ordered), 2), "model_usd": round(sum(r["model_usd"] for r in ordered), 2),
             "model_calls": sum(r["calls"] for r in ordered), "model_runs_read": asked}
@@ -447,6 +454,9 @@ def render(report: dict) -> str:
         for o in report["outcomes"]:
             each = (o["machine_usd"] + o["model_usd"]) / o["changes"]
             out.append(f"    {o['ended']:<24} {o['changes']:>4} change{'s' if o['changes'] != 1 else ' '} {o['runs']:>5} runs   machines {money(o['machine_usd']):>8}   model {money(o['model_usd']):>8}   {money(each)} each")
+        each = report.get("merged_each")
+        if each:
+            out.append(f"    Each merged change took {each['minutes']:g} machine minutes and {each['calls']:g} model calls, on average (counted, not priced).")
         rest = report["on_no_change"]
         if rest["runs"]:
             out.append(f"    {'on no one change':<24} {'':>12} {rest['runs']:>5} runs   machines {money(rest['machine_usd']):>8}   model {money(rest['model_usd']):>8}")

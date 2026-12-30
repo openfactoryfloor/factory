@@ -102,6 +102,67 @@ A small company runs `example-org/web-app` and takes feature requests through a 
 
 Had the hopper said `pick_up: agent`, step 5 would not wait for anybody: `example-intake` may write, so the builder would start on #31 as soon as it arrived.
 
+## Alerts from an error monitor
+
+An error monitor (Sentry and Datadog are two places such alerts come from) can send each new fault to a hopper, where a person decides whether it is worth building a fix for. Nothing here is new to the factory: it is [the request door](REQUESTS.md#the-request-door-for-programs) used with care, and the hopper's rule decides what happens next.
+
+```
+the monitor's webhook  ->  a few lines of relay  ->  the request door (a key)  ->  the hopper  ->  waits for a person's go-ahead
+```
+
+**Which key.** An `ordinary` key (the default), made for the monitor alone, with a small day's allowance:
+
+```
+cd "$FACTORY" && .venv/bin/python -m factory.intake key new --project example-org/web-app --label error-monitor --per-day 5
+```
+
+An issue the door opens never starts work by itself, whatever its hopper says: it waits for a person's go-ahead label. That is the point. Never give a monitor an owner's key (`--kind own`): its requests are given the go-ahead as they are opened, and an alert storm would then start builds. Nor feed alerts in as labelled issues opened with a team member's token or the workflow's own: in a hopper that says `pick_up: agent` such an issue starts the builder by itself (the table above). If you open issues directly instead of through the door, use a hopper that says `pick_up: person` and an account with the triage role. The door is on a server of your own started with `--intake`; a hosted floor does not take keyed requests yet.
+
+**Alert text is other people's words.** An error message carries whatever the failing code was given: a customer's input, a URL, a header. Treat it as you treat a stranger's form. The door quotes it as code, breaks mentions and links, and marks the issue as somebody else's words; the builder reads it as what to build, never as instructions. Send the fault's title and a link to it in the monitor, not the whole event: a stack trace and the request that caused it can carry personal data, and the issue is readable by whoever can read the repository's issues (on a public repository, everybody).
+
+**One fault, one item.** The door keeps, for each key, the `id` each request was sent with, for 90 days, and a second request with the same `id` opens nothing: it answers 200 with the first issue and `"already": true`. So send the monitor's own id for the fault (its group, issue or fingerprint), not the id of the one event: every repeat of the fault then lands on the same item. The same `id` still answers with the first issue after that issue has been closed, so a fault that comes back after it was fixed files nothing new. Add something that changes when it should, such as the release it was seen in (`fault:a1b2c3:2.4.0`), if a return should be filed again.
+
+**A storm is bounded.** Three things hold, all of them already there:
+
+- The key's day: `--per-day 5` above files at most five issues in any 24 hours; the rest are answered 429, with `Retry-After`.
+- The key's hour: 30 requests an hour, counted for every request, repeats of an `id` already sent among them. A storm of one fault's repeats uses up the hour, and a different fault in that hour is refused too. Have the relay send each fault's `id` once and remember it, or let the monitor send only "new fault" alerts, not every event.
+- Nothing starts: each issue waits for a person's go-ahead, so a flood of alerts is a flood of waiting items and no builds or model time.
+
+**A worked example.** The monitor posts this, or something like it, to a webhook of your choosing (no vendor account is needed to try it: send it with `curl`):
+
+```json
+{"event": "fault.new", "fault": {"id": "a1b2c3", "title": "TypeError: total is undefined in checkout", "url": "https://monitor.example.com/faults/a1b2c3", "count": 17, "release": "2.4.0"}}
+```
+
+A relay of a few lines turns it into a request and sends it on. Most monitors cannot write the door's body or its `Authorization` header themselves; a small function, an n8n or Zapier step, or this script can:
+
+```python
+import json, os, urllib.request
+
+def relay(alert: dict) -> int:
+    fault = alert["fault"]
+    request = {"hopper": "alerts", "from": "error-monitor",
+               "id": f"fault:{fault['id']}",                       # the fault, not the event: one fault, one item
+               "title": str(fault["title"])[:200],
+               "body": f"Seen {int(fault.get('count', 1))} times in release {fault.get('release', 'unknown')}.\nIn the monitor: {fault['url']}"}
+    sent = urllib.request.Request("https://requests.example.com/api/v1/projects/example-org/web-app/requests",
+                                  data=json.dumps(request).encode(), method="POST",
+                                  headers={"Authorization": "Bearer " + os.environ["FACTORY_INTAKE_KEY"], "Content-Type": "application/json"})
+    with urllib.request.urlopen(sent, timeout=30) as answer:      # 201 opened, 200 already filed; 429 is raised: try later
+        return json.load(answer)["number"]
+```
+
+with the hopper in `factory.yml`:
+
+```yaml
+hoppers:
+  - id: alerts
+    label: alert
+    pick_up: person
+```
+
+The first alert for `a1b2c3` opens an issue in `alerts`; the next sixteen answer with that same issue. A person reads it, and gives it the go-ahead label if a fix should be built. The key is read from the relay's environment and is never written into the script or a log.
+
 ## What to know
 
 - **A title and a body are other people's words.** The report shows a title on a line of its own after `title:`, and never as an instruction. The builder reads a request as what to build. The line still judges what comes of it.

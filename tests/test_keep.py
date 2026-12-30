@@ -309,10 +309,10 @@ class KeptHistory(unittest.TestCase):
                              "head": {"sha": "a" * 40}, "base": {"ref": "main"}}]
                 return []
         cfg, now = {"raw": {"spec": "factory/0.1"}, "review": None, "risk": []}, datetime.datetime(2026, 1, 16, 12, 5, tzinfo=datetime.timezone.utc)
-        real, status.read_changes = status.read_changes, lambda gh, cfg, numbers, context, stamp: {n: [] for n in numbers}
+        real, status.read_changes = status.read_changes, lambda gh, cfg, numbers, context, stamp, **_: {n: [] for n in numbers}
         try:
             # As it was kept (what loading used to let through), the reading fails, and would again every time:
-            held = {9: ("2026-01-14T09:30:00Z", spoiled["events"], "2026-01-16T12:00:00Z"), "rules": status.hashlib.sha256(json.dumps(cfg["raw"], sort_keys=True, default=str).encode()).hexdigest()}
+            held = {9: ("2026-01-14T09:30:00Z", spoiled["events"], "2026-01-16T12:00:00Z", {"builder": 0, "others": 1, "whole": True}), "rules": status.hashlib.sha256(json.dumps(cfg["raw"], sort_keys=True, default=str).encode()).hexdigest()}
             with self.assertRaises(KeyError):
                 status.gather(Hub(), cfg, 7, now, keep_events=True, remembered=held)
             self.assertIn(9, held)

@@ -63,6 +63,40 @@ Drafts are listed apart, by number and title only, whatever has been said about 
 
 "Why" comes from the review record. A record carries, near its top, a block headed `**In short**` (see the [review standard](REVIEW_STANDARD.md)), one plain sentence for each blocking finding, and the report gives those lines, taking the first such heading in the record's first forty lines. A record written before that was the standard, or without the block, is reported as having no plain-words summary.
 
+## The numbers
+
+From version 0.132.0, under the last few days, the report gives four numbers for each change merged in those days. The floor shows them in the Merge station's window, and the connector's status answer carries them, as the report's own lines.
+
+```
+Per merged change (6 merged)
+  Machine minutes: 41 each, over the 5 changes opened and merged in these
+    days.
+  Model calls: not recorded here: the cost report reads model calls (they take
+    several questions to GitHub for every run).
+  Send-backs: 0.5 each (3 recorded send-backs). Only recorded send-backs count.
+  Undone later: 17% (1 of 6: #40), by a merged revert or a release that was
+    rolled back.
+  Built by the builder and merged with no person's commit: 75% (3 of 4).
+```
+
+Each is a figure or the words "not recorded here" with the reason, never a zero that only means nothing was written down. "No change was merged" is said as that.
+
+| Number | Worked out from | Not recorded here when |
+|---|---|---|
+| Machine minutes | GitHub's list of the workflow runs begun in the report's days, each tied to a change as the [cost report](COST.md) ties it, each counted from its start to its end (a wait for a machine or an approval included). Only changes both opened and merged in the days count: a change opened earlier had runs before them | GitHub will not list the runs to the token (it needs Actions: Read), or every merged change was opened before the days began |
+| Model calls | Not worked out here. Each run's calls are noted on its jobs, which costs several questions to GitHub for every run. The [cost report](COST.md) reads them, and now gives model calls and machine minutes per merged change too | Always, in this report |
+| Send-backs | The review records the report already reads | The factory file names no review station |
+| Undone later | A merged change, in the report's lists, whose description says `Reverts OWNER/REPO#N` (GitHub's Revert button writes that), and a release a line's watch rolled back, for the changes that release carried | Nothing was merged. A revert written by hand, without those words, is not seen |
+| Built with no person's commit | Of the builder's merged changes (from a `factory/item-N` branch), those whose every commit GitHub lists as written by the workflow's own account, `github-actions[bot]`, which is the account the builder writes as | The builder's changes have more commits than GitHub lists (250) |
+
+**These are counts, not money.** The cost report prices minutes and calls at list price. Here they are counted instead: on a subscription a model call has no price of its own, and a public repository pays nothing for standard machines' minutes, so a price would mislead.
+
+**Only recorded send-backs count.** A send-back is counted when a review record with findings was posted on a version. Where reviewers fix what they find before posting a record, or post only once a change passes, send-backs read as none: the number says how often a change went back on the record, not how often a reviewer found something.
+
+**Who wrote a commit** is the commit's author as GitHub names it, which whoever pushes it can set. The figure is for reading, and nothing is decided by it.
+
+**What it costs.** Who wrote the commits comes from the commit list the report already reads for each change; the reverts from the closed list it already reads; the rolled-back releases from the release runs it already reads. The minutes take one more question to GitHub for every hundred runs in the days (at most ten), asked only when some change was both opened and merged in them, and no question about any one run.
+
 ## Hoppers and the bin
 
 When the factory file names `hoppers` or a `bin`, the report adds what is waiting in each hopper, what is in the bin and why, and how long requests took from asked to done and to live: [hoppers and the bin](HOPPERS.md).

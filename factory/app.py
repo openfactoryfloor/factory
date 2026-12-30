@@ -1023,7 +1023,7 @@ class Projects:
                 # one handed out while a newer is being made may be minutes old, or from before a restart, and
                 # a review may have gone against the change since without its version moving.
                 if report.get("reading") or report.get("reading_failed"):
-                    raise decide.Refused("This page's reading of the project is not fresh enough to merge by. Press “Read again”, look at the change once more, then merge.")
+                    raise decide.Refused("This page's reading of the project is not fresh enough to merge by. Press “Refresh”, look at the change once more, then merge.")
                 try:
                     allows = gh.get("")
                 except Exception as e:  # noqa: BLE001  nothing has been sent yet: say so, in words

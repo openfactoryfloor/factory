@@ -8,6 +8,7 @@ import hashlib
 import json
 import pathlib
 import subprocess
+import sys
 import unittest
 
 from factory import builder, check_job, config, hoppers, intake
@@ -76,15 +77,25 @@ class TheRuleInTheWorkflows(unittest.TestCase):
         self.assertEqual(builder.ATTEMPTS_MOST, 3)
 
 
+PINNED_STEP = ("uses", "run", "working-directory", "shell", "env", "with")
+PINNED_JOB = ("env", "container", "services", "defaults", "uses", "with")
+PINNED_FLOW = ("env", "defaults")
+
+
 def power_steps() -> dict:
-    """{"folder/file:job": a digest of its steps (each one's uses, run, working-directory and shell)} for every job
-    that holds a secret, a write token or an identity token, or calls another workflow."""
+    """{"folder/file:job": a digest of what it runs} for every job that holds a secret, a write token or an identity
+    token, or calls another workflow: each step's uses, run, working-directory, shell, env and with; the job's own
+    env, container, services, defaults, and what it calls with what; and the workflow's env and defaults. So a
+    start-up file named in an env, or a `with: script:`, changes the digest too."""
     found = {}
     for path in WORKFLOWS:
-        for name, job in (config.read_yaml(path.read_text(encoding="utf-8")).get("jobs") or {}).items():
+        flow = config.read_yaml(path.read_text(encoding="utf-8"))
+        around = {k: flow.get(k) for k in PINNED_FLOW}
+        for name, job in (flow.get("jobs") or {}).items():
             if holds_power(job) or "uses" in job:
-                steps = [[s.get("uses"), s.get("run"), s.get("working-directory"), s.get("shell")] for s in job.get("steps") or []] if "steps" in job else [["(calls)", job.get("uses")]]
-                found[f"{path.parent.name}/{path.name}:{name}"] = hashlib.sha256(json.dumps(steps, sort_keys=True).encode()).hexdigest()[:16]
+                steps = [[s.get(k) for k in PINNED_STEP] for s in job.get("steps") or []]
+                seen = {"workflow": around, "job": {k: job.get(k) for k in PINNED_JOB}, "steps": steps}
+                found[f"{path.parent.name}/{path.name}:{name}"] = hashlib.sha256(json.dumps(seen, sort_keys=True, default=str).encode()).hexdigest()[:16]
     return found
 
 
@@ -93,6 +104,31 @@ class ThePinnedSteps(unittest.TestCase):
     (tests/power_steps.json). Any change to one fails until a person has read it, seen that it runs nothing of the
     project's (no command in its checkout, no tool that reads the checkout's own settings, no action of the
     project's), and updated the pin in the same change."""
+
+    def test_what_a_step_is_given_and_where_it_runs_are_in_the_pin(self):
+        import tempfile
+        from unittest import mock
+        base = {"on": {"push": {}}, "jobs": {"j": {"runs-on": "ubuntu-latest", "permissions": {"contents": "write"},
+                                                   "steps": [{"uses": "actions/github-script@v7", "with": {"script": "core.info(1)"}}, {"run": "make"}]}}}
+        changes = [lambda f: f["jobs"]["j"]["steps"][0]["with"].update(script="require('./evil')"),
+                   lambda f: f["jobs"]["j"]["steps"][1].update(env={"BASH_ENV": "work/.bashrc"}),
+                   lambda f: f["jobs"]["j"].update(env={"NODE_OPTIONS": "--require ./work/x.js"}),
+                   lambda f: f.update(env={"PYTHONSTARTUP": "work/x.py"}),
+                   lambda f: f["jobs"]["j"].update(container={"image": "theirs:latest"}),
+                   lambda f: f["jobs"]["j"].update(defaults={"run": {"working-directory": "work"}}),
+                   lambda f: f.update(defaults={"run": {"shell": "bash --rcfile work/x {0}"}})]
+
+        def digest(flow):
+            folder = pathlib.Path(tempfile.mkdtemp()) / ".github"
+            folder.mkdir()
+            (folder / "w.yml").write_text(json.dumps(flow))
+            with mock.patch.object(sys.modules[__name__], "WORKFLOWS", [folder / "w.yml"]):
+                return power_steps()[".github/w.yml:j"]
+        first = digest(base)
+        for change in changes:
+            flow = json.loads(json.dumps(base))
+            change(flow)
+            self.assertNotEqual(digest(flow), first)
 
     def test_every_powerful_jobs_steps_are_as_pinned(self):
         pinned = json.loads((ROOT / "tests/power_steps.json").read_text(encoding="utf-8"))

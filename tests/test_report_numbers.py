@@ -165,6 +165,23 @@ class OnTheFloor(unittest.TestCase):
         self.assertEqual(self.rows({"merged": 0}), {})
 
 
+class FollowersInDoubt(unittest.TestCase):
+    """#211's second look: any run that ended just before a run started after another workflow, tied or not, is a
+    reason for doubt: it may be the one that started it."""
+
+    def test_an_untied_run_in_the_window_leaves_it_untied(self):
+        from factory import cost
+        tied_one = run(1, 7, "2026-01-15T10:00:00Z", "2026-01-15T10:10:00Z")
+        schedule = {**run(2, None, "2026-01-15T10:00:00Z", "2026-01-15T10:10:10Z"), "event": "schedule"}
+        after = run(3, None, "2026-01-15T10:10:20Z", "2026-01-15T10:12:00Z", event="workflow_run")
+        found = [[tied_one, 7], [schedule, None], [after, None]]
+        cost.follow(found)
+        self.assertIsNone(found[2][1])
+        alone = [[tied_one, 7], [after, None]]
+        cost.follow(alone)
+        self.assertEqual(alone[1][1], 7)
+
+
 class CommitAuthors(unittest.TestCase):
     def test_only_the_workflow_account_by_login_and_type_is_the_builder(self):
         said = events.commit_authors([written(A, BOT_AUTHOR), written(B, PERSON), written(B, None), written(B, {"login": "github-actions[bot]", "type": "User"})])

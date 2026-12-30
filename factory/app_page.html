@@ -579,6 +579,9 @@ const reduced = window.matchMedia && window.matchMedia("(prefers-reduced-motion:
 let shape = null, state = null, past = null, project = null, at = null, playing = false, reading = false, running = 0, speed = 1, W = 1400, G = {};
 // The sections a project's floor has (the menu down the left), and which one is shown: #OWNER/REPO/SECTION.
 const SECTION_IDS = ["floor", "requests", "changes", "releases", "numbers", "settings"];
+// (0.145.3) An organisation's own sections, whatever project is shown: its home at #OWNER, the others at #OWNER/-/SECTION
+// (three parts, so that a repository called "people" or "billing" keeps its own address).
+const ORG_SECTIONS = ["home", "people", "billing"], orgWide = s => ORG_SECTIONS.includes(s);
 let section = "floor", sectionHost = null, org = null;      // org: the organisation shown (v0.140.0); none chosen, the project's owner
 let fits = true, svg = null, crateLayer = null, outText = null, unsureText = null, crates = new Map(), where = new Map(), spots = {}, arms = {}, lamps = {}, counts = {};
 
@@ -3256,6 +3259,8 @@ function hashParts() {
   // #OWNER/REPO, or #OWNER/REPO/SECTION: the project, and which of its sections is shown (the floor when none is named).
   let name = ""; try { name = decodeURIComponent(location.hash.slice(1)); } catch (e) { /* not a name */ }
   if (OWNER.test(name)) return {name: "", section: "home", org: name};      // (v0.140.0) #OWNER: the organisation's "All projects"
+  const wide = name.split("/");
+  if (wide.length === 3 && wide[1] === "-" && wide[2] !== "home" && orgWide(wide[2]) && OWNER.test(wide[0])) return {name: "", section: wide[2], org: wide[0]};      // (0.145.3) #OWNER/-/people
   const bits = name.split("/"), last = bits.length === 3 && SECTION_IDS.includes(bits[2]) ? bits.pop() : "";
   if (bits.length === 3 && bits[2] === "setup" && FLOOR.test(bits[0] + "/" + bits[1])) return {name: "", section: "", setup: bits[0] + "/" + bits[1]};      // (0.144.0) a repository with no factory: names no project
   name = bits.join("/");
@@ -3396,7 +3401,7 @@ function listFloors() {
 function drawProjectPicker() {
   const here = orgNow();
   if (!here) return;
-  document.getElementById("where").textContent = section === "home" ? here : bare || project || here;
+  document.getElementById("where").textContent = orgWide(section) ? here : bare || project || here;
   if (projectChosen()) document.body.classList.remove("no-project"); else document.body.classList.add("no-project");
   const me_ = myLogin(), all = everything();
   const box = document.getElementById("org-box"); box.hidden = false;
@@ -3619,7 +3624,7 @@ function nothingRead() {
   const login = myLogin();
   document.getElementById("login").textContent = login ? "@" + login : "";
   document.getElementById("badge").textContent = login ? login.replace(/[^A-Za-z0-9]/g, "").slice(0, 2).toUpperCase() : "";
-  showSection(bare ? "setup" : "home");
+  showSection(bare ? "setup" : orgWide(section) ? section : "home");
 }
 // (0.144.0) What the person can reach, asked once as the page opens on a floor that signs people in: kept ten minutes
 // by the server for this person, so opening the pickers or All projects again asks GitHub nothing more.
@@ -4506,6 +4511,13 @@ function sectionSetup() {
   put(add(card("What you get"), add(el("ul", "s-get"), el("li", null, "Every change tested and independently reviewed before it merges."), el("li", null, "A Request page: say what you want, and the builder builds it."),
     el("li", null, "Releases watched afterwards, and undone if failures rise."))));
 }
+// (0.145.3) PEOPLE AND ROLES, and PLAN AND BILLING: the organisation's own two pages. Both are kept by an account
+// service, and this floor has none, so each says so and offers nothing to press. Nothing is asked of anybody.
+const NOT_HERE = {people: "Not available on this floor. Who can use it is decided by access to the projects on GitHub.",
+  billing: "Not available on this floor. There is no plan here to manage."};
+function sectionOrg() {
+  put(add(el("div", "s-head"), el("p", "crumb", orgNow()), el("h2", null, SECTIONS.find(s => s.id === section).label), el("p", "sub", NOT_HERE[section])));
+}
 // The project on show, counted from its own reading the way the server counts the others (app.summary_of).
 function summaryNow() {
   const w = waitingNow(), times = ((state && state.open) || []).map(c => c.last).concat(((state && state.accepted) || []).map(c => c.ended)).filter(Boolean).sort();
@@ -4513,14 +4525,15 @@ function summaryNow() {
     held: ((state && state.lines) || []).filter(l => l.now && l.now.what === "held").length, building: ((state && state.open) || []).filter(c => c.item && c.stands !== "ready" && c.stands !== "person").length,
     last: times[times.length - 1] || null, as_of: state && state.as_of};
 }
-const SECTIONS = [{id: "home", label: "All projects", show: sectionHome}, {id: "floor", label: "Floor", show: sectionFloor}, {id: "requests", label: "Requests", show: sectionRequests}, {id: "changes", label: "Changes", show: sectionChanges},
+const SECTIONS = [{id: "home", label: "All projects", show: sectionHome}, {id: "people", label: "People and roles", show: sectionOrg}, {id: "billing", label: "Plan and billing", show: sectionOrg},
+  {id: "floor", label: "Floor", show: sectionFloor}, {id: "requests", label: "Requests", show: sectionRequests}, {id: "changes", label: "Changes", show: sectionChanges},
   {id: "releases", label: "Releases", show: sectionReleases}, {id: "numbers", label: "Numbers and cost", show: sectionNumbers}, {id: "settings", label: "Project settings", show: sectionSettings},
   {id: "setup", label: "Set up the factory", show: sectionSetup}];
-function address(s) { return s === "home" ? "#" + orgNow() : s === "setup" ? "#" + bare + "/setup" : "#" + project + (s && s !== "floor" ? "/" + s : ""); }
+function address(s) { return s === "home" ? "#" + orgNow() : orgWide(s) ? "#" + orgNow() + "/-/" + s : s === "setup" ? "#" + bare + "/setup" : "#" + project + (s && s !== "floor" ? "/" + s : ""); }
 function goSection(s) {
   document.body.classList.remove("menu-open"); document.getElementById("menu").setAttribute("aria-expanded", "false");
   s = sectionFor(s);
-  const somewhere = !!(project || bare || (s === "home" && orgNow()));
+  const somewhere = !!(project || bare || (orgWide(s) && orgNow()));
   if (somewhere && (s !== section || address(s) !== shownAt)) history.pushState(null, "", address(s));      // its own address: a link to it, and the back button, work
   shownAt = somewhere ? address(s) : null;
   showSection(s);
@@ -4529,18 +4542,18 @@ function goSection(s) {
 // project read, All projects.
 function sectionFor(s) {
   if (!SECTIONS.some(x => x.id === s)) s = "floor";
-  if (bare) return s === "home" ? s : "setup";
+  if (bare) return orgWide(s) ? s : "setup";
   if (s === "setup") return project ? "floor" : "home";
-  return !project && s !== "home" && (repos || reposWhy) ? "home" : s;
+  return !project && !orgWide(s) && (repos || reposWhy) ? "home" : s;
 }
 function listSections() {
   const list = document.getElementById("sections"), w = state ? waitingNow() : {changes: [], releases: []};
   const o = orgNow();
   if (!o) { list.replaceChildren(); return; }
   const count = id => id === "home" ? everything().filter(x => x.factory === "open" && same(ownerOf(x.id), o)).reduce((a, x) => a + waitingOf(x.id), 0) : (w[id] || []).reduce((a, r) => a + r.n, 0);
-  // (v0.140.0) the organisation's own entry under its name, then the project's sections under the project's name,
+  // (v0.140.0) the organisation's own entries under its name, then the project's sections under the project's name,
   // when the project shown is one of that organisation's; (0.144.0) for a repository with no factory, "Set up the factory" alone
-  const shown = bare ? SECTIONS.filter(s => s.id === "home" || s.id === "setup") : SECTIONS.filter(s => s.id === "home" || (s.id !== "setup" && projectChosen()));
+  const shown = bare ? SECTIONS.filter(s => orgWide(s.id) || s.id === "setup") : SECTIONS.filter(s => orgWide(s.id) || (s.id !== "setup" && projectChosen()));
   const heading = words => { const h = el("li", "group", words); h.setAttribute("role", "presentation"); return h; };
   list.replaceChildren(...shown.flatMap(s => { const a = el("a", null, s.label), n = count(s.id); a.href = address(s.id); if (s.id === section) a.setAttribute("aria-current", "page");
     if (n) { const b = el("span", "n", String(n)); b.setAttribute("aria-label", plural(n, "thing", "things") + " waiting"); a.append(b); }
@@ -4556,7 +4569,7 @@ function drawSection() {
   drawFloorBits();
   const ready = document.body.classList.contains("ready");
   drawnSection = ready ? project + "/" + section : null;
-  if (section === "floor" || (!ready && section !== "setup" && !(section === "home" && (project || repos || reposWhy)))) return;      // All projects needs only the listing; Set up, nothing
+  if (section === "floor" || (!ready && section !== "setup" && !(orgWide(section) && (project || repos || reposWhy)))) return;      // All projects needs only the listing; Set up, nothing
   sectionHost = panel;
   try { SECTIONS.find(x => x.id === section).show(); } finally { sectionHost = null; }
 }

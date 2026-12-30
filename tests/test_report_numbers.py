@@ -128,7 +128,7 @@ class Numbers(unittest.TestCase):
         prs = [{**merged(1, item=5, at=long_ago), "updated_at": "u1"}]
         memory = {}
         report(Hub(prs, commits={1: [written(A, BOT_AUTHOR)]}), remembered=memory)
-        self.assertEqual(memory[1][3], {"builder": 1, "others": 0, "whole": True})
+        self.assertEqual(memory[1][3], {"builder": 1, "others": 0, "whole": True, "pushed": False})      # (0.138.0) and whether its head carries the builder's mark, read with the gate's statuses
         again = Hub(prs, commits={1: [written(A, PERSON)]})       # not asked again: what was read stands
         found = report(again, remembered=memory)["numbers"]
         self.assertFalse([p for p in again.asked if p.startswith("pulls/1/")])

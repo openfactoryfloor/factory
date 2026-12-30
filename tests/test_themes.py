@@ -186,7 +186,7 @@ class Readable(unittest.TestCase):
     def test_words_in_a_states_colour_are_written_in_its_ink_and_the_state_is_left_alone(self):
         rules = PAGE.replace(Classic.region(Classic()), "")
         for rule in (".bay-text { fill: color-mix(in srgb, var(--wait-ink) 70%, var(--ink));", ".bay-text.stop { fill: color-mix(in srgb, var(--stop-ink) 75%, var(--ink)); }",
-                     ".bay-text.go { fill: color-mix(in srgb, var(--go-ink) 70%, var(--ink)); }", "#wins .win .act .said.stop { color: var(--stop-ink); }",
+                     ".bay-text.go { fill: color-mix(in srgb, var(--go-ink) 70%, var(--ink)); }", ":is(#wins, #panel) .win .act .said.stop { color: var(--stop-ink); }",
                      "text-transform: uppercase; color: color-mix(in srgb, var(--stop-ink) 70%, var(--ink)); }"):
             self.assertIn(rule, rules)
         # No words anywhere are set in a state's own colour: a fill on text, or a `color`, never names go, wait or stop.

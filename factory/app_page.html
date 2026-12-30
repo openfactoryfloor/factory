@@ -289,6 +289,7 @@ const THEMES = [{"name": "classic", "label": "Classic", "drawing": "factory"}, {
   #acct-pop { position: absolute; left: 0; right: 0; bottom: calc(100% + 6px); z-index: 25; display: flex; flex-direction: column; gap: 10px; padding: 10px 12px; background: var(--card);
     border: 1px solid var(--rule); border-radius: 8px; box-shadow: 0 8px 24px color-mix(in srgb, var(--ink) 16%, transparent); font-size: 13px; }
   #acct-pop[hidden] { display: none; } #acct-pop #signout-place:empty { display: none; } #acct-pop button { align-self: flex-start; padding: 4px 10px; font-size: 13px; min-height: 0; }
+  #acct-pop #auto, #acct-pop #auto[hidden] { display: none !important; }      /* (v0.142.0) always on: nothing to switch */
   #acct-pop #auto { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 2px 6px; } #acct-pop .look select { font-size: 13px; }
   /* The picker: a button with the choice and a chevron, and its list directly under it, inside the menu. */
   .picker { position: relative; }
@@ -480,8 +481,8 @@ const THEMES = [{"name": "classic", "label": "Classic", "drawing": "factory"}, {
   <div class="pick"><span class="k" id="project-k">Project</span><div class="picker" id="project-pick" hidden></div><span class="project" id="project" title="Your project's factory floor"></span><select class="project" id="floors" hidden aria-label="Your project's factory floor" title="Choose a project to see it."></select><button id="floors-more" type="button" hidden title="Lists more of the projects open to you here.">Show more projects</button><span id="floors-said" role="status" hidden></span></div>
   <ul id="sections"></ul>
   <div id="railfoot">
-    <p class="meta" id="reading-line"><span id="showing" hidden></span><span id="asof"></span> <span id="auto-note" role="status"></span> <button id="refresh" class="textbtn" type="button" title="Reads today's work from GitHub again. Each reading uses some of your hourly GitHub allowance.">Read again</button><button id="cost" type="button" hidden title="What this factory cost to run over the last seven days, at list price. Working it out asks GitHub several hundred questions, so it is done only when you ask, and kept for an hour.">Cost</button><button id="ask" type="button" hidden title="Ask the builder for a change to this project, in your own words, and see where your requests stand.">Request</button></p>
-    <div class="account"><span class="badge" id="badge" aria-hidden="true"></span><span class="whois"><b id="login"></b><span id="who"></span><span id="foot-out" hidden>Not signed in</span></span><button id="acct" type="button" aria-expanded="false" aria-controls="acct-pop" title="Signing out, the theme, and updating by itself">⋯</button>
+    <p class="meta" id="reading-line"><span id="showing" hidden></span><span id="asof"></span> <span id="auto-note" role="status"></span> <button id="refresh" class="textbtn" type="button" title="Reads today's work from GitHub again now. It also updates by itself while this page is in front.">Refresh</button><button id="cost" type="button" hidden title="What this factory cost to run over the last seven days, at list price. Working it out asks GitHub several hundred questions, so it is done only when you ask, and kept for an hour.">Cost</button><button id="ask" type="button" hidden title="Ask the builder for a change to this project, in your own words, and see where your requests stand.">Request</button></p>
+    <div class="account"><span class="badge" id="badge" aria-hidden="true"></span><span class="whois"><b id="login"></b><span id="who"></span><span id="foot-out" hidden>Not signed in</span></span><button id="acct" type="button" aria-expanded="false" aria-controls="acct-pop" title="Signing out and the theme">⋯</button>
       <div id="acct-pop" hidden><span id="signout-place"></span><span id="auto" hidden><label for="auto-on" title="While this tab is in front, the page asks for the newest reading by itself every five minutes, as pressing “Read again” would, and stops after eight hours with nobody at it. Kept in this browser only."><input type="checkbox" id="auto-on" checked> Update by itself</label> <span id="auto-said" role="status"></span></span><span class="look"><label for="theme">Theme</label> <select id="theme" title="How this page looks to you, kept in this browser only."></select></span></div></div>
   </div>
 </nav>
@@ -3552,11 +3553,11 @@ function stamp() {
   // What was left of the hourly allowance is what GitHub said when THIS reading of THIS floor ended, and is said so:
   // a reading is handed out again for five minutes, and whatever else the same login has asked GitHub since (a
   // reading of another floor, a cost report, anything outside this app) has used more. It is not a figure for now.
-  const g = state.github, left = g && g.allowance ? g.allowance.remaining.toLocaleString() + " of " + g.allowance.limit.toLocaleString() + " GitHub requests left after it" : "";
-  const d = new Date(state.as_of), today = d.toDateString() === new Date().toDateString();
-  const asof = document.getElementById("asof"), when = "as of " + (today ? "" : d.toLocaleDateString([], {weekday: "short", day: "numeric", month: "short"}) + " ") + d.toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"});
+  // (v0.142.0) The foot says only when it was updated: what a reading cost is in Numbers and cost (allowanceWords).
+  const d = new Date(state.as_of), today = d.toDateString() === new Date().toDateString(), fresh = Date.now() - d < 120000;
+  const asof = document.getElementById("asof"), when = "Updated " + (fresh ? "just now" : (today ? "" : d.toLocaleDateString([], {weekday: "short", day: "numeric", month: "short"}) + " ") + d.toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"}));
   document.getElementById("where-asof").textContent = when;      // (v0.140.0) and in the phone's top bar, beside the project
-  const again = " · reading again…", gaveUp = " · no newer reading has come: press “Read again”", used = g ? " · this reading used " + g.last_reading.paid + (left ? " · " + left : "") : "";
+  const again = " · updating…", gaveUp = " · no newer reading came", used = "";
   // The reading shown is the last one kept, with when it was made, and a newer one is being made: how far that has got goes beside it.
   const shown = add(el("span", null, when + (state.reading ? again : state.gaveUp ? gaveUp : used)), state.reading ? el("span", "far") : null);
   // From the first time a reading is made behind the floor, the line keeps the room of every wording it may take
@@ -3735,7 +3736,8 @@ const AUTO_IDLE = 8 * 60 * 60 * 1000;                       // no pointer, key o
 const AUTO_KEY = "factory.refresh";
 let autoTimer = null, autoOn = true, autoPaused = false, autoFailures = 0, autoBusy = false, autoHeldBy = "stop", autoAsOf = null, autoSaid = null;
 let autoLast = Date.now(), autoGot = Date.now(), autoSeen = Date.now();
-try { autoOn = localStorage.getItem(AUTO_KEY) !== "off"; } catch (e) { /* a browser that keeps nothing: on */ }
+// (v0.142.0) Updating by itself is always on: there is no switch to see, and a choice kept from before is let go.
+try { localStorage.removeItem(AUTO_KEY); } catch (e) { /* a browser that keeps nothing */ }
 // IS IT THE SAME FLOOR? What a `state` answer carries, on every kind of server (status.gather's report; app.Projects
 // adds `github`, `reading`, `reading_failed` and `stands`; a server whose copies share a store adds `serial` and
 // `progress`; the page itself adds `gaveUp`), sorted into what describes the floor and what describes the reading.
@@ -3798,7 +3800,8 @@ function autoSay() {
     : playing || at != null ? "waits while the history is shown" : "every " + minutes(AUTO_EVERY);
   if (said.textContent !== words) said.textContent = words;      // a status is written only when its words change: some screen readers say again whatever is written
   // (v0.140.0) paused, or could not check: said on the reading's own line too, where it is seen without opening the menu
-  const note = document.getElementById("auto-note"), seen = !box.hidden && autoOn && (autoPaused || autoFailures) ? words : "";
+  // (v0.142.0) in plain words, beside "Refresh": paused while nobody was at the page, or could not check
+  const note = document.getElementById("auto-note"), seen = !box.hidden && autoOn && (autoPaused || autoFailures) ? (autoPaused ? "Paused while you were away" : "Could not check just now") : "";
   if (note.textContent !== seen) note.textContent = seen;
 }
 function autoFailed(why) {
@@ -4152,6 +4155,8 @@ function sectionNumbers() {
       tile("Undone later", said(N.undone) ? N.undone.undone.length + " of " + N.undone.changes : "Not known", said(N.undone) ? plural(N.merged, "change") + " merged in these days" : N.undone.why),
       tile("Builder's changes merged untouched", said(N.builder_alone) ? N.builder_alone.builder_only + " of " + N.builder_alone.changes : "None", said(N.builder_alone) ? "every commit from the builder's own account" : N.builder_alone.why)));
   }
+  const allowance = allowanceWords();
+  if (allowance) put(add(card("GitHub allowance"), el("p", "note", allowance)));
   if (document.getElementById("cost").hidden) return;
   // Where the minutes went is several hundred questions to GitHub: asked only when this is pressed, as "Cost" was,
   // never by drawing the section (by its address, by coming back to it, or on another project).
@@ -4164,6 +4169,12 @@ function sectionNumbers() {
     if (d) ask.replaceWith(d);
   });
   put(add(ask, el("p", "note", "Working it out asks GitHub several hundred questions, so it is done only when you ask. A report worked out in the last hour is shown again without asking."), go));
+}
+// What the last reading of GitHub cost, and what was left of the hourly allowance after it (as GitHub said when THIS
+// reading ended: whatever else the same login has asked since has used more, so it is not a figure for now).
+function allowanceWords() {
+  const g = state && state.github, left = g && g.allowance ? g.allowance.remaining.toLocaleString() + " of " + g.allowance.limit.toLocaleString() + " GitHub requests left after it" : "";
+  return g && g.last_reading ? "The last reading used " + plural(g.last_reading.paid, "request") + (left ? "; " + left + "." : ".") : "";
 }
 function sectionSettings() {
   put(sectionHead("Project settings"));

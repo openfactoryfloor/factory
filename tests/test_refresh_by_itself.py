@@ -63,8 +63,11 @@ class Page(unittest.TestCase):
         self.assertIn('<span id="asof"></span> <span id="auto-note" role="status"></span> <button id="refresh" class="textbtn"', header)
         # (0.140.0) paused, or could not check: said on the reading's own line, beside "Read again", without opening the menu
         say = function("autoSay")
-        self.assertIn('seen = !box.hidden && autoOn && (autoPaused || autoFailures) ? words : ""', say)
+        # (0.142.0) in plain words: "Paused while you were away", "Could not check just now"; and there is no switch to see
+        self.assertIn('seen = !box.hidden && autoOn && (autoPaused || autoFailures) ? (autoPaused ? "Paused while you were away" : "Could not check just now") : ""', say)
         self.assertIn('note.textContent = seen', say)
+        self.assertIn("#acct-pop #auto, #acct-pop #auto[hidden] { display: none !important; }", PAGE)
+        self.assertIn('>Refresh</button>', header)
         self.assertIn('<div id="acct-pop" hidden><span id="signout-place"></span><span id="auto" hidden><label for="auto-on"', header)
         self.assertIn('<input type="checkbox" id="auto-on" checked> Update by itself</label> <span id="auto-said" role="status"></span>', header)
         for words in ("paused: press “Read again” to carry on", "could not check just now: trying again in ", "waits while the history is shown", '"every " + minutes(AUTO_EVERY)'):
@@ -223,23 +226,13 @@ class Runs(unittest.TestCase):
         """)
         self.assertEqual(out, {"early": 0, "later": 1})
 
-    def test_turned_off_it_asks_nothing_and_that_is_kept_in_this_browser_and_a_browser_that_keeps_nothing_is_on(self):
-        out = run_node("""
-          show(floor(1, now));
-          const box = els["auto-on"]; box.checked = false; box.on.change({target: box});
-          await advance(60 * 60 * 1000);
-          const off = {asked: asked.length, kept: {...kept}, text: els["auto-said"].textContent, checked: els["auto-on"].checked};
-          box.checked = true; box.on.change({target: box});
-          await advance(5 * 60 * 1000);                                           // the reading lapsed long ago: asked at once, then not for five minutes
-          console.log(JSON.stringify({off, on: {asked: asked.length, kept}}));
-        """)
-        self.assertEqual(out["off"], {"asked": 0, "kept": {"factory.refresh": "off"}, "text": "", "checked": False})
-        self.assertEqual(out["on"], {"asked": 1, "kept": {}})
-        remembered = run_node("""show(floor(1, now)); await advance(60 * 60 * 1000); console.log(JSON.stringify({asked: asked.length, checked: els["auto-on"].checked}));""", {"kept": {"factory.refresh": "off"}})
-        self.assertEqual(remembered, {"asked": 0, "checked": False})
-        nothing = run_node("""show(floor(1, now)); await advance(6 * 60 * 1000); const box = els["auto-on"]; box.checked = false; box.on.change({target: box}); await advance(60 * 60 * 1000);
-          console.log(JSON.stringify({asked: asked.length, on: autoOn}));""", {"keeps": False})
-        self.assertEqual(nothing, {"asked": 1, "on": False})                      # on by default; turned off, it stays off while the page is open
+    def test_it_is_always_on_and_a_choice_kept_from_before_to_turn_it_off_is_let_go(self):
+        # (0.142.0) there is no switch to see: a browser that kept "off" from an earlier version updates all the same
+        remembered = run_node("""show(floor(1, now)); await advance(60 * 60 * 1000); console.log(JSON.stringify({asked: asked.length, on: autoOn, kept}));""", {"kept": {"factory.refresh": "off"}})
+        self.assertGreaterEqual(remembered["asked"], 1)
+        self.assertEqual((remembered["on"], remembered["kept"]), (True, {}))
+        nothing = run_node("""show(floor(1, now)); await advance(6 * 60 * 1000); console.log(JSON.stringify({asked: asked.length, on: autoOn}));""", {"keeps": False})
+        self.assertEqual(nothing, {"asked": 1, "on": True})                       # a browser that keeps nothing: on
 
     def test_it_backs_off_when_the_server_cannot_answer_and_comes_back_after_a_good_answer(self):
         for failing in ('fails({error: "GitHub could not be reached, or its answer could not be read."})',

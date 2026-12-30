@@ -751,8 +751,8 @@ class ThePage(unittest.TestCase):
     def test_a_kept_reading_is_shown_with_its_age_and_the_newer_one_is_taken_up_by_the_page_itself_without_a_jump(self):
         page = pathlib.Path(app.PAGE).read_text(encoding="utf-8")
         stamp = page[page.index("function stamp() {"):page.index("async function read(again) {")]
-        self.assertIn('"as of " +', stamp)
-        self.assertIn('const again = " · reading again…", gaveUp = " · no newer reading has come: press “Read again”"', stamp)
+        self.assertIn('"Updated " + (fresh ? "just now"', stamp)                 # (0.142.0) plain words: when it was updated
+        self.assertIn('const again = " · updating…", gaveUp = " · no newer reading came"', stamp)
         self.assertIn('when + (state.reading ? again : state.gaveUp ? gaveUp : used)), state.reading ? el("span", "far") : null);', stamp)
         look = page[page.index("async function lookForNewer() {"):page.index("// The line is laid out to the width there is")]
         self.assertIn("if (Date.now() - lookBegan > WAIT_LIMIT) {", look)     # it stops asking, and says so

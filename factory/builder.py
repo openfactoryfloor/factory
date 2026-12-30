@@ -920,6 +920,10 @@ def picture_words(seen: dict | None, environ=os.environ) -> list[str]:
     return said + [""]
 
 
+CHECK_SAID = "<!-- factory-check {verdict} -->"
+CHECK_SEEN = re.compile(r"<!-- factory-check (passed|failed|not run|none) -->")
+
+
 def check_words(cfg: dict, seen: dict | None) -> list[str]:
     """The pull request's lines about its own check: passed, still fails (its last lines, quoted as other people's
     words), could not be run, or nothing declared."""

@@ -219,6 +219,12 @@ def not_now(event: dict) -> dict:
     is in the store and GitHub's code is still unused, so loading that very address again a quarter of a minute on
     finishes the sign-in, and the page says so. Nothing of the request is repeated in it."""
     again = {"Retry-After": str(AGAIN_SECONDS)}
+    if event["requestContext"]["http"].get("method") == "GET" and event.get("rawPath") in app.SAID_FILES:
+        # (v0.139.0) the small page's own style, which needs no copy of the app: so the page below is styled.
+        body, kind = app.SAID_FILES[event["rawPath"]]
+        return {"statusCode": 200, "headers": {**PLAIN, "Content-Type": kind, "Cache-Control": "public, max-age=31536000, immutable",
+                                               "Content-Security-Policy": app.STRICT_POLICY},
+                "cookies": [], "body": base64.b64encode(body).decode("ascii"), "isBase64Encoded": True}
     if event["requestContext"]["http"].get("method") != "GET" or event.get("rawPath") not in PAGES:
         return said(503, "This factory floor cannot answer just now. Whoever runs it will find why in its log.", **again)
     back = event.get("rawPath") == "/signin/callback"
@@ -227,7 +233,7 @@ def not_now(event: dict) -> dict:
         "If you were signing in: wait a quarter of a minute and load this page again (it carries on from where it was), or begin again." if back else "Try again in a quarter of a minute."],
         ways=((("/signin/start", "Begin again"),) if back else ()) + (("/", "Back to the factory"),))
     return {"statusCode": 503, "headers": {**PLAIN, "Content-Type": "text/html; charset=utf-8", "Referrer-Policy": "no-referrer", **again,
-                                           "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"},
+                                           "Content-Security-Policy": "default-src 'none'; style-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"},
             "cookies": [], "body": base64.b64encode(page).decode("ascii"), "isBase64Encoded": True}
 
 

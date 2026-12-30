@@ -269,6 +269,8 @@ A hosted copy can show [several projects](HOSTING.md#several-projects-on-one-ser
 
 Titles and review notes are other people's words. The page shows them as text, exactly as written.
 
+**Its pages are strict** (from 0.139.0). Every page the app sends, the floor and the small sign-in pages alike, runs only script files and uses only style files from the app itself: no inline script, no inline event handler, no style attribute. Its policy (`Content-Security-Policy`) refuses anything else: `default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src data:; font-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`. The page is written as one file (`factory/app_page.html`); the server serves each of its scripts and styles as a file of its own, under `/page/`, named by a digest of what it holds, so a page only ever loads the very code it was made with. `tests/test_strict_pages.py` fails if an inline script, an inline handler, a style attribute or a looser policy comes back.
+
 ## GitHub's hourly allowance
 
 GitHub gives each login 5,000 requests an hour, shared by everything that login does. One reading of a busy project is several hundred. Without care, a few people reading a few times would use it all, and then nothing else they do on GitHub works until the hour is up.

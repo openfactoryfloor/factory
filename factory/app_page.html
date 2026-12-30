@@ -552,7 +552,8 @@ const THEMES = [{"name": "classic", "label": "Classic", "drawing": "factory"}, {
 const NS = "http://www.w3.org/2000/svg";
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
 const add = (parent, ...kids) => { for (const k of kids) if (k) parent.append(k); return parent; };
-const S = (tag, attrs, text) => { const e = document.createElementNS(NS, tag); for (const k in attrs || {}) e.setAttribute(k, attrs[k]); if (text != null) e.textContent = text; return e; };
+// (A `style` is set through the element's own style, never as an attribute: the page's policy refuses style attributes.)
+const S = (tag, attrs, text) => { const e = document.createElementNS(NS, tag); for (const k in attrs || {}) { if (k === "style") e.style.cssText = attrs[k]; else e.setAttribute(k, attrs[k]); } if (text != null) e.textContent = text; return e; };
 const api = async path => { const r = await fetch("/api/v1/" + path); const body = await r.json(); if (!r.ok) { const no = new Error(body.error || "The server could not answer."); no.signIn = r.status === 401; no.gone = r.status === 404; no.reading = body.reading === true; no.progress = body.progress; no.notSetUp = body.not_set_up === true; no.guide = body.guide; no.restart = body.restart === true; if (no.signIn && body.ended === "no_access") endedWhy = "no_access"; if (no.signIn && body.ended === "not_served") endedWhy = "not_served"; throw no; } return body; };
 const plural = (n, one, many) => n + " " + (n === 1 ? one : many || one + "s");
 const short = (text, n) => { text = String(text || ""); return text.length > n ? text.slice(0, n - 1) + "…" : text; };

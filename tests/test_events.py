@@ -64,6 +64,7 @@ class FakeGitHub:
         self.prs = {p["number"]: p for p in prs}
         self.commits, self.statuses, self.comments = commits or {}, statuses or {}, comments or {}
         self.asked, self.checks, self.combined = [], {}, {}      # {sha: [check runs]}, {sha: [the newest status of each context]}
+        self.runs = []                                           # the workflow runs GitHub lists (the status report's minutes)
 
     def get(self, path):
         self.asked.append(path)
@@ -80,6 +81,9 @@ class FakeGitHub:
             return {"check_runs": found}
         if path.startswith("commits/") and "/status?" in path:
             return {"statuses": self.combined.get(path.split("/")[1], [])}
+        if path.startswith("actions/runs?"):
+            page = int(path.rsplit("page=", 1)[1])
+            return {"workflow_runs": self.runs[(page - 1) * 100:page * 100]}
         raise AssertionError(path)
 
     def pages(self, path, limit):

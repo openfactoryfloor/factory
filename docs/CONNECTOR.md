@@ -30,7 +30,7 @@ Then ask the agent how the factory is getting on.
 
 | Question | What comes back |
 |---|---|
-| `factory_status` | Where every open change stands and what was accepted in the last few days. The same report as [`factory.status`](STATUS.md) |
+| `factory_status` | Where every open change stands and what was accepted in the last few days. The same report as [`factory.status`](STATUS.md), with [the numbers per merged change](STATUS.md#the-numbers) |
 | `factory_change` | The story of one change, step by step: opened, each new version, each review with who did it (the account that posted it, or an independent agent when the record says so) and, when it was sent back, the reviewer's reasons in plain words |
 | `factory_send_backs` | The changes sent back in the last few days, each with how many times and why |
 | `factory_waiting` | What waits to be released on one line (`line`, its id): each merged change waiting since the last release, who made it and how long it has waited, the totals against the line's batch settings, whether a release is due now, whether the gate would hold it as far as can be told, and the rules for an agent. The same answer as `.venv/bin/python -m factory.release waiting` ([batched releases](BATCHING.md)). It starts nothing: asking for a batch release is a command of its own, outside the connector |

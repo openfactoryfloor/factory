@@ -208,7 +208,7 @@ class AtOnce(unittest.TestCase):
                             "closed": [{"number": 7, "updated": "u7", "events": []}]}
         projects = app.Projects({"example/shop": "t", "example/other": "t"}, hub=lambda n, t: object(), histories=lambda n: kept_one if n == "example/shop" else history.History())
         seeded = projects._settled("example/shop")
-        self.assertEqual(seeded, {9: ("u9", [{"type": "change.merged"}], "2026-01-05T00:00:00Z"), 7: ("u7", [], "2026-01-05T00:00:00Z"), "rules": "abc"})
+        self.assertEqual(seeded, {9: ("u9", [{"type": "change.merged"}], "2026-01-05T00:00:00Z", None), 7: ("u7", [], "2026-01-05T00:00:00Z", None), "rules": "abc"})
         self.assertEqual(projects._settled("example/other"), {})             # each project its own; a kept reading without `updated` seeds nothing
 
     def test_read_again_waits_for_github(self):

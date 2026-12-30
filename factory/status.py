@@ -226,13 +226,14 @@ def told(progress, stage: str, done: int | None = None, total: int | None = None
             pass
 
 
-def read_changes(gh, cfg: dict, numbers: list[int], context: str, stamp: str, progress=None) -> dict[int, list[dict]]:
+def read_changes(gh, cfg: dict, numbers: list[int], context: str, stamp: str, progress=None, authors: dict | None = None) -> dict[int, list[dict]]:
     """The events of each change, by number. Each change takes several requests, one after another, so the changes
-    are read a few at a time side by side: a report on fifteen changes otherwise takes most of a minute."""
+    are read a few at a time side by side: a report on fifteen changes otherwise takes most of a minute. `authors`,
+    when given, is filled with who wrote each change's commits (events.commit_authors), at no more cost."""
     read, counting = [0], threading.Lock()
 
     def one(number: int) -> list[dict]:
-        found = events.export(gh, cfg, [number], context=context, recorded=stamp, settle=1)
+        found = events.export(gh, cfg, [number], context=context, recorded=stamp, settle=1, **({"authors": authors} if authors is not None else {}))
         if progress is not None:                         # counted as each is read, in whichever order they end
             with counting:
                 read[0] += 1
@@ -298,6 +299,7 @@ def gather(gh, cfg: dict, days: int = 7, now: datetime.datetime | None = None, c
     open_prs = [p for p in listed_open if into(p)]
     closed = [p for p in listed_closed if into(p) and (p.get("merged_at") or p.get("closed_at") or "") >= since]
     settled: dict[int, list] = {}
+    authors: dict[int, dict] = {}                        # who wrote each change's commits (events.commit_authors)
     rules = hashlib.sha256(json.dumps(raw, sort_keys=True, default=str).encode()).hexdigest()      # which factory file this was worked out under
     if remembered is not None:
         if remembered.get("rules") != rules:
@@ -305,8 +307,9 @@ def gather(gh, cfg: dict, days: int = 7, now: datetime.datetime | None = None, c
             remembered["rules"] = rules
         for p in closed:
             held, ended = remembered.get(p["number"]), p.get("merged_at") or p.get("closed_at") or ""
-            if held and len(held) == 3 and p.get("updated_at") and held[0] == p["updated_at"] and ended and held[2] >= later(ended, SETTLED_SECONDS):
-                settled[p["number"]] = held[1]
+            # (what was remembered before 0.132.0 has no word on who wrote the commits: such a change is read once more)
+            if held and len(held) == 4 and isinstance(held[3], dict) and p.get("updated_at") and held[0] == p["updated_at"] and ended and held[2] >= later(ended, SETTLED_SECONDS):
+                settled[p["number"]], authors[p["number"]] = held[1], held[3]
     numbers = [p["number"] for p in open_prs + closed if p["number"] not in settled]
     # The releases are a separate set of questions (the release workflow's runs and what each carried). They are
     # begun here and collected below, so that they are asked while the changes are being read and not after.
@@ -316,9 +319,9 @@ def gather(gh, cfg: dict, days: int = 7, now: datetime.datetime | None = None, c
     beside.shutdown(wait=False)      # no more is given to it; what it was given goes on to its end
     if numbers:
         told(progress, "changes", 0, len(numbers))
-    by_number = {**read_changes(gh, cfg, numbers, context, stamp, **({"progress": progress} if progress is not None else {})), **settled}      # (called as it always was when nobody is told)
+    by_number = {**read_changes(gh, cfg, numbers, context, stamp, authors=authors, **({"progress": progress} if progress is not None else {})), **settled}      # (called as it always was when nobody is told)
     if remembered is not None:
-        fresh = {p["number"]: remembered[p["number"]] if p["number"] in settled else (p.get("updated_at"), by_number.get(p["number"], []), stamp) for p in closed}
+        fresh = {p["number"]: remembered[p["number"]] if p["number"] in settled else (p.get("updated_at"), by_number.get(p["number"], []), stamp, authors.get(p["number"])) for p in closed}
         for number in [n for n in remembered if n != "rules"]:
             del remembered[number]
         remembered.update(fresh)                         # a settled change keeps the time its events were really read
@@ -344,6 +347,7 @@ def gather(gh, cfg: dict, days: int = 7, now: datetime.datetime | None = None, c
                 "review_skipped": review_skipped(pr, own),
                 "labels": [str(lb.get("name") or "").lower() for lb in pr.get("labels") or [] if isinstance(lb, dict)][:30], "author": one_line(str((pr.get("user") or {}).get("login") or ""), 60) or None, "sent_back": len(backs), "events": own,
                 "item": hoppers.built_for(pr, gh.repo),      # the request this was built for, when the builder built it
+                "commit_authors": authors.get(pr["number"]),     # who wrote its commits, as GitHub names them (None: not known)
                 # Let through with no person as the factory's own lessons edit (lessons.merge_when_clean): the gate
                 # said so on its last version.
                 **({"lessons_alone": True} if lessons_alone(own, head) else {}),
@@ -431,6 +435,9 @@ def gather(gh, cfg: dict, days: int = 7, now: datetime.datetime | None = None, c
         from . import sinks                              # loaded only when a sink is named: nothing more is loaded otherwise
         if sinks.named(cfg):
             out["sending"] = sinks.reported(gh)
+    # The numbers per merged change (0.132.0): from what was read above, and one more question a hundred runs.
+    out["numbers"] = per_merged(gh, out, since, listed_closed, listed_open, kept,
+                             run_minutes(gh, cfg, since, open_prs + closed) if any((c.get("opened") or "") >= since for c in out["accepted"]) else None)
     took = [c["minutes"] for c in out["accepted"] if c["minutes"] is not None]
     out["summary"] = {"accepted": len(out["accepted"]), "accepted_first_time": sum(1 for c in out["accepted"] if not c["sent_back"]),
                       "send_backs": sum(c["sent_back"] for c in out["accepted"] + out["closed"] + out["open"]),
@@ -438,6 +445,133 @@ def gather(gh, cfg: dict, days: int = 7, now: datetime.datetime | None = None, c
                       "tests_recorded": bool(events.checks_stations(cfg)),
                       "median_minutes_to_accept": round(statistics.median(took)) if took else None}
     return out
+
+
+# ── the numbers: per merged change, over the report's days (0.132.0; docs/STATUS.md, "The numbers") ─────────────────
+RUN_PAGES = 10                   # of the workflow runs in the report's days, at most this many hundreds are read
+REVERTS = re.compile(r"Reverts ([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)#([0-9]{1,9})\b")      # GitHub's own words on a change its Revert button opens
+
+
+def run_minutes(gh, cfg: dict, since: str, pulls: list[dict]) -> dict | None:
+    """{change: machine minutes of the workflow runs tied to it}, with how many runs were read and whether there may
+    be more, from GitHub's list of the runs begun since `since`: one question a hundred runs, and no question about
+    any one run. Each run counts from its start to its end (a wait included), and is tied to a change as the cost
+    report ties it (cost.change_of). None when GitHub would not list them (a token that may not read Actions)."""
+    from . import cost                                   # (loaded only here: the report does not need it otherwise)
+    known, runs, cut = cost.names(cfg), [], False
+    try:
+        for page in range(1, RUN_PAGES + 1):
+            said = gh.get(f"actions/runs?created=%3E%3D{since}&per_page=100&page={page}") or {}
+            got = [r for r in said.get("workflow_runs") or [] if isinstance(r, dict)] if isinstance(said, dict) else []
+            runs += got
+            if len(got) < 100:
+                break
+        else:
+            cut = True
+    except (urllib.error.URLError, TimeoutError, http.client.HTTPException):
+        return None
+    runs = [r for r in {r.get("id"): r for r in runs}.values() if r.get("status") == "completed"]      # one still going: its minutes are not known yet
+    of = cost.ties(runs, pulls, lambda run: known.get(str(run.get("path") or "").rsplit("/", 1)[-1]) == "the builder")
+    tied: dict[int, list[int]] = {}
+    untied = 0
+    for run in runs:
+        took = cost.minutes(run.get("run_started_at") or run.get("created_at"), run.get("updated_at"))
+        if of.get(run.get("id")) is None:
+            untied += took
+        else:
+            tied.setdefault(of[run["id"]], [0, 0])[0] += took
+    return {"by_change": tied, "runs": len(runs), "cut_short": cut, "untied": untied}
+
+
+def per_merged(gh, out: dict, since: str, listed_closed: list[dict], open_prs: list[dict], release_events: list[dict], ran: dict | None) -> dict:
+    """The four numbers, per merged change, over the report's days. Each is a figure with what it was worked out
+    from, or None with `why` it cannot be known here: never a zero that only means nothing was recorded."""
+    merged = out["accepted"]
+    unknown = lambda why: {"value": None, "why": why}      # noqa: E731
+    none_merged = "no change was merged in these days"
+    # Machine minutes: only the changes both opened and merged in the report's days, since the runs read are those
+    # begun in these days, and a change opened earlier had runs before them.
+    whole = [c for c in merged if (c.get("opened") or "") >= since]
+    if not merged:
+        minutes_each = unknown(none_merged)
+    elif not whole:
+        minutes_each = unknown("not recorded here: every change merged in these days was opened before them, when its runs are not read")
+    elif ran is None:
+        minutes_each = unknown("not recorded here: GitHub would not list this project's workflow runs to this reader")
+    else:
+        from . import cost                               # (the one way both reports count minutes per merged change)
+        each = cost.each_merged(ran["by_change"], [c["number"] for c in whole], ran["untied"])
+        minutes_each = unknown("not recorded here: no workflow run in these days could be tied to a change merged in them") if each is None else \
+            {"value": each["minutes"], "changes": each["changes"], "left_out": each["left_out"], "untied_minutes": each["untied_minutes"],
+             "runs_read": ran["runs"], "cut_short": ran["cut_short"]}
+    # Model calls are noted on each run's jobs, which takes several questions for every run: the cost report reads
+    # them, the status report does not.
+    calls_each = unknown("not recorded here: the cost report reads model calls (they take several questions to GitHub for every run)")
+    # Send-backs: only those recorded. A review station is what records them.
+    if not out["review_station"]:
+        backs_each = unknown("not recorded here: this factory file names no review station, which is what records a send-back")
+    elif not merged:
+        backs_each = unknown(none_merged)
+    else:
+        backs_each = {"value": round(sum(c["sent_back"] for c in merged) / len(merged), 2), "changes": len(merged), "send_backs": sum(c["sent_back"] for c in merged)}
+    # Undone: reverted by a change GitHub's Revert button opened (its own words name the change), and merged; or
+    # carried by a release the project's undo then rolled back.
+    numbers_merged = {c["number"] for c in merged}
+    reverted = {int(m.group(2)) for p in listed_closed + open_prs if p.get("merged_at")
+                for m in REVERTS.finditer(str(p.get("body") or "")[:2000]) if m.group(1).lower() == gh.repo.lower()} & numbers_merged
+    started = {(e.get("line"), e.get("shipment")): e for e in release_events if e.get("type") == "shipment.started"}
+    rolled = {n for e in release_events if e.get("type") == "shipment.rolled_back"
+              for n in (started.get((e.get("line"), e.get("shipment"))) or {}).get("carries") or [] if type(n) is int} & numbers_merged
+    undone = sorted(reverted | rolled)
+    undo = unknown(none_merged) if not merged else {"value": round(len(undone) / len(merged), 2), "changes": len(merged), "undone": undone,
+                                                     "releases_read": out.get("lines") is not None and bool(out.get("lines"))}
+    # Builder changes whose every commit GitHub lists as written by the workflow's own account (which the builder writes as;
+    # another workflow writing as it would count too).
+    built = [c for c in merged if c.get("item") is not None]
+    told = [c for c in built if isinstance(c.get("commit_authors"), dict) and c["commit_authors"].get("whole")]
+    if not built:
+        alone = unknown("no change the builder built was merged in these days")
+    elif not told:
+        alone = unknown("not recorded here: who wrote the builder's merged changes could not be read")
+    else:
+        by_itself = [c["number"] for c in told if not c["commit_authors"]["others"]]
+        alone = {"value": round(len(by_itself) / len(told), 2), "changes": len(told), "builder_only": len(by_itself), "not_read": len(built) - len(told)}
+    return {"merged": len(merged), "minutes": minutes_each, "model_calls": calls_each, "send_backs": backs_each, "undone": undo, "builder_alone": alone}
+
+
+def number_lines(found: dict | None) -> list[str]:
+    """The numbers, in words: each figure, or plainly that it is not recorded here and why."""
+    if not found or not found.get("merged"):
+        return []
+    share = lambda v: f"{round(v * 100)}%"      # noqa: E731
+    out = ["", f"Per merged change ({found['merged']} merged)"]
+    m = found["minutes"]
+    if m["value"] is not None:
+        out.append(f"  Machine minutes: at least {m['value']:g} each, over the {plural(m['changes'], 'change')} opened and merged in these days"
+                   + (f" ({m['left_out']} with no run tied to it left out)" if m.get("left_out") else "")
+                   + (", from fewer runs than there were" if m.get("cut_short") else "")
+                   + f". {m['untied_minutes']:,} minutes of runs were tied to no change, and some may be theirs.")
+    else:
+        out.append(f"  Machine minutes: {m['why']}.")
+    out.append(f"  Model calls: {found['model_calls']['why']}.")
+    b = found["send_backs"]
+    out.append(f"  Send-backs: {b['value']:g} each ({plural(b['send_backs'], 'recorded send-back')}). Only recorded send-backs count." if b["value"] is not None else f"  Send-backs: {b['why']}.")
+    u = found["undone"]
+    if u["value"] is not None:
+        out.append(f"  Undone later: {share(u['value'])} ({len(u['undone'])} of {u['changes']}"
+                   + (": " + ", ".join(f"#{n}" for n in u["undone"][:10]) if u["undone"] else "") + "), by a merged revert"
+                   + (" or a release that was rolled back" if u.get("releases_read") else "") + ".")
+    else:
+        out.append(f"  Undone later: {u['why']}.")
+    a = found["builder_alone"]
+    out.append(f"  Builder's changes merged with every commit from its own account (github-actions[bot]): {share(a['value'])} ({a['builder_only']} of {a['changes']}"
+               + (f"; {a['not_read']} more could not be read" if a.get("not_read") else "") + ")." if a["value"] is not None else f"  Builder's changes merged with every commit from its own account (github-actions[bot]): {a['why']}.")
+    # The report's own words, kept to its 78 columns: a long one carries on, indented, on the rows after it.
+    return out[:2] + [row for line in out[2:] for row in textwrap.wrap(line, 78, initial_indent="", subsequent_indent="    ", drop_whitespace=True, break_on_hyphens=False)]
+
+
+def plural(n: int, word: str) -> str:
+    return f"{n} {word}" + ("" if n == 1 else "s")
 
 
 def later(when: str, seconds: int) -> str:
@@ -864,6 +998,7 @@ def render(report: dict) -> str:
         lines.append(f"  {len(report['closed'])} closed without being accepted: " + ", ".join(f"#{c['number']}" for c in report["closed"]) + ".")
     if report.get("closed_cut_short"):
         lines.append("  Only the 100 most recently updated closed changes were read, so these counts may be short.")
+    lines += number_lines(report.get("numbers"))
     if report.get("lines") is None:
         lines += ["", "Releases", "  The releases could not be read this time."]
     for line in report.get("lines") or []:

@@ -186,7 +186,8 @@ From 0.129.0, with the merger's `start` job: a built change that clashes with wh
 
 ## What a built change may not touch
 
-- **For a request that came through the request door** (or one whose issue cannot be read), two more rules, in any letter case. **Refused:** the instructions agents and tools obey (the names in [REQUESTS.md](REQUESTS.md#the-owners-key), as a file or a folder anywhere in a path, and any a project adds with `builder.agent_files`) and the review standard. The model is told so in its instructions; a change that touches one goes to the bin with the reason "guidance". **Allowed but merged by a person:** any file whose name begins with README or CONTRIBUTING, in any folder and with any ending: a change to one waits for a person to merge it, whatever the request's key says ([REQUESTS.md](REQUESTS.md#the-owners-key)).
+- **For every built change** (from 0.137.0; before, only for a request that came through the request door), in any letter case: the instructions agents and tools obey (the names in [REQUESTS.md](REQUESTS.md#the-owners-key), as a file or a folder anywhere in a path, and any a project adds with `builder.agent_files`) and the review standard. The model is told so in its instructions; a change that touches one goes to the bin with the reason "guidance".
+- **For a request that came through the request door** (or one whose issue cannot be read), one more rule. **Allowed but merged by a person:** any file whose name begins with README or CONTRIBUTING, in any folder and with any ending: a change to one waits for a person to merge it, whatever the request's key says ([REQUESTS.md](REQUESTS.md#the-owners-key)).
 
 - Anything under `.github/` (your workflows), `factory.yml`, and the lessons file when `factory.yml` names one (`lessons.file`): the rules the change will be judged by. When a lessons file is named, the builder is also told its name and to read it before the code.
 - **The one exception:** a request from the hopper marked `lessons: true` may change the lessons file, and nothing else. A change it makes to any other file goes to the bin. With `lessons.merge_when_clean` on, the builder also asks GitHub to merge the factory's own lessons edit by itself once it passes, and says plainly on the pull request when GitHub will not ([learning from send-backs](LEARNING_FROM_SEND_BACKS.md#letting-clean-lessons-in-with-no-person)). Such a request needs no go-ahead when it is the factory's own request for lessons, unedited; any other needs the `go` label. The same holds when the change is taken up again after a send-back. See [learning from send-backs](LEARNING_FROM_SEND_BACKS.md).
@@ -194,6 +195,28 @@ From 0.129.0, with the merger's `start` job: a built change that clashes with wh
 - Anything but ordinary text files: no binary file, no link, no submodule.
 
 A change that breaks one of these is not used, and the item goes to the bin. They are checked twice, once by each job.
+
+### Keeping the builder to some paths
+
+From 0.137.0 a project can fence the builder in, in `factory.yml`:
+
+```yaml
+builder:
+  only: ["src/**", "tests/**", "docs/*.md"]     # a built change may touch these, and nothing else
+  keep_off: [src/billing/**, "**/*.lock"]      # and never these, even inside `only`
+```
+
+Either, both, or neither: with neither, the builder behaves exactly as before. Both are lists of path patterns in the factory file's own pattern language, the one risk areas use (`*` and `?` stay inside one folder, `**` crosses folders). They are read strictly, from the default branch, before the model changes anything. On top of them the fixed refusals always hold: the workflows, the factory file, the agents' files and the review standard.
+
+- **Told to the model first,** in its instructions, so a build is not spent on a change that would be refused.
+- **Checked where it cannot be got round:** in the record job, on the change about to be pushed, every time (a first build, a further build after a failed check, a new version after a send-back, a rebuild); and in the build job too, as an early no. Every name the change touches counts: both names of a renamed file, a deleted file, a file whose mode changed. A link or a submodule is refused in any case.
+- **A name the fence cannot judge is refused:** anything but printable ASCII (so a look-alike of a fenced name cannot pass for another), an empty part, `.` or `..`. `keep_off` matches without regard to letter case; `only` must match as written.
+- **What happens to a refused change:** nothing is pushed and nothing is opened. The item goes to the bin, which counts as a build used, so the builder does not try it again by itself; the issue (or the pull request, for a new version) says "It tried to change `PATH`, which this project keeps the builder off", and the Request page's row says the same.
+- **The merger's second fence.** Where a project lets built changes merge by themselves, the merger never merges a built change whose files, as GitHub lists them for the pull request, touch a fenced path. That list includes any commit a person pushed onto the built branch: such a change waits for a person to merge it, whoever wrote the fenced part.
+
+**What the fence is not.** It limits what the builder may write. It does not limit what the project's own checks run when a pull request opens, which is whatever the project's workflows run (the factory's own check job runs the change in a job that holds nothing). Nor does it stop a person: anyone who may write can still change any path and merge it.
+
+**A worked example.** A project whose code lives in `src/` and whose release scripts live in `scripts/release/`, and which wants the builder to work on its code and tests only, writes `only: ["src/**", "tests/**"]` and `keep_off: [scripts/release/**, "**/requirements*.txt"]`. A request to fix a bug in `src/report.py` is built as before. A build that also "tidies" `scripts/release/promote.sh` is refused before anything is pushed, the request goes to the bin saying it tried to change `scripts/release/promote.sh`, and a person decides what happens next.
 
 ## Setting it up
 

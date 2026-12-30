@@ -739,7 +739,8 @@ class TheBuilderLetsOnlyTheLessonsHopperThrough(unittest.TestCase):
                       now=builder_tests.NOW, call=call, only=7)
         self.assertIn(sneaky, prompts[0])                       # the request, fenced, as material
         self.assertNotIn("SNEAKY", told[0])                     # the instructions are the factory's, from the default branch
-        self.assertEqual(told[0], builder.system(WITH_HOPPER, "bugs"))
+        self.assertEqual(told[0], builder.system_for(WITH_HOPPER, "bugs"))      # (with the agents' files kept from every built change, 0.137.0)
+        self.assertTrue(told[0].startswith(builder.system(WITH_HOPPER, "bugs")))
 
     def test_kept_from_builds(self):
         self.assertEqual(builder.kept_from_builds(WITH_HOPPER), LESSONS)

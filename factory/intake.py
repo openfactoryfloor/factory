@@ -880,6 +880,10 @@ class Door:
             if binned:
                 # Where a person's own label put it there, the smallest action is taking that label off (decide.out_of_the_bin).
                 by_hand = binned[0].get("kind") == "by_hand"
+                path = fenced_said(gh, [number] + ([opened["number"]] if opened else []))
+                if path:
+                    return {**answer, "status": "stuck", "why": f"the builder's change was refused: it tried to change {path}, which this project keeps the builder off",
+                            **({"unbin": binned[0]["number"]} if by_hand else {})}
                 return {**answer, "status": "stuck", "why": f"it is in the bin, for a person to decide ({binned[0]['why']})",
                         **({"unbin": binned[0]["number"]} if by_hand else {})}
         if opened:
@@ -1027,6 +1031,25 @@ PICTURES_SEEN = re.compile(r"<!-- factory-pictures run=([1-9][0-9]{0,15}) name=(
                            r"( same)?(?: missing=((?:(?:before|after):(?:build|answer|taken|none),?){1,2}))? -->")      # (builder.PICTURES_SEEN)
 MISSING_WORDS = {"build": "its build failed", "answer": "the app did not answer at its address", "taken": "the pictures could not be taken",
                  "none": "no picture could be taken"}      # (builder.MISSING_WORDS)
+
+
+FENCED_SEEN = re.compile(r"<!-- factory-fenced path=([A-Za-z0-9%._~/-]{1,600}) -->")      # (builder.FENCED_SEEN)
+
+
+def fenced_said(gh, numbers: list[int]) -> str | None:
+    """The path the builder's own comment says its refused change tried to change (builder.fenced_mark), on the issue
+    or the pull request: only a comment of the workflow's own account counts. None when there is none, or it cannot
+    be read."""
+    for number in numbers:
+        try:
+            comments = gh.pages(f"issues/{number}/comments", 300)
+        except Exception:                                # noqa: BLE001  words only, never what decides: unread is the usual words
+            continue
+        for c in reversed([c for c in comments or [] if isinstance(c, dict)]):
+            found = FENCED_SEEN.search(str(c.get("body") or "")) if hoppers.own(c) else None
+            if found:
+                return urllib.parse.unquote(found.group(1))[:300]
+    return None
 
 
 def built_words(body) -> dict:

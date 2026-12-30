@@ -311,6 +311,31 @@ class Merger:
                 return f"it was built from a request filed at the request door (#{item}) and changes {', '.join(docs[:3])}, which a person reads before it is merged"
         return ""
 
+    def fence_holds(self, pr: dict) -> str:
+        """Why a built change waits for a person because it touches a path the factory file keeps the builder off
+        (`builder.only`, `builder.keep_off`: docs/BUILDER.md, "Keeping the builder to some paths"), or "". The second
+        fence, after the builder's own record job: decided from every file GitHub lists for the pull request, both
+        names of a rename, so it covers commits a person pushed onto the built branch too. Such a change is never
+        merged by this tool; a person can still merge it. A list that cannot be read holds it."""
+        if hoppers.built_for(pr, self.gh.repo) is None:
+            return ""
+        from . import builder                         # (here: the fence's one reading)
+        try:
+            only, keep_off = builder.fence(self.cfg)
+        except hoppers.HopperError:
+            return "the factory file's builder settings cannot be read, so whether it touches a path kept from the builder is not known: a person merges it"
+        if only is None and keep_off is None:
+            return ""
+        try:
+            files = self.gh.pages(f"pulls/{pr['number']}/files", FILES_READ)
+        except SAFE:
+            files = None
+        if not isinstance(files, list) or len(files) >= FILES_READ:
+            return "the files it changes could not all be read, so whether it touches a path kept from the builder is not known: a person merges it"
+        names = {str(f.get(k) or "") for f in files if isinstance(f, dict) for k in ("filename", "previous_filename")} - {""}
+        hit = sorted(n for n in names if builder.fenced(n, self.cfg))
+        return f"it changes {hit[0]}, which this project keeps the builder off: a person merges it" if hit else ""
+
     # ── its own marks ──────────────────────────────────────────────────────────────────────────────────────────────
     def marks(self, number: int) -> list[tuple[str, str]]:
         """This tool's own marks on the pull request, oldest first: (word, sha). Only comments of the workflow account
@@ -345,6 +370,9 @@ class Merger:
         door = self.door_holds(pr)
         if door:
             return False, door, None
+        fenced = self.fence_holds(pr)
+        if fenced:
+            return False, fenced, None
         if (pr.get("base") or {}).get("ref") != self.default:
             return False, f"it is not into {self.default}", None
         if type(head_repo.get("id")) is not int or head_repo.get("id") != base_repo.get("id"):

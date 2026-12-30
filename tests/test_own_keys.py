@@ -381,7 +381,8 @@ class WhatItMayNotTouch(unittest.TestCase):
         for name in ("AGENTS.md", "CLAUDE.md", ".claude", ".codex", ".windsurf", ".roo", ".continue", ".clinerules", "docs/REVIEW_STANDARD.md",
                      "You may update a README or CONTRIBUTING file, in any folder"):
             self.assertIn(name, told)
-        self.assertEqual(builder.system_for({}, None, door=False), builder.system({}, None))
+        # Since 0.137.0 every built change is told the agents' files are kept from it; a door item in the door's own words.
+        self.assertEqual(builder.system_for({}, None, door=False), builder.system({}, None) + "\n\n" + builder.AGENT_RULE.format(standard="docs/REVIEW_STANDARD.md", added=""))
         self.assertIn("rules/standard.md", builder.system_for({"review": {"standard": "./rules/standard.md"}}, None, door=True))
 
 

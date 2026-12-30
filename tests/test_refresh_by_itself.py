@@ -45,7 +45,7 @@ class Page(unittest.TestCase):
         self.assertIn("const AUTO_MOST = 30 * 60 * 1000;", BLOCK)
         self.assertIn("const AUTO_IDLE = 8 * 60 * 60 * 1000;", BLOCK)
         self.assertIn('const AUTO_KEY = "factory.refresh";', BLOCK)
-        self.assertNotIn("setInterval", PAGE)                                    # nothing ticks: each ask plans the next
+        self.assertNotIn("setInterval", PAGE)                                    # no interval: each ask plans the next (the foot's half-minute wording timer asks nothing: Stamped)
 
     def test_it_asks_plainly_and_only_for_the_state_and_the_history(self):
         asked = re.findall(r'api\(([^)]*)\)', BLOCK)
@@ -543,6 +543,29 @@ class Stamped(unittest.TestCase):
         self.assertEqual(seen["at1d"], ["Updated " + out["made"]] * 2)          # a day old: its day and clock time
         self.assertEqual(seen["gaveUp"][0], "Updated " + out["made"] + " · no newer reading came · Refresh to try again")
         self.assertEqual(out["asked"], 0)                                      # nothing asked of anything to say it
+
+
+    def test_the_wording_timer_never_asks_the_server_or_github_anything(self):
+        # (0.143.0, review of #224) the one timer that ticks: it rewrites the foot from the clock, and nothing else
+        if not NODE:
+            self.skipTest("node is not installed")
+        start = PAGE.index("function retell() {")
+        timer = "\n".join(PAGE[start:].split("\n")[:2])
+        for never in ("api(", "fetch(", "read(", "autoAsk", "XMLHttpRequest", "sendBeacon"):
+            self.assertNotIn(never, timer, never)
+        code = "\n".join(function(n) for n in ("updatedWords", "readingAt", "stampLine")) + "\nlet stampSaid = null;\n" + timer
+        driver = r"""
+          let apiAsked = 0; globalThis.api = () => { apiAsked++; };
+          state = {as_of: new RealDate(now).toISOString()}; stampLine(true);
+          for (let i = 0; i < 2 * 60 * 24; i++) advance(30 * 1000);        // a day of half minutes
+          console.log(JSON.stringify({asked, apiAsked, planned: timers.length, said: text(els["asof"].kids[0])}));
+        """
+        done = subprocess.run([NODE, "-e", STAMP + code + "\n" + driver], capture_output=True, text=True, timeout=60)
+        self.assertEqual(done.returncode, 0, done.stderr[-2000:])
+        out = json.loads(done.stdout)
+        self.assertEqual((out["asked"], out["apiAsked"]), (0, 0))         # neither the server nor GitHub, in a day of ticks
+        self.assertEqual(out["planned"], 1)                                 # each rewrite plans only the next
+        self.assertTrue(out["said"].startswith("Updated "))
 
 
 @unittest.skipUnless(NODE, "no node here to run the page's own functions")

@@ -235,7 +235,7 @@ const FLOOR = /^[A-Za-z0-9_-][A-Za-z0-9_.-]{0,99}\/[A-Za-z0-9_-][A-Za-z0-9_.-]{0
 const location = {hash: given.hash || ""};
 const pushed = [];
 const history = {pushState: (a, b, url) => { pushed.push(url); location.hash = url; }, replaceState: () => {}};
-const window = {scrollTo: () => {}, addEventListener: () => {}};
+const winOn = {}, window = {scrollTo: () => {}, addEventListener: (t, f) => { winOn[t] = f; }};
 const els = {}; for (const id of ["panel", "sections", "menu", "cost", "ask", "floorhead", "waiting", "where", "org-pick", "org-box", "project-pick"]) { els[id] = new Node("div"); els[id].id = id; }
 els.cost.hidden = !!given.costHidden; els.ask.hidden = !!given.askHidden;
 const document = {body: new Node("body"), getElementById: id => els[id], addEventListener: () => {}, createTextNode: t => { const n = new Node("#text"); n.textContent = t; return n; }};
@@ -262,6 +262,8 @@ def run_node(driver, **given):
         + PAGE[PAGE.index("const orgNow = "):PAGE.index("function waitingOf(")] + function("waitingOf") \
         + PAGE[PAGE.index("const waitingTotal = "):PAGE.index("\n", PAGE.index("const waitingTotal = "))] + "\n"
     pickers = function("picker") + "function closePickers() {}\n" + function("drawProjectPicker")
+    start = PAGE.index('window.addEventListener("popstate"')
+    pickers += PAGE[start:PAGE.index("});", start) + 3] + "\n"                 # the page's own back and forward
     script = HARNESS + shared + pickers + function("hashParts") + BLOCK + "\n(() => {\n" + driver + "\n})();"
     done = subprocess.run([NODE, "-e", "const given = " + json.dumps(given) + ";\n" + script], capture_output=True, text=True, timeout=60)
     if done.returncode:
@@ -415,6 +417,42 @@ console.log(JSON.stringify({before, after, projects, menu, section, pushed, gone
         self.assertNotIn("Floor", out["menu"])                                                # the other organisation's project's sections are hidden
         self.assertEqual((out["section"], out["pushed"][-1]), ("home", "#other"))
         self.assertEqual(out["gone"], ["other/site"])                                         # choosing a project there goes to it
+
+    def test_back_forward_and_each_address_form_leave_both_pickers_saying_where_you_are(self):
+        # (0.142.1, review of #225) what the reviewer ran by hand: back, forward, and #OWNER, #OWNER/REPO, #OWNER/REPO/SECTION
+        floors = [{"id": "example/shop"}, {"id": "example/blog"}, {"id": "other/site"}]
+        out = run_node("""const name = id => els[id].all().find(n => n.tag === "button").children.find(n => (n.className || "").startsWith("name")).textContent;
+const where = () => [name("org-pick"), name("project-pick"), section, els.sections.children.some(li => li.text() === "Floor")];
+const go = h => { location.hash = h; winOn.popstate(); return where(); };
+showSection("floor"); drawProjectPicker();
+const seen = {start: where()};
+els["org-pick"].all().find(n => n.dataset && n.dataset.id === "other").onclick(); seen.chose = where();
+seen.back = go("#example/shop");                       // back: the address before
+seen.forward = go("#other");                           // forward again
+seen.owner = go("#example");                           // an organisation's own address: its home, its project still chosen
+seen.repo = go("#example/shop");
+seen.section = go("#example/shop/changes");
+console.log(JSON.stringify(seen));""", **EVERY, floors=floors)
+        self.assertEqual(out["start"], ["example", "shop", "floor", True])
+        self.assertEqual(out["chose"], ["other", "Choose a project", "home", False])
+        self.assertEqual(out["back"], ["example", "shop", "floor", True])
+        self.assertEqual(out["forward"], ["other", "Choose a project", "home", False])
+        self.assertEqual(out["owner"], ["example", "shop", "home", True])
+        self.assertEqual(out["repo"], ["example", "shop", "floor", True])
+        self.assertEqual(out["section"], ["example", "shop", "changes", True])
+
+    def test_a_project_name_two_organisations_share_is_not_taken_for_the_other(self):
+        # (0.142.1, review of #225) example/site open, other/site exists: choosing "other" does not show "site" as chosen
+        floors = [{"id": "example/site"}, {"id": "example/blog"}, {"id": "other/site"}]
+        out = run_node("""const name = id => els[id].all().find(n => n.tag === "button").children.find(n => (n.className || "").startsWith("name")).textContent;
+showSection("floor"); drawProjectPicker();
+els["org-pick"].all().find(n => n.dataset && n.dataset.id === "other").onclick();
+const chosen = els["project-pick"].all().filter(n => n.className === "pick-option").map(n => [n.dataset.id, n.attrs["aria-selected"]]);
+els["project-pick"].all().find(n => n.dataset && n.dataset.id === "other/site").onclick();
+console.log(JSON.stringify({button: name("project-pick"), chosen, gone}));""", project="example/site", state=STATE, shape=SHAPE, ready=True, floors=floors)
+        self.assertEqual(out["button"], "Choose a project")
+        self.assertEqual(out["chosen"], [["other/site", "false"]])
+        self.assertEqual(out["gone"], ["other/site"])                                  # the other organisation's site, not this one
 
     def test_an_organisations_address_is_its_home(self):
         out = run_node("""const read = h => { location.hash = h; return hashParts(); };

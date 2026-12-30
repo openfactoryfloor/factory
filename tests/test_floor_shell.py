@@ -37,7 +37,7 @@ class Sections(unittest.TestCase):
     def test_six_sections_in_order_each_from_a_closed_list(self):
         self.assertIn('const SECTION_IDS = ["floor", "requests", "changes", "releases", "numbers", "settings"];', PAGE)
         labels = re.findall(r'\{id: "(\w+)", label: "([^"]+)", show: (\w+)\}', BLOCK)
-        self.assertEqual(labels, [("home", "All projects", "sectionHome"), ("floor", "Floor", "sectionFloor"), ("requests", "Requests", "sectionRequests"), ("changes", "Changes", "sectionChanges"),
+        self.assertEqual(labels, [("home", "All projects", "sectionHome"), ("people", "People and roles", "sectionOrg"), ("billing", "Plan and billing", "sectionOrg"), ("floor", "Floor", "sectionFloor"), ("requests", "Requests", "sectionRequests"), ("changes", "Changes", "sectionChanges"),
                                   ("releases", "Releases", "sectionReleases"), ("numbers", "Numbers and cost", "sectionNumbers"), ("settings", "Project settings", "sectionSettings"),
                                   ("setup", "Set up the factory", "sectionSetup")])      # (0.144.0) a repository with no factory: its one entry, never in an address's section
         self.assertIn("SECTION_IDS.includes(bits[2])", function("hashParts"))          # an address names only a known section
@@ -229,6 +229,7 @@ class Node { constructor(tag) { this.tag = tag; this.children = []; this.attrs =
   click() { if (this.onclick) this.onclick({preventDefault() {}, stopPropagation() {}}); }
   focus() { document.activeElement = this; } contains(n) { return this.all().includes(n); } }
 const SECTION_IDS = ["floor", "requests", "changes", "releases", "numbers", "settings"];
+const ORG_SECTIONS = ["home", "people", "billing"], orgWide = s => ORG_SECTIONS.includes(s);
 let section = "floor", sectionHost = null, org = null, project = given.project, state = given.state, shape = given.shape, past = {changes: {}};
 let floors = given.floors || [], me = given.me || null, access = null, repos = given.repos || null, bare = given.bare || null, reposWhy = given.reposWhy || "";
 const LOOK_AGAIN_MS = 60000; let lookedAgain = given.lookedAgain || 0; const lookAgainPressed = []; function lookAgain() { lookAgainPressed.push(1); } const gone = []; function goToFloor(id) { gone.push(id); }
@@ -304,7 +305,7 @@ console.log(JSON.stringify({seen, links: els.sections.children.length, asked}));
         self.assertEqual(out["seen"]["changes"], ["example / shop", "Changes", "Every open change on this project, whoever made it, and what it is waiting for."])
         self.assertEqual({k: v[1] for k, v in out["seen"].items()}, {"floor": "Floor", "requests": "Requests", "changes": "Changes", "releases": "Releases",
                                                                      "numbers": "Numbers and cost", "settings": "Project settings"})
-        self.assertEqual(out["links"], 9)                                  # (0.140.0) the organisation's heading and All projects, the project's heading and its six
+        self.assertEqual(out["links"], 11)                                 # (0.145.3) the organisation's heading and its three, the project's heading and its six
         self.assertEqual(out["asked"], ["my-requests"])                    # the person's requests, when Requests opens; never the cost
 
     def test_changes_are_a_table_with_who_made_each_its_pill_and_the_action_that_fits(self):
@@ -330,7 +331,7 @@ const counts = els.sections.children.map(li => li.text());
 console.log(JSON.stringify({said, where, counts, pushed}));""", **EVERY)
         self.assertEqual(out["said"], ["1 change is ready to merge #13", "1 change needs a person's review #14", "A release is held on “web” #9 touches payments"])
         self.assertEqual(out["where"], ["changes", "changes", "releases"])
-        self.assertEqual(out["counts"], ["example", "All projects 3", "shop", "Floor", "Requests", "Changes 2", "Releases 1", "Numbers and cost", "Project settings"])
+        self.assertEqual(out["counts"], ["example", "All projects 3", "People and roles", "Plan and billing", "shop", "Floor", "Requests", "Changes 2", "Releases 1", "Numbers and cost", "Project settings"])
 
     def test_releases_say_what_is_held_and_how_the_last_went_and_release_through_the_gate(self):
         out = run_node("""showSection("releases"); const text = els.panel.text(); const b = els.panel.all().find(n => n.tag === "button"); b.click();
@@ -482,7 +483,7 @@ console.log(JSON.stringify({orgs, projects, own, foot, footName}));""", **EVERY,
         self.assertEqual(out["own"]["list"], ["notes · no factory yet", "Connect this account"])      # the picker's last entry: the way to add it
         self.assertEqual(out["own"]["head"][:2], ["Your own repositories", "someone (you)"])
         self.assertEqual(out["own"]["rows"], ["notes Private repository No factory yet Set it up"])
-        self.assertEqual(out["own"]["menu"], ["someone", "All projects"])
+        self.assertEqual(out["own"]["menu"], ["someone", "All projects", "People and roles", "Plan and billing"])
         self.assertTrue(out["own"]["noProject"])                                               # the foot says nothing of the last project
 
     def test_choosing_a_repository_with_no_factory_shows_set_up_and_the_menu_has_only_that(self):
@@ -498,13 +499,13 @@ choose("project-pick", "northgate/storefront");
 console.log(JSON.stringify({there, after, docs, gone}));""", **EVERY, floors=floors, repos=self.REPOS, me={"login": "someone", "sign_in": True, "signed_in": True})
         t = out["there"]
         self.assertEqual((t["org"], t["project"]), ("example", "blog"))      # both pickers say where you are
-        self.assertEqual(t["menu"], ["example", "All projects 3", "blog", "Set up the factory"])  # only that item (the 3: what waits on the shop), until it is set up
+        self.assertEqual(t["menu"], ["example", "All projects 3", "People and roles", "Plan and billing", "blog", "Set up the factory"])  # only that item (the 3: what waits on the shop), until it is set up
         self.assertEqual(t["head"], ["example / blog", "Set up the factory", "This project has no factory yet. Setting one up takes about a minute, and nothing changes in the project until you merge the one change that adds it."])
         self.assertEqual((t["section"], t["pushed"][-1]), ("setup", "#example/blog/setup"))      # an address of its own, naming no project
         self.assertEqual(t["link"], "https://account.example.com/setup?repository=example%2Fblog")    # handed over, the repository a hint only
         self.assertIn("Goes to account.example.com", t["text"])                              # where it goes, said before the person leaves
         self.assertTrue(t["noProject"])
-        self.assertEqual(out["after"], {"org": "northgate", "project": "Choose a project", "menu": ["northgate", "All projects"], "section": "home", "bare": None})
+        self.assertEqual(out["after"], {"org": "northgate", "project": "Choose a project", "menu": ["northgate", "All projects", "People and roles", "Plan and billing"], "section": "home", "bare": None})
         self.assertEqual(out["docs"], {"org": "northgate", "project": "docs", "section": "setup"})      # another with no factory: both follow again
         self.assertEqual(out["gone"], ["northgate/storefront"])                               # one with a factory: its floor
 
@@ -515,7 +516,7 @@ choose("project-pick", "example/blog"); choose("org-pick", "northgate");
 const go = h => { location.hash = h; winOn.popstate(); return {org: name("org-pick"), project: name("project-pick"), section, menu: menu(), named: hashParts().name}; };
 console.log(JSON.stringify({back: go("#example/blog/setup"), project: go("#example/shop"), again: go("#example/blog/setup"), gone}));""",
                        **EVERY, floors=floors, repos=self.REPOS, me={"login": "someone", "sign_in": True, "signed_in": True})
-        self.assertEqual(out["back"], {"org": "example", "project": "blog", "section": "setup", "menu": ["example", "All projects 3", "blog", "Set up the factory"], "named": ""})
+        self.assertEqual(out["back"], {"org": "example", "project": "blog", "section": "setup", "menu": ["example", "All projects 3", "People and roles", "Plan and billing", "blog", "Set up the factory"], "named": ""})
         self.assertEqual(out["project"]["section"], "floor")
         self.assertEqual(out["project"]["project"], "shop")
         self.assertEqual(out["again"]["section"], "setup")
@@ -635,6 +636,39 @@ console.log(JSON.stringify([read("#example"), read("#example/shop"), read("#ex a
         self.assertEqual(out[0], {"name": "", "section": "home", "org": "example"})
         self.assertEqual(out[1], {"name": "example/shop", "section": ""})
         self.assertEqual(out[2], {"name": "", "section": ""})
+
+    def test_people_and_plan_say_they_are_not_available_here_and_offer_nothing(self):
+        # (0.145.3) a floor with no account service: two plain pages, nothing to press, nobody asked; and no reading needed
+        for ready in (True, False):
+            out = run_node("""const seen = {};
+for (const s of ["people", "billing"]) { goSection(s); const all = els.panel.all();
+  seen[s] = {head: all.find(n => n.className === "s-head").children.map(n => n.textContent), blocks: els.panel.children.length, controls: all.filter(n => ["a", "button", "input", "select"].includes(n.tag)).length,
+    at: pushed[pushed.length - 1], here: els.sections.all().filter(n => n.attrs && n.attrs["aria-current"]).map(n => n.textContent), where: els.where.textContent}; }
+console.log(JSON.stringify({seen, asked}));""", **{**EVERY, "ready": ready})
+            self.assertEqual(out["seen"]["people"], {"head": ["example", "People and roles", "Not available on this floor. Who can use it is decided by access to the projects on GitHub."],
+                                                     "blocks": 1, "controls": 0, "at": "#example/-/people", "here": ["People and roles"], "where": "example"})
+            self.assertEqual(out["seen"]["billing"], {"head": ["example", "Plan and billing", "Not available on this floor. There is no plan here to manage."],
+                                                      "blocks": 1, "controls": 0, "at": "#example/-/billing", "here": ["Plan and billing"], "where": "example"})
+            self.assertEqual(out["asked"], [])
+
+    def test_an_organisations_two_pages_have_addresses_no_repository_can_take(self):
+        out = run_node("""const read = h => { location.hash = h; return hashParts(); };
+console.log(JSON.stringify([read("#example/-/people"), read("#example/-/billing"), read("#example/people"), read("#example/-/home"), read("#example/-/changes"), read("#example/shop/people"), read("#ex ample/-/people")]));""")
+        self.assertEqual(out[0], {"name": "", "section": "people", "org": "example"})
+        self.assertEqual(out[1], {"name": "", "section": "billing", "org": "example"})
+        self.assertEqual(out[2], {"name": "example/people", "section": ""})                  # a repository called "people"
+        self.assertEqual(out[4], {"name": "example/-", "section": "changes"})                # and one called "-"
+        for other in (out[3], out[5], out[6]):
+            self.assertEqual(other, {"name": "", "section": ""})
+
+    def test_an_organisations_page_opens_from_its_address_and_goes_back_with_a_project_or_a_bare_repository(self):
+        out = run_node(self.PICK + """const go = h => { location.hash = h; winOn.popstate(); return {org: name("org-pick"), section, head: head().slice(0, 2)}; };
+showSection("floor"); const seen = [go("#northgate/-/people"), go("#example/-/billing")];
+choose("project-pick", "example/blog"); goSection("people"); const bareToo = {section, bare, at: pushed[pushed.length - 1], menu: menu()};
+console.log(JSON.stringify({seen, bareToo, gone}));""", **EVERY, floors=[{"id": "example/shop"}, {"id": "northgate/storefront"}], repos=self.REPOS, me={"login": "someone", "sign_in": True, "signed_in": True})
+        self.assertEqual(out["seen"], [{"org": "northgate", "section": "people", "head": ["northgate", "People and roles"]}, {"org": "example", "section": "billing", "head": ["example", "Plan and billing"]}])
+        self.assertEqual(out["bareToo"], {"section": "people", "bare": "example/blog", "at": "#example/-/people", "menu": ["example", "All projects 3", "People and roles", "Plan and billing", "blog", "Set up the factory"]})
+        self.assertEqual(out["gone"], [])                                                     # nothing is reloaded for them
 
     def test_an_address_names_a_project_and_only_a_known_section(self):
         out = run_node("""const read = h => { location.hash = h; return hashParts(); };

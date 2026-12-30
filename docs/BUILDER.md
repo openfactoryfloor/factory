@@ -124,6 +124,31 @@ A test of the factory's own workflows holds this for good: no job that holds a s
 
 **To turn it on in an existing project:** add `builder.check` to `factory.yml`, and pin the builder workflow (`uses:` and `factory_ref`) to 0.134.0 or later, in the same change. A starter that pins an older version keeps working unchanged: it never runs a check, and its pull requests say nothing new. Update every pinned workflow that reads the factory file before you write the key: an older version refuses a `builder` key it does not know.
 
+### Pictures of the change
+
+From 0.135.0 a project that declares a check can also ask for pictures of its pages, before and after the change, taken in the check's own job:
+
+```yaml
+builder:
+  check:
+    run: "npm test"
+  show:
+    setup: "npm run build"              # optional: runs WITH the network, on the default branch's files
+    start: "npm run serve"              # serves the app; it must answer at `at`
+    at: "http://127.0.0.1:3000"         # http://127.0.0.1:PORT, and nothing else
+    pages: ["/", "/pricing"]            # 1 to 6 paths, each starting with /
+    minutes: 3                          # optional: how long each round of pictures may take, 1 to 10
+```
+
+Read strictly, from the default branch's factory file as the build begins, like the check. `builder.show` needs `builder.check`.
+
+- **Where they are taken:** in the check job, which holds `contents: read` and nothing else. They are taken as the project's own user, in the same sandbox, **with the network cut**, by the runner image's own Chrome (headless, its own sandbox off, which is safe only because the job holds nothing). The app serves on the sandbox's own loopback. "Before" is the default branch's app, before the change is put in; "after" is the change's, after its check has run. Both run the project's code under the same rules as the check.
+- **Each picture is checked from outside the project's processes,** after every one of them has ended. It must be a regular file (never a link, and its folder not a link), a PNG by its header, at most 1280×800 and 1 MB. Anything else is dropped, never an SVG or a web page. At most twelve pictures (six pages, before and after). Each page is given 30 seconds, each round `minutes`.
+- **Where they are kept:** only as an Actions artifact of the builder's run, kept 14 days, never in the project's history. Whoever can read the repository can see it. On a public repository that is everybody; on a private one, its members.
+- **On the pull request:** a line with a link to the run's artifacts, labelled as the change's own: "Pictures of its pages, made by the change's own app on a test machine … They show what it looks like, not that it is right."
+- **On the Request page:** the request's row gains "Pictures, before and after". Pressing it asks the floor, which finds the artifact with **your own GitHub access** (so on a private project only people GitHub lets read it see them), asks its size first (at most 14 MB), and fetches the zip through GitHub's redirect itself. GitHub's short-lived address is never handed to the browser. It opens the zip strictly (at most twelve entries, each named as the builder names them, each a PNG of at most 1 MB) and shows each picture from its bytes, with the same sentence. The pictures can show anything the change's app draws, a false "passed" among them: they are the change's own, and labelled so.
+- **What it costs:** two rounds of pictures in each check job that runs: the app's start, and a few seconds a page (about 2.6 seconds for one page, measured). Nothing for a project that declares no `builder.show`.
+
 ### When a place comes free
 
 From 0.128.0, with the merger's starter, the next waiting request is started as soon as the builder has room for it, instead of at its next daily run.
@@ -233,5 +258,5 @@ It works, with a person in the loop. Switch on **Settings, Actions, General, "Al
 ## What is not built
 
 - Further builds after a failed check with no stored credential: with `builder-with-identity.yml` and no stored credential, a change is checked once, and a failing one is opened and marked as still failing.
-- Pictures of the change's pages, and a replay of past send-backs.
+- A replay of past send-backs. Copies of the pictures kept anywhere but GitHub's own artifacts.
 - Building more than one item in a run.

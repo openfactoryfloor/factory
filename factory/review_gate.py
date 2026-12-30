@@ -473,6 +473,47 @@ class GitHub:
         except urllib.error.HTTPError as e:
             raise quiet(e) from None
 
+    def redirected(self, path: str, most: int, seconds: int = 90) -> bytes | None:
+        """What GitHub hands out through a redirect to a short-lived address at another host (an artifact's zip):
+        its bytes, at most `most`, or None when it cannot be had (refused, gone, larger, too slow, broken off). The
+        address is asked WITHOUT this client's token, over https only, never followed further, and never handed on
+        (v0.135.0)."""
+        class Stay(urllib.request.HTTPRedirectHandler):
+            def redirect_request(self, *args, **kwargs):
+                return None
+        ask = urllib.request.Request(repo_url(self.repo, path), method="GET",
+                                     headers={"Authorization": f"Bearer {self.token}", "Accept": "application/vnd.github+json",
+                                              "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "review-gate"})
+        try:
+            urllib.request.build_opener(Stay).open(ask, timeout=60).close()
+            return None
+        except urllib.error.HTTPError as e:
+            where = (e.headers or {}).get("Location") if e.code in (301, 302, 303, 307, 308) else None
+            e.close()
+        except (urllib.error.URLError, OSError, ValueError, http.client.HTTPException):
+            return None
+        if not isinstance(where, str) or not where.startswith("https://"):
+            return None
+        got_bytes, ends = bytearray(), time.monotonic() + seconds
+        try:
+            with urllib.request.build_opener(Stay).open(urllib.request.Request(where, headers={"User-Agent": "review-gate"}), timeout=60) as got:
+                size = got.headers.get("Content-Length")
+                if size is not None and (not size.isdigit() or int(size) > most):
+                    return None
+                while len(got_bytes) <= most:
+                    if time.monotonic() > ends:
+                        return None
+                    piece = got.read(65536)
+                    if not piece:
+                        break
+                    got_bytes += piece
+        except urllib.error.HTTPError as e:
+            e.close()
+            return None
+        except (urllib.error.URLError, OSError, ValueError, http.client.HTTPException):
+            return None
+        return bytes(got_bytes) if len(got_bytes) <= most else None
+
     def job_log(self, job: int, most: int) -> str | None:
         """A workflow job's log as text: its last `most` bytes (LOG_MOST at most), or None when it cannot be read
         (no `actions: read`, gone, broken off part-way, longer than LOG_READ_MOST, or anything else). GitHub answers with a redirect to a short-lived address

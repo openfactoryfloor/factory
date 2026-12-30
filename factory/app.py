@@ -86,6 +86,7 @@ JOB = re.compile(r"/api/v1/projects/(?P<project>[^/]+/[^/]+)/requests/(?P<number
 ASKS = re.compile(r"/api/v1/projects/(?P<project>[^/]+/[^/]+)/my-requests(?:/(?P<number>[1-9][0-9]{0,8})/(?P<what>cancel|send-back|accept|talk|go))?")
 # The conversation before building (intake.Talks), read by short polls: what is new since a turn and a character.
 TALK_READ = re.compile(r"/api/v1/projects/(?P<project>[^/]+/[^/]+)/my-requests/(?P<number>[1-9][0-9]{0,8})/talk")
+PICTURES = re.compile(r"/api/v1/projects/(?P<project>[^/]+/[^/]+)/my-requests/(?P<number>[1-9][0-9]{0,8})/pictures")
 LOCAL_HOSTS = ("127.0.0.1", "localhost", "[::1]")
 # A hosted server's own address: https, a name (not a bare number), nothing after it. The proxy in front holds the certificate.
 ADDRESS = re.compile(r"https://((?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?(?::\d{1,5})?)/?")
@@ -1169,6 +1170,21 @@ class Projects:
             raise decide.Refused("GitHub could not be read just now. Try again in a moment.") from e
         return page, gh, cfg, me, talks, value
 
+    def request_pictures(self, project: str, number: int) -> dict:
+        """The pictures its own check took of the change built for the person's own request `number` (0.135.0), read
+        with their own GitHub access: so on a private project only people GitHub lets read it see them."""
+        from . import intake
+        page, gh, cfg, me = self._asking(project)
+        try:
+            issue = gh.get(f"issues/{number}")
+            if not isinstance(issue, dict) or "pull_request" in issue or (issue.get("user") or {}).get("id") != me["id"]:
+                raise decide.Refused("That is not one of your requests.")
+            built = [p for p in page._built(gh, number) if isinstance(p, dict)]
+            newest = max(built, key=lambda p: (p.get("state") == "open", p.get("number") or 0), default=None)
+            return intake.pictures_of(gh, cfg, intake.built_words((newest or {}).get("body")))
+        except (urllib.error.URLError, OSError, ValueError) as e:
+            raise CannotAnswer("GitHub could not be read just now. Try again in a moment.") from e
+
     def talk_read(self, project: str, number: int, turn: int, at: int) -> dict:
         page, gh, cfg, me, talks, value = self._talking(project, number)
         return talks.view(value, turn, at)
@@ -2042,6 +2058,19 @@ def answer(projects: Projects, path: str, headers, guide: str = SETUP_GUIDE) -> 
             return 401, {"error": str(e), "sign_in": True, "ended": e.ended}
         except CannotAnswer as e:
             return 503, {"error": str(e)}
+    shown = PICTURES.fullmatch(path)
+    if shown and PROJECT.fullmatch(shown["project"]):
+        try:
+            name = shown["project"]
+            if isinstance(projects, Floors):
+                projects, name = projects.opened(name)
+            return 200, projects.request_pictures(name, int(shown["number"]))
+        except NotFound:
+            return 404, {"error": "This server does not answer for that project."}
+        except SignedOut as e:
+            return 401, {"error": str(e), "sign_in": True, "ended": e.ended}
+        except (decide.Refused, CannotAnswer) as e:
+            return 409, {"error": str(e)}
     talk = TALK_READ.fullmatch(path)
     if talk and PROJECT.fullmatch(talk["project"]):
         asked = urllib.parse.parse_qs(query or "")

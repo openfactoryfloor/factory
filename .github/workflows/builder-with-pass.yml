@@ -216,6 +216,14 @@ jobs:
         run: |
           printf '%s' "$PLAN" > "$RUNNER_TEMP/plan.json"; printf '%s' "$RESULT" > "$RUNNER_TEMP/result.json"
           python3 -m factory.check_job --plan "$RUNNER_TEMP/plan.json" --result "$RUNNER_TEMP/result.json" --work "$GITHUB_WORKSPACE/work" --setup "$GITHUB_WORKSPACE/setup"
+      - name: Keep the pictures, checked to be PNGs by the step before, as this run's own (never in the project's history)
+        if: ${{ steps.check.outputs.pictures != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9   # v7.0.2
+        with:
+          name: ${{ steps.check.outputs.pictures }}
+          path: ${{ runner.temp }}/factory-pictures/*.png
+          retention-days: 14
+          if-no-files-found: ignore
 
   build2:
     needs: [build, check1]
@@ -318,6 +326,14 @@ jobs:
         run: |
           printf '%s' "$PLAN" > "$RUNNER_TEMP/plan.json"; printf '%s' "$RESULT" > "$RUNNER_TEMP/result.json"
           python3 -m factory.check_job --plan "$RUNNER_TEMP/plan.json" --result "$RUNNER_TEMP/result.json" --work "$GITHUB_WORKSPACE/work" --setup "$GITHUB_WORKSPACE/setup"
+      - name: Keep the pictures, checked to be PNGs by the step before, as this run's own (never in the project's history)
+        if: ${{ steps.check.outputs.pictures != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9   # v7.0.2
+        with:
+          name: ${{ steps.check.outputs.pictures }}
+          path: ${{ runner.temp }}/factory-pictures/*.png
+          retention-days: 14
+          if-no-files-found: ignore
 
   build3:
     needs: [build2, check2]
@@ -420,6 +436,14 @@ jobs:
         run: |
           printf '%s' "$PLAN" > "$RUNNER_TEMP/plan.json"; printf '%s' "$RESULT" > "$RUNNER_TEMP/result.json"
           python3 -m factory.check_job --plan "$RUNNER_TEMP/plan.json" --result "$RUNNER_TEMP/result.json" --work "$GITHUB_WORKSPACE/work" --setup "$GITHUB_WORKSPACE/setup"
+      - name: Keep the pictures, checked to be PNGs by the step before, as this run's own (never in the project's history)
+        if: ${{ steps.check.outputs.pictures != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9   # v7.0.2
+        with:
+          name: ${{ steps.check.outputs.pictures }}
+          path: ${{ runner.temp }}/factory-pictures/*.png
+          retention-days: 14
+          if-no-files-found: ignore
 
   record:
     needs: [build, check1, build2, check2, build3, check3]

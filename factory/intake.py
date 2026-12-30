@@ -1023,6 +1023,7 @@ class Door:
 
 CHECK_SEEN = re.compile(r"<!-- factory-check (passed|failed|not run|none) -->")      # (builder.CHECK_SEEN: intake does not load the builder)
 CHECK_LINES = 3                  # of a failing check's last lines, at most this many on the Request page
+PICTURES_SEEN = re.compile(r"<!-- factory-pictures run=([1-9][0-9]{0,15}) name=(factory-pictures-[0-9a-f]{16}) files=((?:(?:before|after)-[1-6]\.png,?){1,12}) -->")
 
 
 def built_words(body) -> dict:
@@ -1031,6 +1032,12 @@ def built_words(body) -> dict:
     model's own words, quoted there as code: given back as plain text, to be shown as text."""
     lines, out, at = str(body or "").replace("\r\n", "\n").split("\n"), {"did": [], "unchecked": "", "check": None}, None
     for line in lines:
+        pics = PICTURES_SEEN.fullmatch(line)
+        if pics:
+            # The pictures its own check took (builder.picture_words, 0.135.0): which run's artifact, by name.
+            out["pictures"] = {"run": int(pics.group(1)), "name": pics.group(2), "files": pics.group(3).split(",")[:12]}
+            at = None
+            continue
         seen = CHECK_SEEN.fullmatch(line)
         if seen:
             # Its own check before it was opened (builder.check_words, 0.134.0): the builder's word, and a failing
@@ -1054,6 +1061,67 @@ def built_words(body) -> dict:
     if out["check"] is None:
         del out["check"]                                 # (a change built before 0.134.0, or by a workflow that runs no check)
     return out
+
+
+# ── the pictures a built change's own check took (v0.135.0; docs/BUILDER.md, "Pictures of the change") ───────────
+PICTURES_ZIP_MOST = 14_000_000   # an artifact's zip larger than this, by GitHub's word and by its bytes, is not opened
+PICTURE_MOST = 1_000_000         # each picture in it, unpacked
+PICTURE_FILE = re.compile(r"(before|after)-([1-6])\.png")
+PICTURES_WORDS = "Made by the change's own app on a test machine. They show what it looks like, not that it is right."
+
+
+def open_pictures(data: bytes, allowed: list[str]) -> list[dict]:
+    """The PNGs in an artifact's zip, read strictly and bounded: at most twelve entries, each named as the builder
+    names them and among those its pull request lists, each at most PICTURE_MOST unpacked (by the zip's word and by
+    what is read), each a PNG by its header. Anything else in it makes it none."""
+    import io
+    import zipfile
+    try:
+        with zipfile.ZipFile(io.BytesIO(data)) as found:
+            entries = found.infolist()
+            if not entries or len(entries) > 12:
+                return []
+            out = []
+            for entry in entries:
+                if not PICTURE_FILE.fullmatch(entry.filename) or entry.filename not in allowed or entry.file_size > PICTURE_MOST:
+                    return []
+                with found.open(entry) as f:
+                    png = f.read(PICTURE_MOST + 1)
+                if len(png) > PICTURE_MOST or png[:8] != b"\x89PNG\r\n\x1a\n":
+                    return []
+                when, n = PICTURE_FILE.fullmatch(entry.filename).groups()
+                out.append({"file": entry.filename, "when": when, "n": int(n), "png": png})
+            return sorted(out, key=lambda p: (p["n"], p["when"] != "before"))
+    except (zipfile.BadZipFile, OSError, ValueError, EOFError, RuntimeError, NotImplementedError):
+        return []
+
+
+def pictures_of(gh, cfg: dict, built: dict) -> dict:
+    """The pictures for the Request page, with the person's own GitHub access: {"pictures": [...], "words"} or
+    {"why"}. The artifact is found by the run and the name the pull request gives, its size asked first, and its zip
+    fetched through GitHub's redirect by this server (never handed to the browser), bounded, and opened strictly."""
+    import base64
+    pics = (built or {}).get("pictures")
+    if not pics:
+        return {"why": "No pictures were taken of this change."}
+    try:
+        listed = gh.get(f"actions/runs/{pics['run']}/artifacts?name={pics['name']}&per_page=5") or {}
+    except urllib.error.HTTPError as e:
+        return {"why": "GitHub would not show this run's pictures to you." if e.code in (401, 403, 404) else "GitHub could not be read just now."}
+    found = next((a for a in listed.get("artifacts") or [] if isinstance(a, dict) and a.get("name") == pics["name"] and not a.get("expired")), None)
+    if found is None:
+        return {"why": "The pictures are no longer kept (an artifact is kept 14 days)."}
+    if type(found.get("size_in_bytes")) is not int or found["size_in_bytes"] > PICTURES_ZIP_MOST or type(found.get("id")) is not int:
+        return {"why": "The pictures are larger than this page opens."}
+    data = gh.redirected(f"actions/artifacts/{found['id']}/zip", PICTURES_ZIP_MOST) if hasattr(gh, "redirected") else None
+    if data is None:
+        return {"why": "The pictures could not be fetched from GitHub just now."}
+    opened = open_pictures(data, pics["files"])
+    if not opened:
+        return {"why": "The pictures could not be read as the builder keeps them, so they are not shown."}
+    pages = ((((hoppers.settings(cfg) or {}).get("builder") or {}).get("show") or {}).get("pages")) or []
+    return {"words": PICTURES_WORDS, "pictures": [{"when": p["when"], "page": pages[p["n"] - 1] if p["n"] <= len(pages) else None,
+                                                    "png": base64.b64encode(p["png"]).decode()} for p in opened]}
 
 
 # ── the Request page: a person's own way through the door ─────────────────────────────────────────────────────────

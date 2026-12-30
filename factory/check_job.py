@@ -139,6 +139,86 @@ APPLY = ("xargs -0 -r rm -f -- < /old.list && tar -C /next --null -T /new.list -
          "&& git apply --whitespace=nowarn /change.patch")
 
 
+# ── pictures of the change (v0.135.0; docs/BUILDER.md, "Pictures of the change") ────────────────────────────────
+# Taken in the same sandbox, as the project's user, with the network cut, by the image's own Chrome: the default
+# branch's app before the change goes in, and the change's after. Each picture is checked from outside the project's
+# processes, after they have ended: a regular file, not a link, a PNG by its header, within the size and the
+# dimensions. Anything else is dropped. Kept only as an Actions artifact of the run, never in the project's history.
+PICTURES_MOST = 12               # pictures in all: six pages, before and after
+PICTURE_BYTES = 1_000_000        # each
+PICTURE_SIZE = (1280, 800)       # each, in pixels, as taken
+PAGE_SECONDS = 30                # each page's picture is given up after this long
+PNG = b"\x89PNG\r\n\x1a\n"
+SHOTS = "/home/check/shots"
+BROWSER = "google-chrome"
+
+
+def capture_script(show: dict, when: str) -> str:
+    """The commands, run in the sandbox: start the app, wait for it to answer, take each page, end the app."""
+    import shlex
+    pages = " ".join(shlex.quote(p) for p in show["pages"][:6])
+    chrome = (f"timeout -s KILL {PAGE_SECONDS}s {BROWSER} --headless=new --no-sandbox --disable-gpu --no-first-run --disable-dev-shm-usage "
+              f"--hide-scrollbars --window-size={PICTURE_SIZE[0]},{PICTURE_SIZE[1]} --virtual-time-budget=5000")
+    return (f"mkdir -p {SHOTS} && ( {show['start']} ) >/tmp/app.log 2>&1 & "
+            f"for i in $(seq 1 60); do curl -s -o /dev/null --max-time 2 {shlex.quote(show['at'])} && break; sleep 1; done; "
+            f"n=0; for page in {pages}; do n=$((n+1)); {chrome} --user-data-dir=/tmp/chrome-{when}-$n "
+            f"--screenshot={SHOTS}/{when}-$n.png {shlex.quote(show['at'])}\"$page\" >/dev/null 2>&1; done; kill %1 2>/dev/null; true")
+
+
+def png_size(data: bytes) -> tuple[int, int] | None:
+    """(width, height) of a PNG by its header and its first chunk (IHDR), or None when it is not one."""
+    if len(data) < 24 or data[:8] != PNG or data[12:16] != b"IHDR":
+        return None
+    return int.from_bytes(data[16:20], "big"), int.from_bytes(data[20:24], "big")
+
+
+def collect(when: str, count: int, into: pathlib.Path) -> list[str]:
+    """The pictures `when` (before, after) the sandbox left, checked from outside it after every one of its
+    processes has ended, copied into `into`: their names."""
+    kept = []
+    try:
+        shots = os.open(str(ROOT / "home" / "shots"), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError:
+        return kept
+    try:
+        for n in range(1, count + 1):
+            name = f"{when}-{n}.png"
+            try:
+                fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=shots)
+            except OSError:
+                continue                                 # not there, or a link: no picture
+            try:
+                if not stat_regular(fd):
+                    continue
+                data = os.read(fd, PICTURE_BYTES + 1)
+            finally:
+                os.close(fd)
+            size = png_size(data)
+            if len(data) > PICTURE_BYTES or size is None or size[0] > PICTURE_SIZE[0] or size[1] > PICTURE_SIZE[1]:
+                continue                                 # not a PNG of the size asked for: dropped
+            into.mkdir(parents=True, exist_ok=True)
+            (into / name).write_bytes(data)
+            kept.append(name)
+    finally:
+        os.close(shots)
+    return kept
+
+
+def stat_regular(fd: int) -> bool:
+    import stat
+    return stat.S_ISREG(os.fstat(fd).st_mode)
+
+
+def pictures(plan: dict, when: str, popen=subprocess.Popen) -> list[str]:
+    """Takes the pages `when`, in the sandbox with the network cut: the names of the pictures kept."""
+    show = plan.get("show")
+    if not isinstance(show, dict):
+        return []
+    step(capture_script(show, when), False, show.get("minutes", 3), popen)
+    into = pathlib.Path(os.environ.get("RUNNER_TEMP") or "/tmp") / "factory-pictures"
+    return collect(when, min(len(show["pages"]), PICTURES_MOST // 2), into)
+
+
 def re_sha(value) -> bool:
     return isinstance(value, str) and len(value) == 40 and all(c in "0123456789abcdef" for c in value)
 
@@ -174,14 +254,20 @@ def check(plan: dict, patch: str, work: pathlib.Path, environ=os.environ, run=su
         code, said = step(plan["setup"], True, minutes, popen)
         if code != 0:
             return {**word, "verdict": "failed", "said": ("Setup ran out of time." if code is None else f"Setup failed (exit {code}).") + "\n" + said}
+    show = plan.get("show") if isinstance(plan.get("show"), dict) else None
+    if show and show.get("setup"):
+        step(show["setup"], True, minutes, popen)        # what the app needs, on the same tree as setup (its failure: no pictures)
+    taken = pictures(plan, "before", popen) if show and not after else []      # the default branch's app, before the change goes in
     if not after:
         code, said = step(APPLY, False, 2, popen)
         if code != 0:
             return {**word, "verdict": "not run", "said": "The change could not be applied to the copy:\n" + said}
     code, said = step(plan["run"], False, minutes, popen)
+    taken += pictures(plan, "after", popen) if show else []
+    pics = {"pictures": {"name": "factory-pictures-" + word["patch_sha"][:16], "pages": show["pages"], "files": taken}} if show and taken else {}
     if code == 0:
-        return {**word, "verdict": "passed", "said": ""}
-    return {**word, "verdict": "failed", "said": ("It ran out of time." if code is None else f"Exit {code}.") + "\n" + said}
+        return {**word, **pics, "verdict": "passed", "said": ""}
+    return {**word, **pics, "verdict": "failed", "said": ("It ran out of time." if code is None else f"Exit {code}.") + "\n" + said}
 
 
 def main(argv=None) -> int:
@@ -205,7 +291,7 @@ def main(argv=None) -> int:
     print(f"Its own check: {word['verdict']}.")
     if os.environ.get("GITHUB_OUTPUT"):
         with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
-            f.write(f"checked={json.dumps(word)}\n")
+            f.write(f"checked={json.dumps(word)}\npictures={(word.get('pictures') or {}).get('name', '')}\n")
     return 0
 
 

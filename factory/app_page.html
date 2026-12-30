@@ -289,6 +289,7 @@ const THEMES = [{"name": "classic", "label": "Classic", "drawing": "factory"}, {
   #acct-pop { position: absolute; left: 0; right: 0; bottom: calc(100% + 6px); z-index: 25; display: flex; flex-direction: column; gap: 10px; padding: 10px 12px; background: var(--card);
     border: 1px solid var(--rule); border-radius: 8px; box-shadow: 0 8px 24px color-mix(in srgb, var(--ink) 16%, transparent); font-size: 13px; }
   #acct-pop[hidden] { display: none; } #acct-pop #signout-place:empty { display: none; } #acct-pop button { align-self: flex-start; padding: 4px 10px; font-size: 13px; min-height: 0; }
+  #acct-pop #auto, #acct-pop #auto[hidden] { display: none !important; }      /* (v0.142.0) always on: nothing to switch */
   #acct-pop #auto { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 2px 6px; } #acct-pop .look select { font-size: 13px; }
   /* The picker: a button with the choice and a chevron, and its list directly under it, inside the menu. */
   .picker { position: relative; }
@@ -480,8 +481,8 @@ const THEMES = [{"name": "classic", "label": "Classic", "drawing": "factory"}, {
   <div class="pick"><span class="k" id="project-k">Project</span><div class="picker" id="project-pick" hidden></div><span class="project" id="project" title="Your project's factory floor"></span><select class="project" id="floors" hidden aria-label="Your project's factory floor" title="Choose a project to see it."></select><button id="floors-more" type="button" hidden title="Lists more of the projects open to you here.">Show more projects</button><span id="floors-said" role="status" hidden></span></div>
   <ul id="sections"></ul>
   <div id="railfoot">
-    <p class="meta" id="reading-line"><span id="showing" hidden></span><span id="asof"></span> <span id="auto-note" role="status"></span> <button id="refresh" class="textbtn" type="button" title="Reads today's work from GitHub again. Each reading uses some of your hourly GitHub allowance.">Read again</button><button id="cost" type="button" hidden title="What this factory cost to run over the last seven days, at list price. Working it out asks GitHub several hundred questions, so it is done only when you ask, and kept for an hour.">Cost</button><button id="ask" type="button" hidden title="Ask the builder for a change to this project, in your own words, and see where your requests stand.">Request</button></p>
-    <div class="account"><span class="badge" id="badge" aria-hidden="true"></span><span class="whois"><b id="login"></b><span id="who"></span><span id="foot-out" hidden>Not signed in</span></span><button id="acct" type="button" aria-expanded="false" aria-controls="acct-pop" title="Signing out, the theme, and updating by itself">⋯</button>
+    <p class="meta" id="reading-line"><span id="showing" hidden></span><span id="asof"></span> <span id="auto-note" role="status"></span> <button id="refresh" class="textbtn" type="button" title="Reads today's work from GitHub again now. It also updates by itself while this page is in front.">Refresh</button><button id="cost" type="button" hidden title="What this factory cost to run over the last seven days, at list price. Working it out asks GitHub several hundred questions, so it is done only when you ask, and kept for an hour.">Cost</button><button id="ask" type="button" hidden title="Ask the builder for a change to this project, in your own words, and see where your requests stand.">Request</button></p>
+    <div class="account"><span class="badge" id="badge" aria-hidden="true"></span><span class="whois"><b id="login"></b><span id="who"></span><span id="foot-out" hidden>Not signed in</span></span><button id="acct" type="button" aria-expanded="false" aria-controls="acct-pop" title="Signing out and the theme">⋯</button>
       <div id="acct-pop" hidden><span id="signout-place"></span><span id="auto" hidden><label for="auto-on" title="While this tab is in front, the page asks for the newest reading by itself every five minutes, as pressing “Read again” would, and stops after eight hours with nobody at it. Kept in this browser only."><input type="checkbox" id="auto-on" checked> Update by itself</label> <span id="auto-said" role="status"></span></span><span class="look"><label for="theme">Theme</label> <select id="theme" title="How this page looks to you, kept in this browser only."></select></span></div></div>
   </div>
 </nav>
@@ -517,7 +518,7 @@ const THEMES = [{"name": "classic", "label": "Classic", "drawing": "factory"}, {
 <section id="notsetup" hidden aria-labelledby="notsetup-title">
   <h2 id="notsetup-title">This project is not set up yet</h2>
   <p>The factory found no <code>factory.yml</code> on this project's default branch. Only projects that have one are shown.</p>
-  <p>Setting a project up is done in its own repository, by a pull request that adds the file. Once that is merged, press “Read again”.</p>
+  <p>Setting a project up is done in its own repository, by a pull request that adds the file. Once that is merged, press “Refresh”.</p>
   <p id="notsetup-more" hidden></p>
 </section>
 <div id="floorhead"></div>
@@ -3548,15 +3549,43 @@ function takeUp(fresh, again, words, stopTone) {
   if (same) for (const c of liveLayout()) { const was = stood.get(c.id); if (was) { setAt(crateFor(c), was.x, was.y); where.set(c.id, was); } }
   snap(same);
 }
+// (v0.142.0) How long ago the reading shown was made, true at every moment: "Updated just now", "Updated 3 minutes
+// ago", "Updated 2 hours ago", and the day and clock time once it is a day old. Rewritten on a slow timer (below)
+// and whenever updating pauses or fails, from the clock alone: nothing is asked of anything to write it.
+function updatedWords(asOf, now) {
+  const d = new Date(asOf), ago = now - d;
+  if (!Number.isFinite(ago)) return "Updated";
+  if (ago < 60000) return "Updated just now";
+  if (ago < 3600000) return "Updated " + plural(Math.floor(ago / 60000), "minute") + " ago";
+  if (ago < 86400000) return "Updated " + plural(Math.floor(ago / 3600000), "hour") + " ago";
+  return "Updated " + readingAt(asOf);
+}
+function readingAt(asOf) {
+  const d = new Date(asOf), time = d.toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"});
+  return d.toDateString() === new Date().toDateString() ? time : d.toLocaleDateString([], {weekday: "short", day: "numeric", month: "short"}) + " " + time;
+}
+let stampSaid = null;
 function stamp() {
+  stampLine(true);
+  sayFar(state.reading ? state.progress : null);
+  autoPlan();                                               // the next ask by itself is planned from the reading now shown
+}
+// The line says how long ago, so it is said again as time goes by: every half minute, from the clock alone (each
+// rewrite plans the next; nothing is asked of the server or of GitHub, and the words are written only when they change).
+function retell() { if (state) stampLine(); setTimeout(retell, 30000); }
+setTimeout(retell, 30000);
+function stampLine(anew) {
   // What was left of the hourly allowance is what GitHub said when THIS reading of THIS floor ended, and is said so:
   // a reading is handed out again for five minutes, and whatever else the same login has asked GitHub since (a
   // reading of another floor, a cost report, anything outside this app) has used more. It is not a figure for now.
-  const g = state.github, left = g && g.allowance ? g.allowance.remaining.toLocaleString() + " of " + g.allowance.limit.toLocaleString() + " GitHub requests left after it" : "";
-  const d = new Date(state.as_of), today = d.toDateString() === new Date().toDateString();
-  const asof = document.getElementById("asof"), when = "as of " + (today ? "" : d.toLocaleDateString([], {weekday: "short", day: "numeric", month: "short"}) + " ") + d.toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"});
+  // (v0.142.0) The foot says only when it was updated: what a reading cost is in Numbers and cost (allowanceWords).
+  const asof = document.getElementById("asof"), when = updatedWords(state.as_of, Date.now());
+  const said = [when, state.reading, state.gaveUp].join("|");
+  if (said === stampSaid && !anew) return;                  // the same words: not written again (some screen readers say again whatever is written)
+  stampSaid = said;
+  const farWas = (asof.querySelector(".far") || {}).textContent || "";
   document.getElementById("where-asof").textContent = when;      // (v0.140.0) and in the phone's top bar, beside the project
-  const again = " · reading again…", gaveUp = " · no newer reading has come: press “Read again”", used = g ? " · this reading used " + g.last_reading.paid + (left ? " · " + left : "") : "";
+  const again = " · updating…", gaveUp = " · no newer reading came · Refresh to try again", used = "";
   // The reading shown is the last one kept, with when it was made, and a newer one is being made: how far that has got goes beside it.
   const shown = add(el("span", null, when + (state.reading ? again : state.gaveUp ? gaveUp : used)), state.reading ? el("span", "far") : null);
   // From the first time a reading is made behind the floor, the line keeps the room of every wording it may take
@@ -3564,8 +3593,7 @@ function stamp() {
   if (state.reading) roomKept = roomKept || new Set();
   if (roomKept) { roomKept.add(when + used); inRoom(asof, shown, [...roomKept].slice(-3).map(w => [w, ""]).concat([[when + gaveUp, ""]], farWords().map(f => [when + again, f]))); }
   else { asof.classList.remove("room"); asof.replaceChildren(shown); }
-  sayFar(state.reading ? state.progress : null);
-  autoPlan();                                               // the next ask by itself is planned from the reading now shown
+  for (const e of asof.querySelectorAll(".far")) e.textContent = farWas;      // how far a reading has got stays said until sayFar says otherwise
 }
 let roomKept = null;
 async function read(again) {
@@ -3601,7 +3629,7 @@ async function read(again) {
       try { fresh = await api("projects/" + project + "/state" + (again && !i ? "?fresh=1" : "")); }
       catch (e) {
         if (!e.reading) throw e;
-        if (Date.now() - began > WAIT_LIMIT) throw new Error("No reading has come from GitHub in four minutes of asking. Press “Read again” to ask once more.");      // the server's "ask again shortly" is no longer true
+        if (Date.now() - began > WAIT_LIMIT) throw new Error("No reading has come from GitHub in four minutes of asking. Press “Refresh” to ask once more.");      // the server's "ask again shortly" is no longer true
         if (state) notice("Reading today's work from GitHub…", false, true); sayFar(e.progress); await sleep(waitFor(i)); began += await front();
       }
     }
@@ -3685,7 +3713,7 @@ async function watchOn() {
     if (!playing && at == null) { waitingFloor = null; takeUp(fresh, again); }
     else waitingFloor = {state: fresh, past: again};         // not swapped under them: kept for "Back to now"
     if (watching.shows(fresh)) { notice(watching.what.charAt(0).toUpperCase() + watching.what.slice(1) + " has come through."); watching = null; return; }
-    if (Date.now() > watching.until) { notice("Stopped watching for " + watching.what + ": it has not shown yet. Press “Read again” later, or look on GitHub."); watching = null; return; }
+    if (Date.now() > watching.until) { notice("Stopped watching for " + watching.what + ": it has not shown yet. Press “Refresh” later, or look on GitHub."); watching = null; return; }
     notice("Watching GitHub for " + watching.what + " to come through…");
     newer = setTimeout(watchOn, 30000);
   } catch (e) { notice("Stopped watching for " + watching.what + ": " + String(e.message || e), true); watching = null; }
@@ -3733,9 +3761,10 @@ const AUTO_MOST = 30 * 60 * 1000;                           // when the server c
 const AUTO_LATER = 30 * 1000;                               // something else is under way: looked at again after this, and nothing asked
 const AUTO_IDLE = 8 * 60 * 60 * 1000;                       // no pointer, key or tab shown again for this long: it stops until "Read again"
 const AUTO_KEY = "factory.refresh";
-let autoTimer = null, autoOn = true, autoPaused = false, autoFailures = 0, autoBusy = false, autoHeldBy = "stop", autoAsOf = null, autoSaid = null;
+let autoWhy = "", autoTimer = null, autoOn = true, autoPaused = false, autoFailures = 0, autoBusy = false, autoHeldBy = "stop", autoAsOf = null, autoSaid = null;
 let autoLast = Date.now(), autoGot = Date.now(), autoSeen = Date.now();
-try { autoOn = localStorage.getItem(AUTO_KEY) !== "off"; } catch (e) { /* a browser that keeps nothing: on */ }
+// (v0.142.0) Updating by itself is always on: there is no switch to see, and a choice kept from before is let go.
+try { localStorage.removeItem(AUTO_KEY); } catch (e) { /* a browser that keeps nothing */ }
 // IS IT THE SAME FLOOR? What a `state` answer carries, on every kind of server (status.gather's report; app.Projects
 // adds `github`, `reading`, `reading_failed` and `stands`; a server whose copies share a store adds `serial` and
 // `progress`; the page itself adds `gaveUp`), sorted into what describes the floor and what describes the reading.
@@ -3783,7 +3812,7 @@ function autoWait() {
 function autoPlan() {
   clearTimeout(autoTimer); autoTimer = null;
   if (state && state.as_of !== autoAsOf) { autoAsOf = state.as_of; autoGot = Date.now(); }
-  if (autoOn && !autoPaused && !document.hidden && Date.now() - autoSeen >= AUTO_IDLE) autoPaused = true;      // a tab nobody has looked at for hours does not read GitHub for days
+  if (autoOn && !autoPaused && !document.hidden && Date.now() - autoSeen >= AUTO_IDLE) { autoPaused = true; autoWhy = "away"; }      // a tab nobody has looked at for hours does not read GitHub for days
   autoHeldBy = autoHold();
   autoSay();
   if (autoHeldBy === "stop") return;
@@ -3793,13 +3822,17 @@ function autoSay() {
   const box = document.getElementById("auto"), said = document.getElementById("auto-said"), minutes = ms => plural(Math.round(ms / 60000), "minute");
   box.hidden = !state || autoAway();
   document.getElementById("auto-on").checked = autoOn;
-  const words = !autoOn ? "" : autoPaused ? "paused: press “Read again” to carry on"
+  const words = !autoOn ? "" : autoPaused ? "paused: press “Refresh” to carry on"
     : autoFailures ? "could not check just now: trying again in " + minutes(Math.min(AUTO_MOST, AUTO_EVERY * 2 ** autoFailures))
     : playing || at != null ? "waits while the history is shown" : "every " + minutes(AUTO_EVERY);
   if (said.textContent !== words) said.textContent = words;      // a status is written only when its words change: some screen readers say again whatever is written
   // (v0.140.0) paused, or could not check: said on the reading's own line too, where it is seen without opening the menu
-  const note = document.getElementById("auto-note"), seen = !box.hidden && autoOn && (autoPaused || autoFailures) ? words : "";
+  // (v0.142.0) in plain words, beside "Refresh": paused while nobody was at the page, or could not check
+  // (v0.142.0) "Paused while you were away" only when that is why: a floor no longer open to you, a project no longer
+  // set up or a sign-in that has ended is said as itself
+  const note = document.getElementById("auto-note"), seen = !state || !autoOn ? "" : AUTO_WHY[autoWhy] || (box.hidden ? "" : autoPaused ? AUTO_WHY.away : autoFailures ? "Could not check just now" : "");
   if (note.textContent !== seen) note.textContent = seen;
+  if (state) stampLine();                                   // and the time beside it is said as it is now
 }
 function autoFailed(why) {
   // What is shown is kept, and said to be; the next ask waits twice as long as the last, up to AUTO_MOST. The
@@ -3862,14 +3895,15 @@ async function autoAsk() {
     if (fresh.reading) autoNewer(fresh.progress);
   } catch (e) {
     if (moved()) return;
-    if (e.signIn) { autoPaused = true; return askToSignIn(); }
-    if (e.gone) { autoPaused = true; if (me && me.sign_in && await closedToMe()) return leaveFloor(); return notice(String(e.message || e), true); }
-    if (e.notSetUp) { notSetUp(e.guide); return autoStop(); }      // the page's own card, which says to press "Read again" once the file is merged
+    if (e.signIn) { autoPaused = true; autoWhy = "signin"; return askToSignIn(); }
+    if (e.gone) { autoPaused = true; autoWhy = "gone"; if (me && me.sign_in && await closedToMe()) return leaveFloor(); return notice(String(e.message || e), true); }
+    if (e.notSetUp) { autoWhy = "notsetup"; notSetUp(e.guide); return autoStop(); }      // the page's own card, which says to press "Refresh" once the file is merged
     if (e.reading) return autoNewer(e.progress);
     autoFailed("signIn" in e ? e.message : "");             // the server's words (503 "cannot answer just now"); else the network, every copy busy (429), an answer that was not JSON
   } finally { autoBusy = false; autoPlan(); }
 }
-function autoWake() { autoPaused = false; autoFailures = 0; autoSeen = Date.now(); }
+const AUTO_WHY = {away: "Paused while you were away", gone: "This floor is no longer open to you", notsetup: "This project is no longer set up", signin: "Your sign-in has ended"};
+function autoWake() { autoPaused = false; autoWhy = ""; autoFailures = 0; autoSeen = Date.now(); }
 document.getElementById("auto-on").addEventListener("change", e => {
   autoOn = e.target.checked; autoWake();
   try { if (autoOn) localStorage.removeItem(AUTO_KEY); else localStorage.setItem(AUTO_KEY, "off"); } catch (err) { /* kept for as long as the page is open */ }
@@ -4152,6 +4186,8 @@ function sectionNumbers() {
       tile("Undone later", said(N.undone) ? N.undone.undone.length + " of " + N.undone.changes : "Not known", said(N.undone) ? plural(N.merged, "change") + " merged in these days" : N.undone.why),
       tile("Builder's changes merged untouched", said(N.builder_alone) ? N.builder_alone.builder_only + " of " + N.builder_alone.changes : "None", said(N.builder_alone) ? "every commit from the builder's own account" : N.builder_alone.why)));
   }
+  const allowance = allowanceWords();
+  if (allowance) put(add(card("GitHub allowance"), el("p", "note", allowance)));
   if (document.getElementById("cost").hidden) return;
   // Where the minutes went is several hundred questions to GitHub: asked only when this is pressed, as "Cost" was,
   // never by drawing the section (by its address, by coming back to it, or on another project).
@@ -4164,6 +4200,12 @@ function sectionNumbers() {
     if (d) ask.replaceWith(d);
   });
   put(add(ask, el("p", "note", "Working it out asks GitHub several hundred questions, so it is done only when you ask. A report worked out in the last hour is shown again without asking."), go));
+}
+// What the last reading of GitHub cost, and what was left of the hourly allowance after it (as GitHub said when THIS
+// reading ended: whatever else the same login has asked since has used more, so it is not a figure for now).
+function allowanceWords() {
+  const g = state && state.github, left = g && g.allowance ? g.allowance.remaining.toLocaleString() + " of " + g.allowance.limit.toLocaleString() + " GitHub requests left after it" : "";
+  return g && g.last_reading ? "The last reading, at " + readingAt(state.as_of) + ", used " + plural(g.last_reading.paid, "request") + (left ? "; " + left + "." : ".") : "";
 }
 function sectionSettings() {
   put(sectionHead("Project settings"));

@@ -384,7 +384,7 @@ class FromTheApp(unittest.TestCase):
             old._report = lambda project, stale=stale: {**report(), **stale}
             code, body = app.act(old, "/api/v1/projects/example/shop/merge", {}, b'{"change": 12}')
             self.assertEqual((code, len(sent.seen)), (409, 1))
-            self.assertIn("Read again", body["error"])
+            self.assertIn("Refresh", body["error"])
             self.assertEqual(app.act(old, "/api/v1/projects/example/shop/go-ahead", {}, b'{"request": 6}')[0], 200)
             sent.seen.pop()
 

@@ -106,6 +106,7 @@ class Served(unittest.TestCase):
         for name, inline in zip(named, written):
             code, headers, body = self.get(name)
             self.assertEqual((code, body), (200, inline))
+            self.assertEqual(name.rsplit("/", 1)[1].split(".")[0], hashlib.sha256(body).hexdigest()[:24])      # the body is what its name says it is
             self.assertEqual(name, f"/page/{hashlib.sha256(inline).hexdigest()[:24]}.{'js' if name.endswith('.js') else 'css'}")
             self.assertEqual(headers["Content-Type"], app.KINDS[name.rsplit(".", 1)[1]])
             self.assertEqual(headers["Content-Security-Policy"], POLICY)
@@ -153,6 +154,8 @@ class Served(unittest.TestCase):
                 got = raw.recv(4096).decode("latin-1")
             self.assertFalse(got.startswith("HTTP/"), got)
             self.assertNotIn("<", got)
+            for theirs in ("GARBAGE", "junk", "2.5"):
+                self.assertNotIn(theirs, got)                  # nothing of the request is said back
 
     @unittest.skipUnless(shutil.which("node"), "no node here to run the forward script")
     def test_the_forward_script_goes_only_to_this_servers_own_path(self):

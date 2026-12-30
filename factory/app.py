@@ -1023,7 +1023,7 @@ class Projects:
                 # one handed out while a newer is being made may be minutes old, or from before a restart, and
                 # a review may have gone against the change since without its version moving.
                 if report.get("reading") or report.get("reading_failed"):
-                    raise decide.Refused("This page's reading of the project is not fresh enough to merge by. Press “Read again”, look at the change once more, then merge.")
+                    raise decide.Refused("This page's reading of the project is not fresh enough to merge by. Press “Refresh”, look at the change once more, then merge.")
                 try:
                     allows = gh.get("")
                 except Exception as e:  # noqa: BLE001  nothing has been sent yet: say so, in words
@@ -3187,7 +3187,7 @@ def handler(projects: Projects | None, page: bytes, signins: SignIns | None = No
             """(v0.141.0) The language's own small error page (a method other than GET or POST, a request it could not
             read) is sent as every other answer is: with the strict policy, nosniff and no-store (`_send`)."""
             self.close_connection = True
-            words = message or self.responses.get(code, ("Something went wrong",))[0]
+            words = self.responses.get(code, ("Something went wrong",))[0]      # (v0.142.0) its fixed words only: nothing of the request itself
             try:
                 self._send(code, "text/plain; charset=utf-8", f"{code} {words}\n".encode("utf-8", "replace") if self.command != "HEAD" else b"")
             except Exception:                            # noqa: BLE001  nothing more can be said on this connection

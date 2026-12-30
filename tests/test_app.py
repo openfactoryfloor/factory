@@ -808,8 +808,11 @@ class Page(unittest.TestCase):
 
     def test_what_was_left_of_the_allowance_is_said_as_of_the_reading_it_came_with(self):
         stamp = self.part("function stamp() {", "async function read(")
-        self.assertIn('" GitHub requests left after it"', stamp)                 # after THIS reading, whose time begins the same line:
-        self.assertIn('"as of " + ', stamp)
+        said = self.part("function allowanceWords() {", "function sectionSettings() {")      # (0.142.0) in Numbers and cost, not in the menu's foot
+        self.assertIn('" GitHub requests left after it"', said)                  # after THIS reading:
+        self.assertIn('"The last reading, at " + readingAt(state.as_of) + ", used " + plural(g.last_reading.paid, "request")', said)
+        self.assertNotIn("left after it", stamp)                                 # the foot says only when it was updated
+        self.assertIn('when = updatedWords(state.as_of, Date.now())', stamp)
         self.assertNotIn("left this hour", pathlib.Path(app.PAGE).read_text(encoding="utf-8"))                          # it is not what is left now
 
     def test_the_cost_is_asked_for_only_when_cost_is_pressed_and_is_shown_as_text_at_list_price(self):

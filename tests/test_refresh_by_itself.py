@@ -63,11 +63,14 @@ class Page(unittest.TestCase):
         self.assertIn('<span id="asof"></span> <span id="auto-note" role="status"></span> <button id="refresh" class="textbtn"', header)
         # (0.140.0) paused, or could not check: said on the reading's own line, beside "Read again", without opening the menu
         say = function("autoSay")
-        self.assertIn('seen = !box.hidden && autoOn && (autoPaused || autoFailures) ? words : ""', say)
+        # (0.142.0) in plain words: "Paused while you were away", "Could not check just now"; and there is no switch to see
+        self.assertIn('seen = !state || !autoOn ? "" : AUTO_WHY[autoWhy] || (box.hidden ? "" : autoPaused ? AUTO_WHY.away : autoFailures ? "Could not check just now" : "")', say)
         self.assertIn('note.textContent = seen', say)
+        self.assertIn("#acct-pop #auto, #acct-pop #auto[hidden] { display: none !important; }", PAGE)
+        self.assertIn('>Refresh</button>', header)
         self.assertIn('<div id="acct-pop" hidden><span id="signout-place"></span><span id="auto" hidden><label for="auto-on"', header)
         self.assertIn('<input type="checkbox" id="auto-on" checked> Update by itself</label> <span id="auto-said" role="status"></span>', header)
-        for words in ("paused: press “Read again” to carry on", "could not check just now: trying again in ", "waits while the history is shown", '"every " + minutes(AUTO_EVERY)'):
+        for words in ("paused: press “Refresh” to carry on", "could not check just now: trying again in ", "waits while the history is shown", '"every " + minutes(AUTO_EVERY)'):
             self.assertIn(words, BLOCK)
         self.assertIn("#auto input { width: 16px; height: 16px; margin: 0; accent-color: var(--accent);", PAGE)
         self.assertIn("select:focus-visible, input:focus-visible { outline: 2px solid var(--accent);", PAGE)      # a visible focus, in every theme
@@ -129,6 +132,7 @@ let setUp = 0;
 function notSetUp(guide) { setUp++; els["notsetup"].hidden = false; }
 function notice(text, stop) { said.push(text); const n = {isConnected: true, text}; return text ? n : null; }
 function stamp() { stamped++; autoPlan(); }
+let retold = 0; function stampLine() { retold++; }
 function takeUp(fresh, again) { drawn++; state = fresh; past = again; stamp(); }
 let svg = null, running = 0, builds = 0, shownAges = [], snaps = [];
 const drawingIs = name => false, partY = () => 0;
@@ -223,23 +227,13 @@ class Runs(unittest.TestCase):
         """)
         self.assertEqual(out, {"early": 0, "later": 1})
 
-    def test_turned_off_it_asks_nothing_and_that_is_kept_in_this_browser_and_a_browser_that_keeps_nothing_is_on(self):
-        out = run_node("""
-          show(floor(1, now));
-          const box = els["auto-on"]; box.checked = false; box.on.change({target: box});
-          await advance(60 * 60 * 1000);
-          const off = {asked: asked.length, kept: {...kept}, text: els["auto-said"].textContent, checked: els["auto-on"].checked};
-          box.checked = true; box.on.change({target: box});
-          await advance(5 * 60 * 1000);                                           // the reading lapsed long ago: asked at once, then not for five minutes
-          console.log(JSON.stringify({off, on: {asked: asked.length, kept}}));
-        """)
-        self.assertEqual(out["off"], {"asked": 0, "kept": {"factory.refresh": "off"}, "text": "", "checked": False})
-        self.assertEqual(out["on"], {"asked": 1, "kept": {}})
-        remembered = run_node("""show(floor(1, now)); await advance(60 * 60 * 1000); console.log(JSON.stringify({asked: asked.length, checked: els["auto-on"].checked}));""", {"kept": {"factory.refresh": "off"}})
-        self.assertEqual(remembered, {"asked": 0, "checked": False})
-        nothing = run_node("""show(floor(1, now)); await advance(6 * 60 * 1000); const box = els["auto-on"]; box.checked = false; box.on.change({target: box}); await advance(60 * 60 * 1000);
-          console.log(JSON.stringify({asked: asked.length, on: autoOn}));""", {"keeps": False})
-        self.assertEqual(nothing, {"asked": 1, "on": False})                      # on by default; turned off, it stays off while the page is open
+    def test_it_is_always_on_and_a_choice_kept_from_before_to_turn_it_off_is_let_go(self):
+        # (0.142.0) there is no switch to see: a browser that kept "off" from an earlier version updates all the same
+        remembered = run_node("""show(floor(1, now)); await advance(60 * 60 * 1000); console.log(JSON.stringify({asked: asked.length, on: autoOn, kept}));""", {"kept": {"factory.refresh": "off"}})
+        self.assertGreaterEqual(remembered["asked"], 1)
+        self.assertEqual((remembered["on"], remembered["kept"]), (True, {}))
+        nothing = run_node("""show(floor(1, now)); await advance(6 * 60 * 1000); console.log(JSON.stringify({asked: asked.length, on: autoOn}));""", {"keeps": False})
+        self.assertEqual(nothing, {"asked": 1, "on": True})                       # a browser that keeps nothing: on
 
     def test_it_backs_off_when_the_server_cannot_answer_and_comes_back_after_a_good_answer(self):
         for failing in ('fails({error: "GitHub could not be reached, or its answer could not be read."})',
@@ -318,7 +312,7 @@ class Runs(unittest.TestCase):
         self.assertEqual(out["signed"], {"asked": 0, "signedIn": 1})
         self.assertEqual(out["gone"], 0)
         self.assertEqual(out["said"], "This server does not answer for that project.")
-        self.assertEqual(out["text"], "paused: press “Read again” to carry on")
+        self.assertEqual(out["text"], "paused: press “Refresh” to carry on")
 
     def test_after_eight_hours_with_nobody_at_it_it_stops_until_read_again_and_a_person_keeps_it_going(self):
         out = run_node("""
@@ -333,8 +327,25 @@ class Runs(unittest.TestCase):
         """)
         self.assertGreater(out["going"], 70)                                        # about one every five and a half minutes for eight hours
         self.assertLessEqual(out["going"], 8 * 60 // 5)
-        self.assertEqual((out["text"], out["asleep"], out["woken"]), ("paused: press “Read again” to carry on", 0, 1))
+        self.assertEqual((out["text"], out["asleep"], out["woken"]), ("paused: press “Refresh” to carry on", 0, 1))
         self.assertEqual(out["still"], "every 5 minutes")                          # somebody about: it goes on
+
+    def test_paused_while_you_were_away_is_said_only_when_that_is_why(self):
+        # (0.142.0, review) a floor no longer open to you, a project no longer set up, a sign-in ended: each said as itself
+        out = run_node("""
+          const note = () => els["auto-note"].textContent, notes = {};
+          show(floor(1, now)); answer = path => path.endsWith("/history") ? {steps: []} : floor(1, now);
+          await advance(8.2 * 60 * 60 * 1000); notes.away = note();
+          autoWake(); stamp(); notes.woken = note();
+          answer = fails({signIn: true, error: "Sign in with GitHub first."}); await advance(6 * 60 * 1000); notes.signin = note();
+          autoWake(); answer = fails({gone: true, error: "This server does not answer for that project."}); stamp(); await advance(6 * 60 * 1000); notes.gone = note();
+          autoWake(); answer = fails({notSetUp: true, guide: "https://openfactoryfloor.org/SETUP", error: "No factory.yml"}); stamp(); await advance(6 * 60 * 1000); notes.notsetup = note();
+          els["notsetup"].hidden = true; autoWake(); answer = fails({error: "GitHub could not be reached."}); stamp(); await advance(6 * 60 * 1000); notes.failed = note();
+          console.log(JSON.stringify(notes));
+        """)
+        self.assertEqual(out, {"away": "Paused while you were away", "woken": "", "signin": "Your sign-in has ended",
+                               "gone": "This floor is no longer open to you", "notsetup": "This project is no longer set up",
+                               "failed": "Could not check just now"})
 
     def test_numbered_readings_of_an_unchanged_floor_change_only_the_time(self):
         out = run_node("""
@@ -478,6 +489,60 @@ def real_gather(world, clock):
 
 
 T0 = datetime.datetime(2026, 1, 16, 12, 0, tzinfo=datetime.timezone.utc).timestamp()
+
+
+STAMP = r"""
+"use strict";
+let now = Date.parse("2026-12-08T12:00:00Z"), timers = [], tid = 0, asked = 0;
+Date.now = () => now;
+const RealDate = Date;
+globalThis.setTimeout = (f, ms) => { timers.push({id: ++tid, at: now + ms, f}); return tid; };
+globalThis.fetch = () => { asked++; };
+function advance(ms) { const end = now + ms; for (;;) { timers.sort((a, b) => a.at - b.at); const t = timers[0]; if (!t || t.at > end) break; timers.shift(); now = t.at; t.f(); } now = end; }
+const text = n => n == null ? "" : typeof n === "string" ? n : (n.text || "") + (n.kids || []).map(text).join("");
+const fake = () => ({_t: "", kids: [], writes: 0, classList: {remove() {}}, querySelector: () => null, querySelectorAll: () => [],
+  set textContent(v) { this._t = String(v); this.writes++; }, get textContent() { return this._t; }, replaceChildren(...k) { this.kids = k; this.writes++; }});
+const els = {}, document = {getElementById: id => els[id] || (els[id] = fake())};
+const plural = (n, one) => n + " " + (n === 1 ? one : one + "s");
+const el = (tag, cls, t) => ({text: t || ""}), add = (n, ...k) => (n.kids = k.filter(Boolean), n);
+let roomKept = null, state = null;
+const inRoom = () => { throw new Error("not reached"); }, farWords = () => [];
+"""
+
+
+class Stamped(unittest.TestCase):
+    """(0.142.0, review) The line says how long ago the reading shown was made, and stays true as time goes by."""
+
+    def test_the_line_says_how_long_ago_and_is_said_again_as_the_clock_moves_with_nothing_asked(self):
+        if not NODE:
+            self.skipTest("node is not installed")
+        code = "\n".join(function(n) for n in ("updatedWords", "readingAt", "stampLine"))
+        start = PAGE.index("function retell() {")
+        code += "\nlet stampSaid = null;\n" + "\n".join(PAGE[start:].split("\n")[:2])      # the page's own timer: retell, and its first planning
+        driver = r"""
+          state = {as_of: new RealDate(now).toISOString()}; stampLine(true);
+          const line = () => [text(els["asof"].kids[0]), els["where-asof"].textContent], seen = {};
+          seen.at0 = line(); advance(59 * 1000); seen.at59s = line();
+          advance(2 * 60 * 1000 + 1000); seen.at3m = line(); const writes = els["asof"].writes; advance(50 * 1000); seen.quiet = els["asof"].writes - writes;
+          advance(57 * 60 * 1000); seen.at1h = line(); advance(60 * 60 * 1000); seen.at2h = line();
+          advance(22 * 60 * 60 * 1000); seen.at1d = line();
+          state = {...state, gaveUp: true}; stampLine(true); seen.gaveUp = line();
+          console.log(JSON.stringify({seen, asked, made: new RealDate(Date.parse("2026-12-08T12:00:00Z")).toLocaleDateString([], {weekday: "short", day: "numeric", month: "short"})
+            + " " + new RealDate(Date.parse("2026-12-08T12:00:00Z")).toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"})}));
+        """
+        done = subprocess.run([NODE, "-e", STAMP + code + "\n" + driver], capture_output=True, text=True, timeout=60)
+        self.assertEqual(done.returncode, 0, done.stderr[-2000:])
+        out = json.loads(done.stdout)
+        seen = out["seen"]
+        self.assertEqual(seen["at0"], ["Updated just now"] * 2)
+        self.assertEqual(seen["at59s"], ["Updated just now"] * 2)
+        self.assertEqual(seen["at3m"], ["Updated 3 minutes ago"] * 2)
+        self.assertEqual(seen["quiet"], 0)                                     # the same words are not written again
+        self.assertEqual(seen["at1h"], ["Updated 1 hour ago"] * 2)
+        self.assertEqual(seen["at2h"], ["Updated 2 hours ago"] * 2)
+        self.assertEqual(seen["at1d"], ["Updated " + out["made"]] * 2)          # a day old: its day and clock time
+        self.assertEqual(seen["gaveUp"][0], "Updated " + out["made"] + " · no newer reading came · Refresh to try again")
+        self.assertEqual(out["asked"], 0)                                      # nothing asked of anything to say it
 
 
 @unittest.skipUnless(NODE, "no node here to run the page's own functions")

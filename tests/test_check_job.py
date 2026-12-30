@@ -76,6 +76,31 @@ class TheRuleInTheWorkflows(unittest.TestCase):
         self.assertEqual(builder.ATTEMPTS_MOST, 3)
 
 
+def power_steps() -> dict:
+    """{"folder/file:job": a digest of its steps (each one's uses, run, working-directory and shell)} for every job
+    that holds a secret, a write token or an identity token, or calls another workflow."""
+    found = {}
+    for path in WORKFLOWS:
+        for name, job in (config.read_yaml(path.read_text(encoding="utf-8")).get("jobs") or {}).items():
+            if holds_power(job) or "uses" in job:
+                steps = [[s.get("uses"), s.get("run"), s.get("working-directory"), s.get("shell")] for s in job.get("steps") or []] if "steps" in job else [["(calls)", job.get("uses")]]
+                found[f"{path.parent.name}/{path.name}:{name}"] = hashlib.sha256(json.dumps(steps, sort_keys=True).encode()).hexdigest()[:16]
+    return found
+
+
+class ThePinnedSteps(unittest.TestCase):
+    """Review of #213, remark 1: the rule's guard. Every step of every job that holds power is pinned here
+    (tests/power_steps.json). Any change to one fails until a person has read it, seen that it runs nothing of the
+    project's (no command in its checkout, no tool that reads the checkout's own settings, no action of the
+    project's), and updated the pin in the same change."""
+
+    def test_every_powerful_jobs_steps_are_as_pinned(self):
+        pinned = json.loads((ROOT / "tests/power_steps.json").read_text(encoding="utf-8"))
+        now = power_steps()
+        changed = sorted(k for k in set(pinned) | set(now) if pinned.get(k) != now.get(k))
+        self.assertEqual(changed, [], "A job that holds power changed its steps, or is new: read it, then update tests/power_steps.json")
+
+
 class Declared(unittest.TestCase):
     def test_read_strictly(self):
         self.assertEqual(hoppers.settings(CFG)["builder"]["check"],
@@ -211,13 +236,15 @@ class Popen:
 
 
 class TheCheckJob(unittest.TestCase):
-    PLAN = {"setup": "pip install -r requirements.txt", "run": "python -m unittest", "minutes": 5, "setup_after_change": False}
+    PLAN = {"setup": "pip install -r requirements.txt", "run": "python -m unittest", "minutes": 5, "setup_after_change": False, "setup_base": "d" * 40}
 
-    def run_check(self, answers, plan=None, environ=None):
-        popen, ran = Popen(answers), []
-        found = check_job.check(plan or self.PLAN, "a patch", pathlib.Path("/nowhere"), environ or {"RUNNER_ENVIRONMENT": "github-hosted"},
+    def run_check(self, answers, plan=None, environ=None, probes=True):
+        plan = plan or self.PLAN
+        started = [(0, "")] * ((2 if plan.get("setup") else 1) if probes else 0)      # the sandbox's own start, asked first
+        popen, ran = Popen(started + list(answers)), []
+        found = check_job.check(plan, "a patch", pathlib.Path("/nowhere"), environ or {"RUNNER_ENVIRONMENT": "github-hosted"},
                                 run=lambda c, **k: ran.append(c) or subprocess.CompletedProcess(c, 0, b"", b""), popen=popen)
-        return found, popen.ran, ran
+        return found, popen.ran[len(started):], ran
 
     def test_setup_with_the_network_then_the_change_then_run_with_it_cut(self):
         found, ran, prepared = self.run_check([(0, "installed"), (0, ""), (0, "OK")])
@@ -256,6 +283,38 @@ class TheCheckJob(unittest.TestCase):
         _, ran, _ = self.run_check([(0, ""), (0, ""), (0, "")], plan={**self.PLAN, "setup_after_change": True})
         self.assertEqual([c[-1] for c in ran], [check_job.APPLY, "pip install -r requirements.txt", "python -m unittest"])
 
+    def test_a_sandbox_that_cannot_start_is_not_run_never_failed(self):
+        # Review of #213: bubblewrap failing to start is not the project's failure.
+        for answers in ([(1, "bwrap: setting up uid map: Permission denied")], [(0, ""), (1, "bwrap: No permissions to create new namespace")]):
+            found, ran, _ = self.run_check(answers, probes=False)
+            self.assertEqual(found["verdict"], "not run")
+            self.assertIn("The sandbox could not start", found["said"])
+            self.assertEqual([c[-1] for c in ran], ["true"] * len(answers))       # nothing of the project's was run
+        self.assertIsNone(builder.again_after_check(Site(issues=[BUG]), ENV, repo(), CFG, None, {"action": "build", "item": 3, "patch": "p"},
+                                                    {"attempt": 1, "left": 2, "base": "x"}, word("not run", "p"), 2))      # and no further build
+
+    def test_setup_is_refused_where_the_default_branchs_commit_was_not_told(self):
+        found, ran, _ = self.run_check([], plan={**self.PLAN, "setup_base": ""})
+        self.assertEqual((found["verdict"], ran), ("not run", []))
+        self.assertIn("setup was not run with the network", found["said"])
+        self.assertEqual(builder.setup_base(repo_with_two_branches(), ""), "")
+
+    def test_the_change_is_in_view_only_once_the_network_is_cut(self):
+        networked, cut = check_job.sandbox("x", True, 1), check_job.sandbox("x", False, 1)
+        self.assertNotIn("/next", networked)
+        self.assertNotIn("/change.patch", networked)
+        self.assertIn("/next", cut)
+        self.assertIn("/change.patch", cut)
+
+    def test_a_kill_at_the_time_limit_says_it_ran_out_of_time(self):
+        times = iter([0, 5 * 60])
+        popen = Popen([(137, "")])
+        code, _ = check_job.step("python -m unittest", False, 5, popen, clock=lambda: next(times))
+        self.assertIsNone(code)
+        times = iter([0, 3])
+        code, _ = check_job.step("python -m unittest", False, 5, Popen([(137, "")]), clock=lambda: next(times))
+        self.assertEqual(code, 137)                          # killed early, by something else: its own exit
+
     def test_only_on_a_github_hosted_runner(self):
         found, ran, _ = self.run_check([], environ={"RUNNER_ENVIRONMENT": "self-hosted"})
         self.assertEqual((found["verdict"], ran), ("not run", []))
@@ -265,18 +324,24 @@ if __name__ == "__main__":
     unittest.main()
 
 
+def repo_with_two_branches():
+    work = repo()
+    subprocess.run(["git", "-C", work, "branch", "-q", "other"], check=True)
+    return work
+
+
 class TheSecurityScan(unittest.TestCase):
     """Four points from an automated security scan of this change, each held here."""
 
     def test_setup_with_the_network_runs_on_the_default_branchs_files_alone(self):
         # 1. The copy setup runs on is the default branch's commit (`setup`); the change's own tree, earlier commits
         # and all, is put in only after the network is cut.
-        popen, ran = Popen([(0, ""), (0, ""), (0, "")]), []
+        popen, ran = Popen([(0, ""), (0, ""), (0, ""), (0, ""), (0, "")]), []
         check_job.check(TheCheckJob.PLAN, "a patch", pathlib.Path("/the-change"), {"RUNNER_ENVIRONMENT": "github-hosted"},
                         run=lambda c, **k: ran.append(c) or subprocess.CompletedProcess(c, 0, b"", b""), popen=popen, setup=pathlib.Path("/the-default-branch"))
         self.assertIn(["sudo", "-n", "cp", "-a", "/the-default-branch", str(check_job.ROOT / "work")], ran)
         self.assertIn(["sudo", "-n", "cp", "-a", "/the-change", str(check_job.ROOT / "next")], ran)
-        setup, apply, _ = popen.ran
+        setup, apply, _ = popen.ran[2:]
         self.assertIn("--share-net", setup)
         self.assertNotIn("--share-net", apply)
         self.assertIn("tar -C /next", apply[-1])

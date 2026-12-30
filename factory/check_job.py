@@ -59,9 +59,11 @@ def sandbox(command: str, network: bool, minutes: int) -> list[str]:
         wall += ["--ro-bind-try", path, path]
     for name in ("bin", "lib", "lib64", "sbin"):
         wall += ["--symlink", f"usr/{name}", f"/{name}"]
-    wall += ["--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp", "--bind", str(ROOT / "work"), "/work", "--bind", str(ROOT / "home"), "/home/check",
-             *[a for n in ("change.patch", "old.list", "new.list") for a in ("--ro-bind", str(ROOT / n), f"/{n}")],
-             "--ro-bind", str(ROOT / "next"), "/next", "--chdir", "/work", "--", "/bin/bash", "-c", command]
+    wall += ["--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp", "--bind", str(ROOT / "work"), "/work", "--bind", str(ROOT / "home"), "/home/check"]
+    if not network:
+        # The change's tree, its patch and the lists of files are in view only once the network is cut.
+        wall += [*[a for n in ("change.patch", "old.list", "new.list") for a in ("--ro-bind", str(ROOT / n), f"/{n}")], "--ro-bind", str(ROOT / "next"), "/next"]
+    wall += ["--chdir", "/work", "--", "/bin/bash", "-c", command]
     return ["sudo", "-n", "-u", USER, "--", "timeout", "-s", "KILL", f"{minutes * 60}s", *wall]
 
 
@@ -90,9 +92,17 @@ def tail(process: subprocess.Popen, seconds: int) -> tuple[int | None, str]:
     return code, text[-SAID_MOST:]
 
 
-def step(command: str, network: bool, minutes: int, popen=subprocess.Popen) -> tuple[int | None, str]:
+KILLED = (124, 137)              # what `timeout` gives back for a command it ended (137: killed, as -s KILL does)
+
+
+def step(command: str, network: bool, minutes: int, popen=subprocess.Popen, clock=time.monotonic) -> tuple[int | None, str]:
+    """(the exit status, or None when it was ended at its time limit; its last lines)."""
+    began = clock()
     process = popen(sandbox(command, network, minutes), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
-    return tail(process, minutes * 60)
+    code, said = tail(process, minutes * 60)
+    if code in KILLED and clock() - began >= minutes * 60 - 2:
+        code = None                                      # ended by `timeout` at the limit: it ran out of time
+    return code, said
 
 
 def tracked(tree: pathlib.Path, run=subprocess.run) -> bytes:
@@ -129,6 +139,10 @@ APPLY = ("xargs -0 -r rm -f -- < /old.list && tar -C /next --null -T /new.list -
          "&& git apply --whitespace=nowarn /change.patch")
 
 
+def re_sha(value) -> bool:
+    return isinstance(value, str) and len(value) == 40 and all(c in "0123456789abcdef" for c in value)
+
+
 def check(plan: dict, patch: str, work: pathlib.Path, environ=os.environ, run=subprocess.run, popen=subprocess.Popen, setup: pathlib.Path | None = None) -> dict:
     """The verdict on `patch` over the checkout at `work` (the plan's base): {"verdict", "said", "run", "patch_sha"}."""
     word = {"run": plan.get("run", ""), "patch_sha": hashlib.sha256(patch.encode()).hexdigest()}
@@ -142,7 +156,16 @@ def check(plan: dict, patch: str, work: pathlib.Path, environ=os.environ, run=su
         prepare(work, patch, run, setup)
     except (subprocess.CalledProcessError, OSError) as e:
         return {**word, "verdict": "not run", "said": f"The sandbox could not be made ({type(e).__name__})."}
+    # One command of ours, in the very sandbox each step will use: if the sandbox cannot start, nothing of the project's
+    # was judged, and the verdict says "not run", never "failed" (so no further build is asked for).
+    for network in ([True] if plan.get("setup") else []) + [False]:
+        code, said = step("true", network, 1, popen)
+        if code != 0:
+            return {**word, "verdict": "not run", "said": "The sandbox could not start on this runner" + (" (with the network)" if network else "") + ", so nothing was checked.\n" + said}
     after = plan.get("setup_after_change") is True
+    if plan.get("setup") and not after and not re_sha(plan.get("setup_base")):
+        # The default branch's commit could not be told: setup is not run with the network on any other tree.
+        return {**word, "verdict": "not run", "said": "The default branch's commit could not be told, so setup was not run with the network."}
     if after:
         code, said = step(APPLY, False, 2, popen)
         if code != 0:

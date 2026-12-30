@@ -868,7 +868,7 @@ def setup_base(work: str, branch: str = "", run=subprocess.run) -> str:
         listed = [r for r in git(work, "for-each-ref", "--format=%(objectname)", "refs/heads/", run=run).split() if r]
     except BuilderError:
         listed = []
-    return listed[0].lower() if len(listed) == 1 else git(work, "rev-parse", "HEAD", run=run).strip().lower()
+    return listed[0].lower() if len(listed) == 1 else ""      # not to be told: no setup base, and the check job runs no setup with the network
 
 
 def verdict(checked, patch: str) -> dict | None:

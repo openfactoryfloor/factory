@@ -82,7 +82,7 @@ builder:
 | `run` | The command that checks the project, as your tests workflow would run it. Required. It runs with no network |
 | `setup` | Optional: what installs what `run` needs. It runs with the network, before the change is applied (below) |
 | `minutes` | How long `setup`, and then `run`, may each take: 1 to 30, 10 unless said |
-| `attempts` | How many more builds the same run may make after a failed check: 0 to 2, 2 unless said |
+| `attempts` | How many more builds the same run may make after a failed check: 0 to 2, 2 unless said. Each is a model call outside the count of builds: a request allowed three versions (`bin.sent_back: 3`) can now take up to six model calls where it took three (three in its first run, as the versions left allow, and so on), and with two allowed, up to three. Set 0 to keep the calls as they were |
 | `setup_after_change` | `true` to apply the change before `setup`, for a change that adds what setup installs (below). `false` unless said |
 
 Everything is read strictly: anything else makes the factory file unusable. **Nothing declared, nothing runs,** and the pull request says "Not checked before it was opened", as before.
@@ -115,6 +115,10 @@ A test of the factory's own workflows holds this for good: no job that holds a s
 - **install from your lock files** (`npm ci`, `uv sync --frozen`, or pip with `--require-hashes` and a requirements file that pins every hash), so that what is installed is what your default branch already names;
 - by default `setup` runs **before the change is applied**, on your default branch's own files, for a new version of a change too: the change cannot add an install script that runs with the network. A change that adds a dependency then fails its check, honestly;
 - `setup_after_change: true` applies the change first, so that it can add a dependency; then the change's own install scripts run with the network. Turn it on only if you accept that.
+
+**How long, at worst.** Each check job may run `setup` and then `run` for up to `minutes` each (30 at most), and there are three check jobs with two build jobs between them: at most about three hours of check time and two more builds in one run, paid for on a private repository. **The whole run holds the builder's one-at-a-time place while it lasts:** nothing else is built meanwhile. Keep `minutes` near what your check really takes.
+
+**If the sandbox cannot start** on the runner (its rules change, say), nothing of the project's is judged: the check says "could not be run", no further build is asked for, and the pull request says so. A command of the factory's own is run in the very sandbox first, to tell the two apart. If the default branch's commit cannot be told, `setup` is not run with the network, and the check says it could not be run.
 
 **What it costs.** Nothing for a project that declares no check. For one that does, each check job is a machine of its own for a few minutes: about 15 seconds of start, checkout and sandbox (measured on GitHub's runners), plus your `setup` and your `run`. On a private repository each job that runs is rounded up to a minute. A check that fails adds a build job (a minute or so of start, plus the model's time) and another check, at most twice. Free on public repositories' standard runners.
 
@@ -228,6 +232,6 @@ It works, with a person in the loop. Switch on **Settings, Actions, General, "Al
 
 ## What is not built
 
-- Further builds after a failed check with no stored credential. In `builder-with-identity.yml` only the first build job is given the identity token, so with no stored credential the change is checked once, and opened as it is when it fails.
+- Further builds after a failed check with no stored credential: with `builder-with-identity.yml` and no stored credential, a change is checked once, and a failing one is opened and marked as still failing.
 - Pictures of the change's pages, and a replay of past send-backs.
 - Building more than one item in a run.

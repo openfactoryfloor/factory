@@ -30,6 +30,17 @@ For each case the candidate reviews A and B as the automatic reviewer would: the
 
 The replay prints a table of pull request numbers, short commit ids and results, then the totals. It never prints anybody's titles, descriptions, diffs or findings.
 
+## Reading a score
+
+- **Run the present standard once first, as the baseline,** with no options but `--repo`. A candidate's score means something only beside it. One run of a model is also noisy: the same model can judge the same change differently from one run to the next, so a small difference between two runs is not a difference between two candidates.
+- **Two things flatter every score alike:**
+  - Without `--lessons`, the project's own lessons file is used. Lessons are made from send-backs, so it may already hold the very cases being replayed, and "caught" then says little. Give `--lessons` an older copy, or an empty file, to see the standard alone.
+  - Pull requests' titles and descriptions are read as they stand today. One edited after its send-back may name the fault that its earlier version is being judged on.
+
+  Both lift every candidate the same way, so comparing two standards or two models stays fair; judging one alone does not.
+- **A case needs something to be caught against.** A findings record with no "In short" lines could never be caught, so its pull request is left out, and the replay says how many were.
+- **A refused credential stops it at once,** with one sentence, rather than failing every case. So does no credential at all, before the first call.
+
 ## It cannot post or change anything
 
 - **Its GitHub client refuses every request that is not a read,** in code, before anything is sent: no comment, no status, no label. The reviewer's own code posts records; the replay never reaches that path.

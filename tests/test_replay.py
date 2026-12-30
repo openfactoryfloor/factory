@@ -108,7 +108,7 @@ class Cases(unittest.TestCase):
 
     def test_capped_in_code_whatever_is_asked(self):
         prs = [merged(n) for n in range(1, 101)] + [merged(n) for n in range(101, 201)]
-        comments = {n: [record(A, "findings", "2026-12-19T10:00:00Z"), record(B, "pass", "2026-12-19T12:00:00Z")] for n in range(1, 201)}
+        comments = {n: [record(A, "findings", "2026-12-19T10:00:00Z", ["x"]), record(B, "pass", "2026-12-19T12:00:00Z")] for n in range(1, 201)}
         self.assertEqual(len(replay.cases(Hub(prs, comments), 60, 1000, NOW)), replay.MOST_CASES)
 
 
@@ -130,7 +130,7 @@ class Replayed(unittest.TestCase):
         def call(prompt, environ, model, system=None, ask=None):
             said.append("judge")
             return json.dumps({"covers": covers})
-        report = replay.replay(self.gh, self.cfg, self.found, {}, ask=ask, call=call, say=lambda line: said.append(line), **kw)
+        report = replay.replay(self.gh, self.cfg, self.found, {"CLAUDE_CODE_OAUTH_TOKEN": "made-up"}, ask=ask, call=call, say=lambda line: said.append(line), **kw)
         return report, said, asked
 
     def test_the_count_is_said_before_the_first_call_and_each_case_is_scored(self):
@@ -179,3 +179,58 @@ class FromARealRecord(unittest.TestCase):
                 "author_association": "MEMBER", "user": {"login": "someone", "type": "User"}}
         found = replay.cases(Hub([merged(212, at="2026-12-30T13:00:00Z")], {212: [first, then]}), 60, 20, NOW)
         self.assertEqual([(c["a"][:7], c["b"][:7], c["recorded"]) for c in found], [("2510190", "ea17e8d", ["A log that breaks while it is being read fails the build."])])
+
+
+
+class TheReview(unittest.TestCase):
+    """The review of #217 at 9d41b8c, remarks 2 to 5."""
+
+    KNOWN = {"_request", "get", "pages", "raw_file", "request_once", "set_status", "graphql", "job_log", "redirected"}
+
+    def test_the_clients_methods_are_all_known_so_a_new_one_cannot_slip_in_unrefused(self):
+        # A method added to the GitHub client later is inherited by the replay's: this list must be read again, and
+        # the new method refused or shown to read only, before it is added here.
+        found = {name for name in dir(replay.ReadOnly) if callable(getattr(replay.ReadOnly, name)) and (not name.startswith("_") or name == "_request")}
+        self.assertEqual(found, self.KNOWN)
+        gh = replay.ReadOnly("example/shop", "")
+        with mock.patch.object(urllib.request, "urlopen", side_effect=AssertionError("sent")), mock.patch.object(urllib.request, "build_opener", side_effect=AssertionError("sent")):
+            for name in ("request_once", "set_status", "graphql"):
+                with self.assertRaises(replay.ReplayRefused):
+                    getattr(gh, name)(*(["POST", "x", {}] if name == "request_once" else [A, "success", "x", None] if name == "set_status" else ["q", {}]))
+
+    def test_plain_sentences_not_tracebacks(self):
+        err = io.StringIO()
+        broken = mock.MagicMock()
+        broken.get.side_effect = ValueError("Expecting value: line 1 column 1")
+        with mock.patch.object(replay, "ReadOnly", lambda repo, token: broken), mock.patch("sys.stderr", err):
+            self.assertEqual(replay.main(["--repo", "example/shop"], {}), 1)
+        self.assertEqual(err.getvalue(), "GitHub gave an answer that is not what was asked for, so nothing more was done.\n")
+        gh = Hub([merged(1)], {1: [record(A, "findings", "2026-12-19T10:00:00Z", ["x"]), record(B, "pass", "2026-12-19T12:00:00Z")]})
+        cfg = config.parse(RULES + "lessons:\n  file: docs/LESSONS.md\n")
+        with mock.patch.object(replay.reviewer, "read_lessons", side_effect=urllib.error.URLError("down")):
+            with self.assertRaises(replay.ReplayRefused) as said:
+                replay.replay(gh, cfg, replay.cases(gh, 60, 20, NOW), {"CLAUDE_CODE_OAUTH_TOKEN": "x"}, say=lambda l: None)
+        self.assertIn("lessons file could not be read", str(said.exception))
+
+    def test_a_record_with_no_in_short_lines_is_left_out_and_counted(self):
+        left = []
+        gh = Hub([merged(1), merged(2)], {1: [record(A, "findings", "2026-12-19T10:00:00Z"), record(B, "pass", "2026-12-19T12:00:00Z")],
+                                          2: [record(A, "findings", "2026-12-19T10:00:00Z", ["y"]), record(B, "pass", "2026-12-19T12:00:00Z")]})
+        found = replay.cases(gh, 60, 20, NOW, left_out=left)
+        self.assertEqual(([c["pr"] for c in found], left), ([2], [1]))
+
+    def test_a_refused_credential_stops_at_once_with_one_sentence(self):
+        gh = Hub([merged(n) for n in (1, 2, 3)], {n: [record(A, "findings", "2026-12-19T10:00:00Z", ["x"]), record(B, "pass", "2026-12-19T12:00:00Z")] for n in (1, 2, 3)})
+        asked = []
+
+        def ask(prompt, environ, model):
+            asked.append(1)
+            raise replay.reviewer.CredentialRefused("The provider refused the credential")
+        with self.assertRaises(replay.ReplayRefused) as said:
+            replay.replay(gh, config.parse(RULES), replay.cases(gh, 60, 20, NOW), {"CLAUDE_CODE_OAUTH_TOKEN": "x"}, ask=ask, say=lambda l: None)
+        self.assertEqual(len(asked), 1)
+        self.assertIn("refused the credential", str(said.exception))
+        with self.assertRaises(replay.ReplayRefused) as said:
+            replay.replay(gh, config.parse(RULES), replay.cases(gh, 60, 20, NOW), {}, ask=ask, say=lambda l: None)
+        self.assertIn("No model credential", str(said.exception))
+        self.assertEqual(len(asked), 1)

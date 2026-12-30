@@ -116,9 +116,10 @@ def records(gh, number: int) -> list[dict]:
     return sorted(found, key=lambda r: r["time"])
 
 
-def cases(gh, days: int, most: int, now: datetime.datetime | None = None) -> list[dict]:
+def cases(gh, days: int, most: int, now: datetime.datetime | None = None, left_out: list | None = None) -> list[dict]:
     """The cases, newest first: merged pull requests changed in the last `days` with a findings record on one head and a
-    passing record on a later, different head. At most `most` (and MOST_CASES)."""
+    passing record on a later, different head. At most `most` (and MOST_CASES). A record with no "In short" lines could
+    never be caught, so its pull request is left out, and its number put in `left_out` when given."""
     since = ((now or datetime.datetime.now(datetime.timezone.utc)) - datetime.timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%SZ")
     most, out = max(0, min(most, MOST_CASES)), []
     for page in range(1, PAGES + 1):
@@ -131,6 +132,10 @@ def cases(gh, days: int, most: int, now: datetime.datetime | None = None) -> lis
             found = records(gh, pr["number"])
             for i, sent in enumerate(found):
                 passed = next((r for r in found[i + 1:] if r["verdict"] == review_gate.PASS and r["sha"] != sent["sha"]), None)
+                if sent["verdict"] == review_gate.FINDINGS and passed and not sent["in_short"]:
+                    if left_out is not None:
+                        left_out.append(pr["number"])
+                    break
                 if sent["verdict"] == review_gate.FINDINGS and passed:
                     out.append({"pr": pr["number"], "title": pr.get("title") or "", "body": pr.get("body") or "", "base": (pr.get("base") or {}).get("sha"),
                                 "a": sent["sha"], "b": passed["sha"], "recorded": sent["in_short"]})
@@ -171,14 +176,23 @@ def replay(gh, cfg: dict, found: list[dict], environ, model: str | None = None, 
     if standard is None:
         named = (cfg.get("review") or {}).get("standard")
         standard = gh.raw_file(named, branch) if named else "No standard is named. Check that the change does what it says, is correct, is safe, and can be undone."
-    learned = {"file": "the candidate lessons file", "text": reviewer.cut_lessons(lessons), "length": len(lessons), "cut": len(lessons) > reviewer.LESSONS_READ,
-               "found": True, "too_long": False, "count": reviewer.count_lessons(lessons)} if lessons is not None else reviewer.read_lessons(gh, cfg, branch)
+    try:
+        learned = {"file": "the candidate lessons file", "text": reviewer.cut_lessons(lessons), "length": len(lessons), "cut": len(lessons) > reviewer.LESSONS_READ,
+                   "found": True, "too_long": False, "count": reviewer.count_lessons(lessons)} if lessons is not None else reviewer.read_lessons(gh, cfg, branch)
+    except (urllib.error.URLError, ValueError, KeyError, TypeError) as e:
+        raise ReplayRefused("The project's lessons file could not be read just now, so nothing was replayed. Give one with --lessons, or try again.") from e
+    try:
+        reviewer.credential(environ)
+    except reviewer.ReviewerError as e:
+        raise ReplayRefused("No model credential: set CLAUDE_CODE_OAUTH_TOKEN or ANTHROPIC_API_KEY, as for the automatic reviewer.") from e
     rows, totals = [], {"caught": 0, "sent back, other": 0, "missed": 0, "wrongly sent back": 0, "could not be judged": 0}
     for case in found:
         try:
             first = review_at(gh, case, case["a"], standard, learned, environ, model, ask)
             later = review_at(gh, case, case["b"], standard, learned, environ, model, ask)
-        except (reviewer.ReviewerError, reviewer.CannotRead, urllib.error.URLError) as e:
+        except reviewer.CredentialRefused as e:
+            raise ReplayRefused("The model's provider refused the credential, so nothing more was asked.") from e
+        except (reviewer.ReviewerError, reviewer.CannotRead, urllib.error.URLError, ValueError) as e:
             rows.append({"pr": case["pr"], "a": case["a"][:7], "b": case["b"][:7], "result": "could not be judged", "why": type(e).__name__})
             totals["could not be judged"] += 1
             continue
@@ -217,10 +231,22 @@ def main(argv=None, environ=os.environ) -> int:
         branch = (gh.get("") or {}).get("default_branch") or "main"
         cfg = review_gate.load_config(gh, branch)
         read = lambda p: pathlib.Path(p).read_text(encoding="utf-8")[:200_000] if p else None      # noqa: E731
-        found = cases(gh, max(1, min(args.days, 365)), args.most)
+        left_out: list = []
+        found = cases(gh, max(1, min(args.days, 365)), args.most, left_out=left_out)
+        if left_out:
+            print(f"{len(left_out)} left out: their findings record has no \"In short\" lines, so nothing could be caught against it.")
         report = replay(gh, cfg, found, environ, args.model, read(args.standard), read(args.lessons))
-    except (ReplayRefused, config.ConfigError, OSError, urllib.error.URLError) as e:
+    except (ReplayRefused, config.ConfigError) as e:
         print(str(e), file=sys.stderr)
+        return 1
+    except urllib.error.HTTPError as e:
+        print(f"GitHub refused a read (status {e.code}), so nothing more was done.", file=sys.stderr)
+        return 1
+    except (urllib.error.URLError, OSError) as e:
+        print("GitHub, or a file given, could not be read just now, so nothing more was done.", file=sys.stderr)
+        return 1
+    except ValueError:
+        print("GitHub gave an answer that is not what was asked for, so nothing more was done.", file=sys.stderr)
         return 1
     print(render(report))
     return 0

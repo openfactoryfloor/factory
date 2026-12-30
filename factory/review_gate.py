@@ -85,6 +85,7 @@ PROOF = re.compile(r"^<!--\s*factory-reviewer-proof\s+v1\s+([0-9a-f]{64})\s*-->\
 KEY_MIN = 32                     # characters; a shorter key is treated as no key
 RECHECKS = 3                     # times the commit is judged again when the answer changes while the gate runs
 WRITE_PERMISSIONS = ("admin", "maintain", "write")
+LOG_MOST = 1_000_000              # a job log larger than this is not read (bytes; builder failed_output)
 ATTEMPTS = 3                     # per API call, for a network fault or a 5xx / rate-limit answer
 RETRY_SECONDS = 2
 RANK = {"success": 0, "failure": 1, "error": 2}
@@ -468,6 +469,39 @@ class GitHub:
                 return json.loads(resp.read())
         except urllib.error.HTTPError as e:
             raise quiet(e) from None
+
+    def job_log(self, job: int, most: int) -> str | None:
+        """A workflow job's log as text, at most `most` bytes from its end, or None when it cannot be read (no
+        `actions: read`, gone, too large, or anything else). GitHub answers with a redirect to a short-lived address
+        at another host: that address is asked WITHOUT this client's token, over https only, and never followed
+        further (v0.133.0; docs/BUILDER.md)."""
+        class Stay(urllib.request.HTTPRedirectHandler):
+            def redirect_request(self, *args, **kwargs):
+                return None                              # the redirect is answered here, as an HTTPError with its Location
+        ask = urllib.request.Request(repo_url(self.repo, f"actions/jobs/{int(job)}/logs"), method="GET",
+                                     headers={"Authorization": f"Bearer {self.token}", "Accept": "application/vnd.github+json",
+                                              "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "review-gate"})
+        try:
+            urllib.request.build_opener(Stay).open(ask, timeout=60).close()
+            return None                                  # an answer that is not a redirect is not a log
+        except urllib.error.HTTPError as e:
+            where = (e.headers or {}).get("Location") if e.code in (301, 302, 303, 307, 308) else None
+            e.close()
+        except (urllib.error.URLError, OSError, ValueError):
+            return None
+        if not isinstance(where, str) or not where.startswith("https://"):
+            return None
+        try:
+            with urllib.request.build_opener(Stay).open(urllib.request.Request(where, headers={"User-Agent": "review-gate"}), timeout=60) as got:
+                size = got.headers.get("Content-Length")
+                if size is not None and (not size.isdigit() or int(size) > LOG_MOST):
+                    return None
+                data = got.read(LOG_MOST + 1)
+        except (urllib.error.URLError, OSError, ValueError):
+            return None
+        if len(data) > LOG_MOST:
+            return None
+        return data[-most:].decode("utf-8", "replace")
 
     def pages(self, path: str, limit: int) -> list:
         out: list = []

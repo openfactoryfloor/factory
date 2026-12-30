@@ -48,6 +48,7 @@ WAYS = ("http", "lambda", "lambda, packed", "gateway", "gateway, packed")
 THEIRS = ("date", "content-length", "connection")
 JSON = (("Content-Type", "application/json"), ("X-Factory", "decide"))
 PAGE = pathlib.Path(app.PAGE).read_bytes()
+SERVED = app.as_files(PAGE)[0]                   # (0.139.0) the page as it is sent: its scripts and styles as files of their own
 
 
 GATEWAY_ACCOUNT, GATEWAY_API = "123456789012", "a1b2c3d4e5"
@@ -283,7 +284,7 @@ class OnYourOwnMachine(Same):
                                                            "/api/v1/projects/example/odd/state", "/api/v1/projects/example/ended/state", "/api/v1/projects/other/shop/state", "/nothing")],
                          [200, 200, 503, 503, 503, 401, 404, 404])
         self.assertEqual(json.loads(first[asked.index("GET /api/v1/projects/example/first/state")][3]), {"error": "This project is being read from GitHub for the first time here.", "reading": True})
-        self.assertEqual(first[0][3], PAGE)              # the page itself, 170 kB of it and not all of it plain letters, byte for byte
+        self.assertEqual(first[0][3], SERVED)            # the page itself, 170 kB of it and not all of it plain letters, byte for byte
 
     def test_another_address_another_method_and_a_request_that_is_not_one_are_refused_the_same(self):
         def talk(ask, world):

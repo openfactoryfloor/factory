@@ -167,7 +167,7 @@ class OnLambda(unittest.TestCase):
 class BuiltOnce(OnLambda):
     def test_a_copy_is_built_from_the_functions_settings_and_answers_as_the_floor_does(self):
         status, page, _, headers = read(self.copy(event("GET", "/")))
-        self.assertEqual((status, page, headers["Content-Type"]), (200, pathlib.Path(app.PAGE).read_bytes(), "text/html; charset=utf-8"))
+        self.assertEqual((status, page, headers["Content-Type"]), (200, app.as_files(pathlib.Path(app.PAGE).read_bytes())[0], "text/html; charset=utf-8"))      # (0.139.0) as served: its scripts and styles as files
         status, me, _, _ = read(self.copy(event("GET", "/api/v1/me")))
         self.assertEqual((status, me["signed_in"], me["one_click"], me["sign_ins_kept"], me["sign_in_survives_restart"]), (200, False, True, True, True))
         self.assertEqual(read(self.copy(event("GET", "/", headers=())))[0], 200)
@@ -915,7 +915,7 @@ class AnAddressOfItsOwn(unittest.TestCase):
 
     def test_the_floor_answers_at_its_own_address_through_the_gateway_as_it_does_anywhere(self):
         status, page, _, headers = read(self.copy(through_gateway("GET", "/")))
-        self.assertEqual((status, page, headers["Content-Type"], headers["Strict-Transport-Security"]), (200, pathlib.Path(app.PAGE).read_bytes(), "text/html; charset=utf-8", "max-age=31536000"))
+        self.assertEqual((status, page, headers["Content-Type"], headers["Strict-Transport-Security"]), (200, app.as_files(pathlib.Path(app.PAGE).read_bytes())[0], "text/html; charset=utf-8", "max-age=31536000"))
         status, me, _, _ = read(self.copy(through_gateway("GET", "/api/v1/me", packed=True)))
         self.assertEqual((status, me["signed_in"], me["one_click"]), (200, False, True))
         self.assertEqual(read(self.copy(through_gateway("GET", "/healthz")))[0], 200)
@@ -1256,7 +1256,7 @@ class Themed(unittest.TestCase):
     def test_a_function_serves_its_floors_theme_and_refuses_one_the_app_does_not_ship(self):
         world = Function(self, FACTORY_THEME="control-room")
         status, page, _, _ = read(world.copy()(event("GET", "/")))
-        self.assertEqual((status, page), (200, app.themes.page_for(pathlib.Path(app.PAGE).read_bytes(), "control-room")))
+        self.assertEqual((status, page), (200, app.as_files(app.themes.page_for(pathlib.Path(app.PAGE).read_bytes(), "control-room"))[0]))
         world = Function(self, FACTORY_THEME="nosuch")
         self.assertEqual(read(world.copy()(event("GET", "/")))[0], 503)
         self.assertIn("There is no theme called 'nosuch'", world.log())

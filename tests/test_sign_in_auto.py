@@ -457,9 +457,13 @@ class ThePageSays(Wire):
         self.gh.answers = [click.pair("A")]
         code, body, got = browser.back(state_of(where), code="the-code")
         text = body.decode()
-        self.assertIn("<script>" + app.KEEP_FLOOR + 'location.replace("/");</script>', text)
+        # (0.139.0) its script is a file of the server's: it keeps the project first, then goes where the page says.
+        self.assertIn('<main data-go="/" data-keep="1">', text)
+        self.assertIn(f'<script src="{app.SAID_JS_AT}"></script>', text)
+        self.assertIn("{ " + app.KEEP_FLOOR + "} location.replace(go);", app.SAID_JS)
         self.assertIn('<meta http-equiv="refresh" content="0;url=/">', text)      # where it goes is "/", and only "/"
-        self.assertEqual(text.count("location.replace("), 1)
+        self.assertEqual(app.SAID_JS.count("location.replace("), 1)
+        self.assertNotIn("location.replace(", text)
 
     def test_a_refusal_goes_nowhere_by_itself_and_keeps_nothing(self):
         browser = Browser(self)
@@ -691,7 +695,7 @@ class SameOnLambda(same.Same):
         self.assertIn(b"None of the projects you can reach on GitHub is served by this floor, so it is not open to you.", first[5][3])
         self.assertIn(html_of(app.AUTO_SAID).encode(), first[5][3])
         self.assertTrue(any(line.startswith(f"{MARK}=rest;") for line in first[5][2]))
-        self.assertEqual((first[6][3], first[7][3]), (same.PAGE, same.PAGE))       # and then NOT bounced again: the page, by a link and typed in
+        self.assertEqual((first[6][3], first[7][3]), (same.SERVED, same.SERVED))       # and then NOT bounced again: the page, by a link and typed in
 
 
 class SeveralCopies(unittest.TestCase):

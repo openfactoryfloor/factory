@@ -67,6 +67,30 @@ PAGE = pathlib.Path(__file__).with_name("app_page.html")
 # served by it at /fonts/NAME: these names and no others, so that no other file can ever be asked for this way. The
 # page loads nothing from anywhere else; a font that is missing is a 404, and the page falls back to the system's.
 FONTS = pathlib.Path(__file__).with_name("fonts")
+# THE PAGES ARE STRICT (from 0.141.0). Every page this server sends runs only script, and uses only styles, that are
+# files from this server itself: no inline script, no inline event handler, no style attribute and no <style> in a
+# page, and a policy that refuses them. The floor's page is still written as one file (app_page.html, which the
+# tests read); the server serves its scripts and styles as files of their own (`as_files`), each named by a digest
+# of what it holds, so a page can only ever load the very code it was made with. tests/test_strict_pages.py fails if
+# an inline script, an inline handler, a style attribute or a looser policy comes back.
+STRICT_POLICY = ("default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src data:; font-src 'self'; "
+                 "base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+INLINE = re.compile(rb"<(script|style)>(.*?)</\1>", re.S)
+KINDS = {"js": "text/javascript; charset=utf-8", "css": "text/css; charset=utf-8"}
+
+
+def as_files(page: bytes) -> tuple[bytes, dict[str, tuple[bytes, str]]]:
+    """The page with each of its scripts and styles taken out into a file of its own, in the same place and order:
+    (the page, {"/page/DIGEST.js" or ".css": (what it holds, its type)}). A blocking <script src> runs where its
+    inline script ran, and a <link> applies where its <style> did, so the page behaves exactly as it was written."""
+    files: dict[str, tuple[bytes, str]] = {}
+
+    def out(found) -> bytes:
+        kind = "js" if found.group(1) == b"script" else "css"
+        name = f"/page/{hashlib.sha256(found.group(2)).hexdigest()[:24]}.{kind}"
+        files[name] = (found.group(2), KINDS[kind])
+        return (f'<script src="{name}"></script>' if kind == "js" else f'<link rel="stylesheet" href="{name}">').encode()
+    return INLINE.sub(out, page), files
 FONT_FILES = ("InterVariable.woff2", "IBMPlexMono-Variable.woff2")
 KEPT_SECONDS = 300               # how long an answer worked out from GitHub is handed out again. A reading of a busy
                                  # project is several hundred requests, and a person has 5,000 an hour for everything
@@ -2848,19 +2872,21 @@ class SignIns:
 
 # The few small pages of the one-click sign-in. They are this server's own words from top to bottom: nothing the
 # browser sent is ever put into one. The one thing that is not this server's own (a GitHub name) is escaped.
+# The sign-in's small pages: their style is a file of this server's (SAID_CSS), and so is the one script that sends
+# the browser on (SAID_JS, which reads where to from the page itself: `data-go`, always this server's own path).
+SAID_CSS = """  :root { --floor: #efece3; --card: #fffdf8; --ink: #23211d; --soft: #6a655a; --rule: #d6d0c0; --accent: #1f4e79; color-scheme: light; }
+  @media (prefers-color-scheme: dark) { :root { --floor: #17181c; --card: #1f2127; --ink: #ecebe6; --soft: #a19f97; --rule: #353842; --accent: #8fbce6; color-scheme: dark; } }
+  body { margin: 0; background: var(--floor); color: var(--ink); font: 15px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  main { max-width: 560px; margin: 64px auto; padding: 24px 28px; background: var(--card); border: 1px solid var(--rule); border-radius: 12px; }
+  h1 { font-size: 19px; margin: 0 0 10px; } p { margin: 0 0 12px; } a { color: var(--accent); }
+  a.go { display: inline-block; margin-right: 14px; padding: 8px 16px; border: 1px solid var(--rule); border-radius: 6px; color: var(--ink); text-decoration: none; }
+  a.go:hover { border-color: var(--soft); }
+"""
 SAID_PAGE = """<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">{go}
 <title>{title}</title>
-<style>
-  :root {{ --floor: #efece3; --card: #fffdf8; --ink: #23211d; --soft: #6a655a; --rule: #d6d0c0; --accent: #1f4e79; color-scheme: light; }}
-  @media (prefers-color-scheme: dark) {{ :root {{ --floor: #17181c; --card: #1f2127; --ink: #ecebe6; --soft: #a19f97; --rule: #353842; --accent: #8fbce6; color-scheme: dark; }} }}
-  body {{ margin: 0; background: var(--floor); color: var(--ink); font: 15px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }}
-  main {{ max-width: 560px; margin: 64px auto; padding: 24px 28px; background: var(--card); border: 1px solid var(--rule); border-radius: 12px; }}
-  h1 {{ font-size: 19px; margin: 0 0 10px; }} p {{ margin: 0 0 12px; }} a {{ color: var(--accent); }}
-  a.go {{ display: inline-block; margin-right: 14px; padding: 8px 16px; border: 1px solid var(--rule); border-radius: 6px; color: var(--ink); text-decoration: none; }}
-  a.go:hover {{ border-color: var(--soft); }}
-</style></head>
-<body><main><h1>{title}</h1>
+<link rel="stylesheet" href="{css}"></head>
+<body><main{data}><h1>{title}</h1>
 {words}
 <p>{ways}</p>
 </main>{script}</body></html>
@@ -2891,15 +2917,26 @@ KEEP_FLOOR = ('try { var asked = decodeURIComponent(location.hash.slice(1)); '
               'catch (e) { /* kept or not, the floor opens */ } ')
 
 
+# The script of the pages that send the browser on: where to is the page's own `data-go`, which the server wrote,
+# and only ever one of its own paths; `data-keep` asks it first to keep the project the address names (KEEP_FLOOR).
+SAID_JS = ('(function () { var m = document.querySelector("main"), go = m && m.getAttribute("data-go"); '
+           'if (!go || go.charAt(0) !== "/" || go.charAt(1) === "/" || go.indexOf("\\\\") !== -1) return; '
+           'if (m.getAttribute("data-keep") === "1") { ' + KEEP_FLOOR + '} '
+           'location.replace(go); })();\n')
+SAID_FILES = {f"/page/said-{hashlib.sha256(body.encode()).hexdigest()[:16]}.{kind}": (body.encode(), KINDS[kind]) for body, kind in ((SAID_CSS, "css"), (SAID_JS, "js"))}
+SAID_CSS_AT, SAID_JS_AT = (next(name for name in SAID_FILES if name.endswith(end)) for end in (".css", ".js"))
+
+
 def said_page(title: str, words: list[str], ways=AGAIN, go: str = "", keep_floor: bool = False) -> bytes:
     """One of the sign-in's small pages: what happened, in words, and where to go next. `go` sends the browser on
-    by itself (to this server's own page, never anywhere a request named). `keep_floor`: first keep the project the
-    address's fragment names, in this browser only (KEEP_FLOOR)."""
+    by itself (to this server's own page, never anywhere a request named), by its refresh and by SAID_JS.
+    `keep_floor`: first keep the project the address's fragment names, in this browser only (KEEP_FLOOR)."""
     text = lambda t: html.escape(str(t), quote=True)      # noqa: E731
-    return SAID_PAGE.format(title=text(title), words="\n".join(f"<p>{text(w)}</p>" for w in words),
+    return SAID_PAGE.format(title=text(title), words="\n".join(f"<p>{text(w)}</p>" for w in words), css=SAID_CSS_AT,
                             ways=" ".join(f'<a class="go" href="{text(to)}">{text(label)}</a>' for to, label in ways),
                             go=f'\n<meta http-equiv="refresh" content="0;url={text(go)}">' if go else "",
-                            script=f"<script>{KEEP_FLOOR if keep_floor else ''}location.replace({json.dumps(go)});</script>" if go else "").encode("utf-8")
+                            data=f' data-go="{text(go)}"' + (' data-keep="1"' if keep_floor else "") if go else "",
+                            script=f'<script src="{SAID_JS_AT}"></script>' if go else "").encode("utf-8")
 
 
 # ALL PROJECTS (v0.140.0): beside each project in a person's own listing, what its newest reading this server already
@@ -2959,6 +2996,8 @@ def handler(projects: Projects | None, page: bytes, signins: SignIns | None = No
     `auto`: sign people in by itself (`--sign-in-auto on`), only on a hosted floor that signs people in with one
     click; `auto_callers`, how often each caller may have that done (AUTO_MOST; shared.Callers where copies share a store)."""
     site = site or Site()
+    page, page_files = as_files(page)                    # its scripts and styles as files of their own: STRICT_POLICY
+    page_files = {**page_files, **SAID_FILES}
     callers = callers or (Callers() if site.hosted else None)
     one_click = bool(signins is not None and signins.one_click and site.hosted)
     if auto and not one_click:
@@ -3023,8 +3062,8 @@ def handler(projects: Projects | None, page: bytes, signins: SignIns | None = No
                 self.send_header(name, value)
             if site.hosted:                              # this address is only ever https
                 self.send_header("Strict-Transport-Security", "max-age=31536000")
-            # The page runs its own script and styles and fetches only from this server.
-            self.send_header("Content-Security-Policy", "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; img-src data:; font-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+            # Every page runs only this server's own script files and uses only its own style files, and fetches only from it.
+            self.send_header("Content-Security-Policy", STRICT_POLICY)
             self.end_headers()
             self.wfile.write(body)
 
@@ -3144,6 +3183,16 @@ def handler(projects: Projects | None, page: bytes, signins: SignIns | None = No
             code, title, words = SIGN_IN_SAID.get(how, SIGN_IN_SAID["expired"])
             return self._said(code, title, [*words, *paused], more=gone)
 
+        def send_error(self, code, message=None, explain=None):
+            """(v0.141.0) The language's own small error page (a method other than GET or POST, a request it could not
+            read) is sent as every other answer is: with the strict policy, nosniff and no-store (`_send`)."""
+            self.close_connection = True
+            words = message or self.responses.get(code, ("Something went wrong",))[0]
+            try:
+                self._send(code, "text/plain; charset=utf-8", f"{code} {words}\n".encode("utf-8", "replace") if self.command != "HEAD" else b"")
+            except Exception:                            # noqa: BLE001  nothing more can be said on this connection
+                pass
+
         def do_GET(self):                                # noqa: N802
             # A program asking where a request it filed stands: the request door's rules, before anything else (as a
             # filing is: through a tunnel or a proxy, under another address).
@@ -3164,6 +3213,13 @@ def handler(projects: Projects | None, page: bytes, signins: SignIns | None = No
                 if auto_on and where == "/" and self._a_visit() and not self._carries(site.cookie, attempt_cookie, auto_cookie):
                     return self._send(302, "text/plain; charset=utf-8", b"", (("Location", "/signin/auto"), ("Referrer-Policy", "no-referrer"), self._mark("try", AUTO_TRY)))
                 return self._send(200, "text/html; charset=utf-8", page)
+            if where.startswith("/page/"):
+                # One of the pages' own scripts or styles, by its exact name (a digest of what it holds): the same for
+                # everybody, and never changing under its name.
+                found = page_files.get(where)
+                if found is None:
+                    return self._send(404, "text/plain; charset=utf-8", b"No such file here.\n")
+                return self._send(200, found[1], found[0], cache="public, max-age=31536000, immutable")
             if where.startswith("/fonts/"):
                 # One of the app's own fonts, by its exact name: they are public, and the same for everybody.
                 name = where[len("/fonts/"):]

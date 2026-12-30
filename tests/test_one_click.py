@@ -702,7 +702,8 @@ class OverTheWire(unittest.TestCase):
         # Not a redirect: this visit was begun by github.com, and a visit a redirect leads to still counts as theirs,
         # so a SameSite=Strict cookie would not be sent on it. The page goes to the floor itself.
         self.assertEqual((code, headers["Location"], headers["Content-Type"]), (200, None, "text/html; charset=utf-8"))
-        self.assertIn('<script>location.replace("/");</script>', body)
+        self.assertIn('<main data-go="/">', body)                              # (0.139.0) its script, a file of the server's, goes there
+        self.assertIn(f'<script src="{app.SAID_JS_AT}"></script>', body)
         self.assertIn('<meta http-equiv="refresh" content="0;url=/">', body)
         self.assertIn('href="/"', body)
         self.assertEqual(headers["Referrer-Policy"], "no-referrer")             # the address with the code in it is passed on to nobody

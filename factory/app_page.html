@@ -316,7 +316,7 @@ const THEMES = [{"name": "classic", "label": "Classic", "drawing": "factory"}, {
   .pill, .asked .st { display: inline-block; font: 500 12px var(--mono); border-radius: 999px; padding: 2px 9px; white-space: nowrap; background: color-mix(in srgb, var(--idle) 18%, var(--card)); color: var(--ink); }
   .pill.go, .asked .st.go { background: color-mix(in srgb, var(--go) 20%, var(--card)); color: var(--go-ink); } .pill.wait, .asked .st.wait { background: color-mix(in srgb, var(--wait) 24%, var(--card)); color: var(--wait-ink); }
   .pill.stop, .asked .st.stop { background: color-mix(in srgb, var(--stop) 20%, var(--card)); color: var(--stop-ink); }
-  .s-card .pills { display: flex; gap: 6px; flex-wrap: wrap; } .s-card .note, .s-card .quiet { color: var(--soft); font-size: 13px; margin: 2px 0 0; }
+  .s-card .pills { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; } .s-card .pills .stale { flex-basis: 100%; color: var(--wait-ink); } .s-card .note, .s-card .quiet { color: var(--soft); font-size: 13px; margin: 2px 0 0; }
   .s-card .scroll { overflow-x: auto; } .s-card table.wide { min-width: 600px; }
   .s-two .win > div > .k:first-child { display: none; }
   .s-two .win > .note { color: var(--soft); font-size: 13px; margin: 0 0 8px; }
@@ -552,7 +552,8 @@ const THEMES = [{"name": "classic", "label": "Classic", "drawing": "factory"}, {
 const NS = "http://www.w3.org/2000/svg";
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
 const add = (parent, ...kids) => { for (const k of kids) if (k) parent.append(k); return parent; };
-const S = (tag, attrs, text) => { const e = document.createElementNS(NS, tag); for (const k in attrs || {}) e.setAttribute(k, attrs[k]); if (text != null) e.textContent = text; return e; };
+// (A `style` is set through the element's own style, never as an attribute: the page's policy refuses style attributes.)
+const S = (tag, attrs, text) => { const e = document.createElementNS(NS, tag); for (const k in attrs || {}) { if (k === "style") e.style.cssText = attrs[k]; else e.setAttribute(k, attrs[k]); } if (text != null) e.textContent = text; return e; };
 const api = async path => { const r = await fetch("/api/v1/" + path); const body = await r.json(); if (!r.ok) { const no = new Error(body.error || "The server could not answer."); no.signIn = r.status === 401; no.gone = r.status === 404; no.reading = body.reading === true; no.progress = body.progress; no.notSetUp = body.not_set_up === true; no.guide = body.guide; no.restart = body.restart === true; if (no.signIn && body.ended === "no_access") endedWhy = "no_access"; if (no.signIn && body.ended === "not_served") endedWhy = "not_served"; throw no; } return body; };
 const plural = (n, one, many) => n + " " + (n === 1 ? one : many || one + "s");
 const short = (text, n) => { text = String(text || ""); return text.length > n ? text.slice(0, n - 1) + "…" : text; };
@@ -4197,17 +4198,20 @@ function sectionHome() {
   const ids = (floors.length ? floors.map(f => f.id) : project ? [project] : []).filter(id => id.split("/")[0] === o);
   const total = ids.reduce((a, id) => a + waitingOf(id), 0);
   put(add(el("div", "s-head"), el("p", "crumb", own ? "Your own repositories" : "Organisation"), el("h2", null, o + (own ? " (you)" : "")),
-    el("p", "sub", plural(ids.length, "project") + ". " + (total ? plural(total, "thing is", "things are") + " waiting for you." : "Nothing is waiting for you."))));
+    el("p", "sub", plural(ids.length, "project") + ". " + (total ? plural(total, "thing is", "things are") + " waiting for a person." : "Nothing is waiting for a person."))));
   const c = card(null), rows = el("div", "s-rows");
   for (const id of ids) {
     const s = id === project && state ? summaryNow() : (floors.find(f => f.id === id) || {}).summary;
-    const pills = !s ? [["idle", "Not read yet"]] : [...(s.merge ? [["wait", s.merge + " to merge"]] : []), ...(s.review ? [["wait", plural(s.review, "needs", "need") + " your review"]] : []),
+    const pills = !s ? [["idle", "Not read yet"]] : [...(s.merge ? [["wait", s.merge + " to merge"]] : []), ...(s.review ? [["wait", plural(s.review, "needs", "need") + " a person's review"]] : []),
       ...(s.held ? [["wait", plural(s.held, "release") + " held"]] : []), ...(s.building ? [["idle", s.building + " being built"]] : [])];
     if (s && !pills.length) pills.push(["go", "Nothing waiting"]);
-    const ago = s && s.last ? (Date.now() - Date.parse(s.last)) / 1000 : null;
+    const ago = s && s.last ? (Date.now() - Date.parse(s.last)) / 1000 : null, read = s && s.as_of ? (Date.now() - Date.parse(s.as_of)) / 1000 : null;
     const open = smallButton("Open", false, () => id === project ? goSection("floor") : goToFloor(id));
-    rows.append(add(el("div", "s-row"), add(el("div", "t", id.split("/")[1]), el("small", null, ago == null || isNaN(ago) ? (s ? "read, no activity in these days" : "not read here yet") : "last activity " + agoWords(Math.max(0, ago)) + " ago")),
-      add(el("div", "pills"), ...pills.map(([tone, words]) => pill(tone, words))), open));
+    // (v0.141.0) how old the counts are, from the reading's own time; older than a day, said plainly beside them
+    const age = !s ? "" : read == null || isNaN(read) ? "" : id === project && read < 90 ? " · read just now" : " · read " + agoWords(Math.max(0, read)) + " ago";
+    const stale = s && read != null && read > 86400 ? el("span", "note stale", "these counts are from " + agoWords(read) + " ago: open it to read again") : null;
+    rows.append(add(el("div", "s-row"), add(el("div", "t", id.split("/")[1]), el("small", null, (ago == null || isNaN(ago) ? (s ? "no activity in these days" : "not read here yet") : "last activity " + agoWords(Math.max(0, ago)) + " ago") + age)),
+      add(el("div", "pills"), ...pills.map(([tone, words]) => pill(tone, words)), stale), open));
   }
   if (!ids.length) rows.append(el("p", "note", "No project of this organisation is open to you here."));
   put(add(c, rows));
@@ -4217,7 +4221,7 @@ function summaryNow() {
   const w = waitingNow(), times = ((state && state.open) || []).map(c => c.last).concat(((state && state.accepted) || []).map(c => c.ended)).filter(Boolean).sort();
   return {merge: (w.changes.find(r => r.go === "changes" && r.button !== "Review") || {n: 0}).n, review: (w.changes.find(r => r.button === "Review") || {n: 0}).n,
     held: ((state && state.lines) || []).filter(l => l.now && l.now.what === "held").length, building: ((state && state.open) || []).filter(c => c.item && c.stands !== "ready" && c.stands !== "person").length,
-    last: times[times.length - 1] || null};
+    last: times[times.length - 1] || null, as_of: state && state.as_of};
 }
 const SECTIONS = [{id: "home", label: "All projects", show: sectionHome}, {id: "floor", label: "Floor", show: sectionFloor}, {id: "requests", label: "Requests", show: sectionRequests}, {id: "changes", label: "Changes", show: sectionChanges},
   {id: "releases", label: "Releases", show: sectionReleases}, {id: "numbers", label: "Numbers and cost", show: sectionNumbers}, {id: "settings", label: "Project settings", show: sectionSettings}];

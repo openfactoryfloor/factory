@@ -36,7 +36,7 @@ git ls-remote --tags --sort=-v:refname https://github.com/openfactoryfloor/facto
 
 Take the 40-character id on the line for the newest tag; if a second line for the same tag ends `^{}`, take that one instead. That commit id is the version. Write it down with the tag name; it is used in steps 3 and 6.
 
-Use a version later than v0.76.0: the gate workflow in step 6 starts in a way that earlier versions cannot be started in. (The starter files and the preview this guide uses arrived in v0.2.0, and the starter's `never_skip` line is read from v0.5.0.)
+Use a version later than v0.76.0: the gate workflow in step 6 starts in a way that earlier versions cannot be started in. (The starter files and the preview this guide uses arrived in v0.2.0.)
 
 Get a copy of Open Factory Floor at that version to work from, in a new directory outside the repository you are setting up. It needs **Python 3.13, 3.14 or 3.15**: its tests pass on 3.13 and 3.15 on a Mac, and on whatever GitHub's runners carry (3.14 at the time of writing; each run of its tests prints the version), and the app's container uses 3.13. 3.10, 3.11 and 3.12 can install its one dependency and should work, but nothing here tests them; 3.9 and older cannot install it. Nor can an Intel Mac on macOS 10.13 or 10.14, whatever its Python: the dependency's oldest file for an Intel Mac is for macOS 10.15. See which Python you have first:
 
@@ -67,13 +67,16 @@ Copy `starter/factory.yml` from your copy of Open Factory Floor to the root of t
 
 **The risky areas.** For each: a name, the paths, and a `why`. The `why` is shown to the reviewer on every high-risk change, so write what goes wrong for a real person, not what the code is ("moves money; a mistake charges real customers", not "billing module"). If the repository already has rules, as code, that say more than a path can (an edit to one function of a large file, a migration that only adds), it can name them as its judge and keep one set of rules: see [a repository's own judge](JUDGE.md). Fewer, sharper areas are better than many. If everything is high risk, nothing is. A small repository may have only one, usually its workflows; that is a fine answer. Rewrite the `why` of every example you keep so that it is true of this repository.
 
-**The paths a review may skip.** A change that touches only these needs no review at all. Start with prose (`"**/*.md"`) and stop there unless the owner asks for more. Five things to tell them before they add any:
+**The paths a review may skip.** A change that touches only these needs no review at all. The starter names none, so every change is reviewed, Markdown too. Leave it so unless the owner asks. Six things to tell them before they add any:
 
 - A skipped path is skipped even inside a risky area.
 - Skipping tests means a change can delete a test, or loosen what it asserts, with nobody looking.
 - Generated files are safe to skip only if something else checks they match their source.
-- Skipping all prose would also skip the file that tells agents how to work here (`AGENTS.md`, `CLAUDE.md`), so that file could change with no review. Naming it as a risky area does not help, because a skipped path is skipped first. The starter therefore lists those files under `never_skip`, which keeps them reviewed whatever the skip list says. Set it to the file this repository's agents actually read (the one step 7 adds to), and add any other prose that steers the work, such as a runbook. It needs v0.5.0 or later: an earlier gate ignores the key without saying so.
-- If what the project publishes is itself documents kept as Markdown (policies, articles, guides), `"**/*.md"` skips the review of all of it. List those folders under `never_skip` too: see [documents](DOCUMENTS.md).
+- Markdown is not always only words. It can carry instructions that agents follow (`AGENTS.md`, `CLAUDE.md`, a command, a skill, a file one of those points to). Where changes [merge by themselves](MERGING.md), one that is skipped merges with nobody having looked at it. Where a person merges every change by hand, skipping Markdown (`"**/*.md"`) saves a review each time: the starter has the two lines for it, commented out.
+- With Markdown skipped, naming a file as a risky area does not help, because a skipped path is skipped first. `never_skip` keeps a file reviewed whatever the skip list says. Set it to the file this repository's agents actually read (the one step 7 adds to), and add any other prose that steers the work, such as a runbook. It needs v0.5.0 or later: an earlier gate ignores the key without saying so.
+- If what the project publishes is itself documents kept as Markdown (policies, articles, guides), do not skip Markdown: see [documents](DOCUMENTS.md).
+
+A `factory.yml` made from an older starter has `skip_when_only: ["**/*.md"]` as a live line. It keeps working as it did: nothing changes until you take that line out, and `never_skip` with it.
 
 Two files are always high risk whatever the lists say: `factory.yml` itself and the review standard it names.
 
@@ -243,11 +246,11 @@ Once `independent-review` is required, a pull request on which the gate has not 
 
 ## Step 9. See it work
 
-Open three small pull requests and watch the `independent-review` status on each. Close the ones that were only for testing.
+Open a small pull request for each row that fits your rules, and watch the `independent-review` status on it. Close the ones that were only for testing.
 
 | Change | What the status should say |
 |---|---|
-| Only a file the review skips, such as a line in the README (not a file listed under `never_skip`) | Passed: "No code changed: no independent review needed" |
+| Only a file the review skips, if your `factory.yml` names any under `skip_when_only` | Passed: "No code changed: no independent review needed" |
 | A line of real code outside every risk area | Not passed: "No independent review recorded for" the commit. The summary on the run lists the code that changed |
 | A file inside a risk area | Not passed, naming the area. The summary gives the area, the file, the rule and why the area matters |
 

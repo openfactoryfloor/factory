@@ -19,7 +19,7 @@ Do not be put off by the gate's words: a document outside every risk area is a "
 
 ### 1. Keep your documents reviewed
 
-**This is the one that matters most.** The starter `factory.yml` skips review for a change that touches only Markdown (`skip_when_only: ["**/*.md"]`). If your documents are Markdown, nothing you publish would be reviewed. List your document folders under `never_skip`:
+**This is the one that matters most.** The starter `factory.yml` reviews every change, Markdown too, so there is nothing to add. If your `factory.yml` skips Markdown (`skip_when_only: ["**/*.md"]`), as one made from an older starter does, nothing you publish as Markdown is reviewed. Take that line out. Or, to go on skipping other Markdown, list your document folders under `never_skip`:
 
 ```yaml
   - station: qa
@@ -60,7 +60,7 @@ lines:
             - risk: high
 ```
 
-A policy then waits for a person to start its release; an article releases by itself. **The risk area works only if the folder is also under `never_skip`**: a skipped path is never high risk. And `feeds` must list every folder the line publishes ([the release gate](RELEASE_GATE.md#what-to-know)).
+A policy then waits for a person to start its release; an article releases by itself. **The risk area works only if the review does not skip the folder**: a skipped path is never high risk. And `feeds` must list every folder the line publishes ([the release gate](RELEASE_GATE.md#what-to-know)).
 
 ## What was run
 

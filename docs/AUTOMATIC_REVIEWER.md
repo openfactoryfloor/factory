@@ -59,8 +59,6 @@ Before you start:
   - station: qa
     uses: independent-review
     standard: docs/REVIEW_STANDARD.md
-    skip_when_only: ["**/*.md"]
-    never_skip: ["**/AGENTS.md", "**/CLAUDE.md"]
     automatic:
       account: github-actions[bot]
       passes: [code]            # the default: a high-risk change still needs a person

@@ -15,15 +15,16 @@ intake:
     uses: checks
     require: [CHANGE-name-of-your-test-check]
 
-  # The independent review. A change that touches only these paths needs no review.
-  # Start narrow. Every path you add here is a path nobody has to look at.
+  # The independent review: every change, Markdown too. A .md file can carry instructions that agents follow, or be a
+  # page a site publishes.
   - station: qa
     uses: independent-review
     standard: docs/REVIEW_STANDARD.md
-    skip_when_only: ["**/*.md"]
-    # Prose that is reviewed all the same, because it steers the work: the file your agents read before they start.
-    # CHANGE to the file or files your repository uses, or delete the line if it has none. Needs v0.5.0 or later.
-    never_skip: ["**/AGENTS.md", "**/CLAUDE.md"]
+    # To save reviews where a person merges every change by hand, uncomment both lines below. A change to Markdown alone
+    # then needs no review, except to the files under never_skip: name there what your agents read. Do not do this where
+    # changes merge by themselves: such a change would merge with nobody having looked at it.
+    # skip_when_only: ["**/*.md"]
+    # never_skip: ["**/AGENTS.md", "**/CLAUDE.md"]
     # To let the automatic reviewer's record count, uncomment these lines and add starter/factory-reviewer.yml.
     # See https://github.com/openfactoryfloor/factory/blob/main/docs/AUTOMATIC_REVIEWER.md
     # automatic:

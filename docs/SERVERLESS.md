@@ -1163,7 +1163,7 @@ From 0.159.2 (0.159.3 for the function that takes the deliveries), and off unles
 
 **For whom.** Only deliveries of the installations **and** the accounts listed, by number. Missing or mistyped lists let nothing in, and there is no word for "all". **The floor is given the list of accounts too**, and goes by the account GitHub says owns the repository now. Any other project on the same floor, a stranger's who signed up for one say, has no feed, and its stored copy ends after fourteen days as ever. What the feed holds of a project whose account has left the list goes at that project's next reading, or by the twelve months. (0.159.0 and 0.159.1 asked for `FACTORY_SIGN_UPS=closed` in place of the list. Nothing reads it now, and the tool takes it off.)
 
-**Limits.** 60 deliveries a minute and 600 an hour for one repository. For one installation, 3,000 an hour, counted by each copy of the function for itself: so the function is held to two copies at once. What is past them is counted as missed, and GitHub is asked as without the feed.
+**Limits.** 60 deliveries a minute and 600 an hour for one repository. For one installation, 3,000 in any hour, counted in the feed's table (`counted/INSTALLATION`, numbers alone, gone two hours later) for every copy of the function together (from 0.159.4). The function is held to two copies at once all the same, so that a flood starts no more. What is past them is counted as missed, and GitHub is asked as without the feed.
 
 | Setting | On | What it is |
 |---|---|---|

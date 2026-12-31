@@ -204,6 +204,10 @@ const THEMES = [{"name": "classic", "label": "Classic", "drawing": "factory"}, {
   #notsetup { max-width: 560px; margin: 40px auto; padding: 24px 28px; background: var(--card); border: 1px solid var(--rule); border-radius: 12px; overflow-wrap: anywhere; }
   #notsetup h2 { font: 600 19px var(--sans); margin: 0 0 10px; } #notsetup a { color: var(--accent); text-decoration: underline; font-weight: 600; } #notsetup code { font-family: var(--mono); }
   @media (max-width: 600px) { #notsetup { margin: 24px 12px; padding: 18px 18px; } }
+  /* The one thing to do next on a card that stands alone looks like it, and the card keeps off the edges of a phone. */
+  #signin > button, #looking > button { background: var(--accent); border-color: var(--accent); color: var(--card); font-weight: 600; }
+  #notsetup a.s-go { display: inline-flex; align-items: center; gap: 4px; background: var(--accent); color: var(--card); text-decoration: none; border-radius: 6px; padding: 6px 14px; }
+  @media (max-width: 600px) { #signin, #nofloor, #looking { margin: 24px 12px; padding: 18px; } }
   #signin .code { font: 700 30px var(--mono); letter-spacing: .12em; margin: 10px 0 14px; user-select: all; } #signin button { font-size: 15px; padding: 8px 16px; }
   /* The windows lie in a layer of their own over the shade. Each lies lower than the one under it, however many there are, and the layer scrolls when they reach past the bottom of the window. */
   #wins { position: fixed; inset: 0; overflow: auto; overscroll-behavior: contain; z-index: 41; }
@@ -329,6 +333,7 @@ const THEMES = [{"name": "classic", "label": "Classic", "drawing": "factory"}, {
   :is(#panel .win, .s-card) > h3 { font-size: 15px; margin: 0 0 8px; }
   /* Each section's heading: the project, small; the section's name; one sentence. */
   .s-head .crumb { margin: 0; font: 500 12px var(--mono); color: var(--soft); } .s-head h2 { margin: 2px 0 0; font: 700 24px/1.2 var(--sans); letter-spacing: -.02em; }
+  .s-head a.s-go { display: inline-block; margin-top: 4px; color: var(--accent); font-weight: 600; }
   .s-head .sub { margin: 4px 0 0; color: var(--soft); max-width: 65ch; }
   .pill, .asked .st { display: inline-block; font: 500 12px var(--mono); border-radius: 999px; padding: 2px 9px; white-space: nowrap; background: color-mix(in srgb, var(--idle) 18%, var(--card)); color: var(--ink); }
   .pill.go, .asked .st.go { background: color-mix(in srgb, var(--go) 20%, var(--card)); color: var(--go-ink); } .pill.wait, .asked .st.wait { background: color-mix(in srgb, var(--wait) 24%, var(--card)); color: var(--wait-ink); }
@@ -356,10 +361,19 @@ const THEMES = [{"name": "classic", "label": "Classic", "drawing": "factory"}, {
   .s-tiles .s-card > small { display: block; color: var(--soft); font: 400 12px var(--mono); margin-top: 6px; }
   .s-two { display: grid; grid-template-columns: minmax(0, 340px) minmax(0, 1fr); gap: 16px; align-items: start; }
   .s-two .win { min-width: 0; }
-  .s-opt { display: flex; gap: 10px; align-items: flex-start; padding: 10px; border: 1px solid var(--rule); border-radius: 8px; margin-bottom: 8px; }
-  .s-opt .dot { width: 16px; height: 16px; border-radius: 50%; border: 2px solid var(--soft); flex: none; margin-top: 2px; box-sizing: border-box; }
-  .s-opt.on { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); } .s-opt.on .dot { border-color: var(--accent); background: radial-gradient(var(--accent) 45%, transparent 50%); }
+  /* What is set, told and not offered: a tick beside the one in force, and nothing that looks as if it could be pressed. */
+  .s-opt { display: flex; gap: 10px; align-items: flex-start; padding: 6px 0; } .s-opt:not(.on) { color: var(--soft); } .s-opt.on .ico { color: var(--go-ink); }
+  .s-opt .ico { flex: none; width: 16px; margin-top: 4px; }
   #floorhead, #waiting { margin: 0 22px; max-width: 1040px; } #floorhead { margin-top: 14px; } #waiting { margin-top: 12px; margin-bottom: 8px; } #floorhead:empty, #waiting:empty { display: none; }
+  /* On a phone what waits for you is above the drawing, and a table's row is a block: where it stands and its button are in sight, never off the side. */
+  @media (max-width: 760px) {
+    body.ready[data-section="floor"] #work { display: flex; flex-direction: column; } body.ready[data-section="floor"] #work > * { min-width: 0; }
+    body.ready[data-section="floor"] #work > :is(#stage, #key, #history, #transit-below, #logbox, #panel, #star) { order: 1; }
+    .s-card table.wide { min-width: 0; } .s-card table.wide thead { display: none; } .s-card table.wide :is(tbody, tr, td) { display: block; }
+    .s-card table.wide tr { display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; padding: 12px 0; border-top: 1px solid var(--rule); } .s-card table.wide tr:first-child { border-top: 0; }
+    .s-card table.wide td { padding: 0; border: 0; } .s-card table.wide td:has(> div) { flex-basis: 100%; } .s-card table.wide td:has(> button) { margin-left: auto; }
+  }
+  body:has(#signin:not([hidden])) #menu { display: none; }      /* signed out, there is nothing in the menu to go to */
   body:not([data-section="floor"]) :is(#stage, #key, #history, #transit-below, #logbox, #next, #floorhead, #waiting) { display: none !important; }
   /* (v0.140.0) Wider than that, the menu folds away on the floor too where the drawing would otherwise not fit beside
      it (trFold): widening the window never makes the drawing worse. */
@@ -538,7 +552,7 @@ const THEMES = [{"name": "classic", "label": "Classic", "drawing": "factory"}, {
 </section>
 <section id="notsetup" hidden aria-labelledby="notsetup-title">
   <h2 id="notsetup-title">No factory here yet</h2>
-  <p>Merge a pull request that adds <code>factory.yml</code>, then press “Refresh”.</p>
+  <p id="notsetup-how">Merge a pull request that adds <code>factory.yml</code>, then press “Refresh”.</p>
   <p id="notsetup-more" hidden></p>
 </section>
 <div id="floorhead"></div>
@@ -1194,7 +1208,7 @@ function openRequest(i, where) {
   const waits = where !== "the bin" && i.start === false && !i.building && shape.builder && shape.builder.go;
   drawer(i.title || "Request #" + i.number, [["Request", "#" + i.number], ["Waiting in", where], ["For", i.waited],
     ["May work start by itself?", i.building ? "It is being built, as change #" + i.building : i.start === undefined ? null : (i.start ? "Yes: " : "No: ") + (i.why || "")], ["Why it is here", i.kind ? i.why : null]], i.url,
-    waits && !mayDecide() ? {items: [], note: "To give the go-ahead, add the label “" + shape.builder.go + "” on GitHub."} : null,
+    waits && !mayDecide() && !cannotWrite() ? {items: [], note: "Add the label “" + shape.builder.go + "” on GitHub."} : null,
     waits && mayDecide() ? {label: "Give the go-ahead", yes: "Yes, give the go-ahead",
       confirm: ["Request #" + i.number + (i.title ? " “" + short(i.title, 80) + "”" : "") + " gets the label “" + shape.builder.go + "” on GitHub, as " + asWho() + ".", "The builder may then start on it, as it reads now."],
       run: async () => { await send("projects/" + project + "/go-ahead", {request: i.number, updated: i.updated});      // (v0.145.0) GitHub's own time for the request on show: given only while it is still that
@@ -1225,7 +1239,7 @@ function openGate(line, st) {
   drawer("The gate on “" + line.id + "”", [["Releases", st.gate.unattended ? "By itself, unless held" : "A person starts every release"], ["Held when", st.gate.holds_when.map(h => h.text + (h.paths && h.paths.length ? ": " + h.paths.slice(0, 6).join(", ") : "")).concat(st.gate.always_holds_when)],
     ["Now", lineNow(line.id)], ["Why", n ? n.why : null]], n ? n.url : null,
     !n ? null : {title: "Held here now", items: n.carries.map(k => ({number: k, title: ((state.accepted || []).find(x => x.number === k) || (past && past.changes[k]) || {}).title, open: () => openMerged(k)})),
-      note: mayDecide() ? null : "To release, run the line's release workflow on GitHub and type “release”."},
+      note: mayDecide() || cannotWrite() ? null : "Run its release workflow on GitHub and type “release”."},
     n && mayDecide() ? {label: "Release " + (n.carries.length === 1 ? "this change" : "these " + n.carries.length + " changes"), yes: "Yes, release",
       confirm: ["Line “" + line.id + "” is released on GitHub, as " + asWho() + ".",
         "It carries " + (titles.length ? titles.join("; ") : "what GitHub lists") + ", and anything accepted since.", n.why ? "Held because: " + n.why + "." : "The gate held it for a person."],
@@ -3652,6 +3666,9 @@ function notSetUp(guide) {
     more.replaceChildren(a); more.hidden = false;
   } else { more.replaceChildren(); more.hidden = true; }
   document.getElementById("notsetup").hidden = false;
+  // Where an account service can carry on with it, that is the one thing to press, in place of the words.
+  const words = document.getElementById("notsetup-how"), press = () => { const go = addFactory({id: project, factory: "none"}); words.hidden = !!go; if (go) { go.className = "s-go"; more.replaceChildren(go); more.hidden = false; } };
+  press(); if (reposAsked) reposAsked.then(press);
   autoStop();                                               // nothing is asked by itself behind the card: "Read again" begins again
 }
 // (0.144.0) Nothing read: no project is chosen yet. The person's own name at the foot of the menu, and what they can reach.
@@ -4276,7 +4293,7 @@ function icon(name, label) {
 const put = (...kids) => add(sectionHost, ...kids);
 const pill = (tone, words) => el("span", "pill " + tone, words);
 function sectionHead(title) {
-  return add(el("div", "s-head"), el("p", "crumb", project.split("/").join(" / ")), el("h2", null, title));
+  return add(el("div", "s-head"), el("h2", null, title));      // (which project is on show is said by the picker, and by the phone's top bar)
 }
 function card(title) { return add(el("section", "s-card"), title ? el("h3", null, title) : null); }
 function smallButton(words, primary, then) { const b = el("button", "small" + (primary ? " primary" : ""), words); b.type = "button"; b.addEventListener("click", then); return b; }
@@ -4339,9 +4356,11 @@ function drawFloorBits() {
   if (section !== "floor" || !document.body.classList.contains("ready")) return;
   head.append(sectionHead("Floor"));
   const w = waitingNow(), rows = w.changes.concat(w.releases), c = card("Waiting for you");
-  if (!rows.length) c.append(add(el("p", "note"), icon("check"), el("span", null, " Nothing")));
-  else c.append(add(el("div", "s-rows"), ...rows.map(r => add(el("div", "s-row"), add(el("div", "t", r.words), el("small", null, r.small)),
-    add(el("div", "pills"), ...r.pills.map(([tone, words]) => pill(tone, words))), smallButton(r.button, false, () => goSection(r.go))))));
+  if (!rows.length) {      // nothing to decide: the next thing to do is to ask for something
+    c.append(add(el("p", "note"), icon("check"), el("span", null, " Nothing")));
+    if (shape && shape.builder && !document.getElementById("ask").hidden) c.append(smallButton("New request", true, () => goSection("requests")));
+  } else c.append(add(el("div", "s-rows"), ...rows.map((r, k) => add(el("div", "s-row"), add(el("div", "t", r.words), el("small", null, r.small)),
+    add(el("div", "pills"), ...r.pills.map(([tone, words]) => pill(tone, words))), smallButton(r.button, k === 0, () => goSection(r.go))))));
   box.append(c);
 }
 function sectionFloor() { drawFloorBits(); }
@@ -4374,7 +4393,7 @@ function sectionReleases() {
   put(sectionHead("Releases"));
   const lines = (shape && shape.lines) || [], wait = card("Waiting to release");
   if (shape && shape.lines_error) wait.append(el("p", "warn", "The release lines in factory.yml cannot be used: " + short(shape.lines_error, 150)));
-  else if (!lines.length) wait.append(el("p", "note", "No release lines yet."));
+  else if (!lines.length) { const how = el("a", null, "Name one"); how.href = GUIDE + "name-a-release-line"; how.target = "_blank"; how.rel = "noopener noreferrer"; wait.append(add(el("p", "note", "No release lines yet. "), how)); }
   for (const line of lines) {
     const now = ((state && state.lines) || []).find(l => l.line === line.id), held = now && now.now && now.now.what === "held" ? now.now : null, gate = (line.stations || []).find(s => s.kind === "gate");
     if (!held) { wait.append(add(el("p"), el("b", null, "“" + line.id + "”: "), document.createTextNode(lineNow(line.id)))); continue; }
@@ -4383,10 +4402,11 @@ function sectionReleases() {
     if (gate) wait.append(smallButton(held.carries.length === 1 ? "Release this change" : "Release these " + held.carries.length, true, () => openGate(line, gate)));
   }
   put(wait);
+  if (!lines.length) return;
   const recent = ((state && state.lines) || []).flatMap(l => (l.recent || []).map(r => ({...r, line: l.line}))).sort((a, b) => String(b.when).localeCompare(String(a.when))).slice(0, 20), c = card("Recent releases");
-  if (!recent.length) c.append(el("p", "note", lines.some(l => l.workflow) ? "No recent releases." : "Not followed: no line names a release workflow."));
+  if (!recent.length) c.append(el("p", "note", lines.some(l => l.workflow) ? "No recent releases." : "No line names a release workflow."));
   else c.append(tableOf(["When", "Line", "Changes", "How it went"], recent.map(r => { const [tone, words] = RELEASE_SAID[r.what] || ["idle", r.what];
-    return [r.ago + " ago", r.line, (r.carries || []).length, pill(tone, words + (r.by ? ", by " + r.by : r.unattended ? ", with no person" : ""))]; })));
+    return [r.ago + " ago", r.line, plural((r.carries || []).length, "change"), pill(tone, words + (r.by ? ", by " + r.by : r.unattended ? ", with no person" : ""))]; })));
   put(c);
 }
 function sectionNumbers() {
@@ -4402,8 +4422,6 @@ function sectionNumbers() {
       tile("Undone later", said(N.undone) ? N.undone.undone.length + " of " + N.undone.changes : "Not known", said(N.undone) ? plural(N.merged, "change") + " merged in these days" : N.undone.why),
       tile("Builder's changes, untouched", said(N.builder_alone) ? N.builder_alone.builder_only + " of " + N.builder_alone.changes : "None", said(N.builder_alone) ? "every commit its own" : N.builder_alone.why)));
   }
-  const allowance = allowanceWords();
-  if (allowance) put(add(card("GitHub allowance"), el("p", "note", allowance)));
   if (document.getElementById("cost").hidden) return;
   // Where the minutes went is several hundred questions to GitHub: asked only when this is pressed, as "Cost" was,
   // never by drawing the section (by its address, by coming back to it, or on another project).
@@ -4415,7 +4433,8 @@ function sectionNumbers() {
     if (h) h.textContent = "Where the minutes went";
     if (d) ask.replaceWith(d);
   });
-  put(add(ask, el("p", "note", "Uses several hundred GitHub requests."), go));
+  const allowance = allowanceWords();
+  put(add(ask, el("p", "note", "Uses several hundred GitHub requests." + (allowance ? " " + allowance : "")), go));
 }
 // What the last reading of GitHub cost, and what was left of the hourly allowance after it (as GitHub said when THIS
 // reading ended: whatever else the same login has asked since has used more, so it is not a figure for now).
@@ -4424,28 +4443,29 @@ function allowanceWords() {
   return g && g.last_reading ? "Used " + plural(g.last_reading.paid, "request") + " at " + readingAt(state.as_of) + (left ? "; " + left + "." : ".") : "";
 }
 function sectionSettings() {
-  put(sectionHead("Project settings"));
+  const head = sectionHead("Project settings"), file = FLOOR.test(project) ? el("a", "s-go", "Change in factory.yml") : null;
+  if (file) { file.href = "https://github.com/" + project + "/blob/HEAD/factory.yml"; file.target = "_blank"; file.rel = "noopener noreferrer"; head.append(file); }      // these are read from the file, and changed there
+  put(head);
   if (!shape) return;
   const merging = card("What may merge by itself");
-  for (const [id, [title, words]] of Object.entries(MERGE_SAID)) merging.append(add(el("div", "s-opt" + (shape.merge_by_itself === id ? " on" : "")), el("span", "dot"), add(el("div"), el("b", null, title + (shape.merge_by_itself === id ? " (this project)" : "")), el("div", "note", words))));
-  merging.append(el("p", "note", "Change it in factory.yml."));
+  for (const [id, [title, words]] of Object.entries(MERGE_SAID)) merging.append(add(el("div", "s-opt" + (shape.merge_by_itself === id ? " on" : "")), shape.merge_by_itself === id ? icon("check", "This project") : el("span", "ico"), add(el("div"), el("b", null, title), el("div", "note", words))));
   put(merging);
-  const b = shape.builder, builder = card("The builder"), none = "Not set";
+  const b = shape.builder, builder = card("The builder"), set = rows => rows.filter(r => r[1]);      // what is not set is left out
   if (shape.hoppers_error) builder.append(el("p", "warn", "The hoppers in factory.yml cannot be used: " + short(shape.hoppers_error, 150)));
   if (!b) builder.append(el("p", "note", "No builder."));
-  else builder.append(tableOf(["", ""], [
-    [el("b", null, "Changes at once"), plural(b.at_once, "change")],
-    [el("b", null, "Go-ahead label"), b.go ? "“" + b.go + "”" : none],
-    [el("b", null, "Its own check"), b.check ? el("code", null, b.check.run) : none],
-    [el("b", null, "Pictures of"), b.show ? b.show.pages.join(", ") : none],
-    [el("b", null, "May never change"), (b.keep_off || []).length ? b.keep_off.join(", ") : none],
-    ...((b.only || []).length ? [[el("b", null, "May only change"), b.only.join(", ")]] : [])]));
+  else builder.append(tableOf(["", ""], set([
+    [el("b", null, "Changes at once"), String(b.at_once)],
+    [el("b", null, "Go-ahead label"), b.go ? "“" + b.go + "”" : null],
+    [el("b", null, "Its own check"), b.check ? el("code", null, b.check.run) : null],
+    [el("b", null, "Pictures of"), b.show ? b.show.pages.join(", ") : null],
+    [el("b", null, "May never change"), (b.keep_off || []).join(", ")],
+    [el("b", null, "May only change"), (b.only || []).join(", ")]])));
   put(builder);
   const project_ = card("The project");
-  project_.append(tableOf(["", ""], [["Main branch", shape.branch || "The default branch"],
-    ["Risk areas", (shape.risk_areas || []).length ? shape.risk_areas.map(a => a.area + (a.why ? " (" + a.why + ")" : "")).join("; ") : "None named"],
-    ["Release lines", (shape.lines || []).length ? shape.lines.map(l => l.id + (l.unattended ? ": releases by itself unless held" : ": a person starts every release")).join("; ") : "None named"],
-    ["Hoppers", (shape.hoppers || []).length ? shape.hoppers.map(h => h.id + " (label “" + h.label + "”, " + (h.pick_up === "agent" ? "built by the builder" : "picked up by a person") + ")").join("; ") : "None named"]]));
+  project_.append(tableOf(["", ""], set([[el("b", null, "Main branch"), shape.branch || "The default branch"],
+    [el("b", null, "Risk areas"), (shape.risk_areas || []).map(a => a.area + (a.why ? " (" + a.why + ")" : "")).join("; ")],
+    [el("b", null, "Release lines"), (shape.lines || []).map(l => l.id + (l.unattended ? ": releases by itself unless held" : ": a person starts every release")).join("; ")],
+    [el("b", null, "Requests from"), (shape.hoppers || []).map(h => h.id + " (label “" + h.label + "”, " + (h.pick_up === "agent" ? "built by the builder" : "picked up by a person") + ")").join("; ")]])));
   put(project_);
 }
 // ALL PROJECTS (v0.140.0): the organisation's home, where a person lands. Each of its projects in the person's own
@@ -4456,7 +4476,23 @@ function sectionSettings() {
 function sectionHome() {
   const o = orgNow(), all = o ? inOrg(o) : [], lists = [];
   put(add(el("div", "s-head"), el("h2", null, o || "")));
-  if (reposWhy) put(add(card(null), el("p", "warn", "Could not list your repositories: " + reposWhy)));
+  if (reposWhy) put(add(card(null), el("p", "warn", "Could not list your repositories: " + reposWhy), repos ? null : smallButton("Try again", true, () => { lookedAgain = 0; lookAgain(); })));
+  // (0.145.1, the owner's word) The way to add repositories not shown here (addMore), and "Look
+  // again" beside it, with how old the list is: under the lists, but first where the account is not connected yet,
+  // since that is the one thing to do then.
+  const more = addMore(o), away = !!(repos && o && !(repos.accounts || []).some(a => same(a, o))), factories = all.filter(isSetUp);
+  const adding = () => {
+    const row = el("div", "s-more");
+    if (more && more.href) { const a = el("a", away || !all.length ? "s-go" : "s-add", more.label); a.href = more.href; if (more.newTab) a.target = "_blank"; a.rel = "noopener noreferrer"; row.append(a); }
+    else if (more) row.append(el("p", "note", more.words));
+    const old = Number.isInteger(repos.as_of) && repos.as_of >= 0 ? repos.as_of : 0, wait = lookedAgain && Date.now() - lookedAgain < LOOK_AGAIN_MS;
+    const again = add(smallButton("", false, () => lookAgain()), icon("again"));
+    again.setAttribute("aria-label", "Look again"); again.title = wait ? "Once a minute at most" : "Look again";
+    if (wait) again.setAttribute("aria-disabled", "true");
+    add(row, again, el("span", "note", old < 90 ? "Just now" : agoWords(old) + " ago"));
+    put(add(card(null), row, repos.more === true ? el("p", "note", "Showing the first " + (repos.repositories || []).length + ".") : null));
+  };
+  if (away) adding();
   if (all.length > SEARCH_FROM) {
     const find = el("input", "s-find"); find.type = "search"; find.placeholder = "Find"; find.setAttribute("aria-label", "Find a repository"); find.autocomplete = "off";
     find.addEventListener("input", () => { const q = find.value.trim().toLowerCase(); for (const l of lists) for (const r of l.children) r.hidden = !!q && !String(r.dataset.find).includes(q); });
@@ -4469,9 +4505,9 @@ function sectionHome() {
     for (const x of xs) { const r = row(x); r.dataset.find = x.id.split("/")[1].toLowerCase(); rows.append(r); }
     put(add(card(title), more || null, rows));
   };
-  const open = x => { const b = smallButton("Open", false, () => openRepository(x.id)); b.setAttribute("aria-label", "Open " + x.id.split("/")[1]); return b; };
+  const open = (x, waits) => { const b = smallButton("Open", waits === true, () => openRepository(x.id)); b.setAttribute("aria-label", "Open " + x.id.split("/")[1]); return b; };
   const plain = (x, act) => add(el("div", "s-row two"), named(x, x.pushed), act);
-  list("Factories", all.filter(isSetUp), x => {
+  list("Factories", factories, x => {
     const s = x.factory !== "open" ? null : x.id === project && state ? summaryNow() : (floors.find(f => f.id === x.id) || {}).summary;
     const pills = !s ? [pill("idle", "Not read yet")] : [...(s.merge ? [pill("wait", s.merge + " to merge")] : []), ...(s.review ? [pill("wait", s.review + " to review")] : []),
       ...(s.held ? [pill("wait", s.held + " held")] : []), ...(s.building ? [pill("idle", s.building + " building")] : [])];
@@ -4479,26 +4515,14 @@ function sectionHome() {
     // (v0.141.0) counts older than a day are said to be, from the reading's own time
     const read = s && s.as_of ? (Date.now() - Date.parse(s.as_of)) / 1000 : null;
     if (read != null && read > 86400) pills.push(el("span", "note stale", "as of " + agoWords(read) + " ago"));
-    return add(el("div", "s-row"), named(x, (s && s.last) || x.pushed), add(el("div", "pills"), ...pills), open(x));
+    return add(el("div", "s-row"), named(x, (s && s.last) || x.pushed), add(el("div", "pills"), ...pills), open(x, !!(s && (s.merge || s.review || s.held))));
   });
   // A floor run for a fixed list cannot tell whether a repository off it has a factory: "Not checked", never "no factory".
   const none = all.filter(x => x.factory === "none"), rest = all.filter(x => !isSetUp(x) && x.factory !== "none");
-  list("Repositories with no factory", none, x => plain(x, addFactory(x)), none.some(x => !addFactory(x)) ? setupGuide() : null);
+  list("Repositories with no factory", none, x => { const a = addFactory(x); if (a && !factories.length && !away) a.className = "s-add s-go"; return plain(x, a); }, none.some(x => !addFactory(x)) ? setupGuide() : null);
   list("Not checked", rest, x => plain(x, x.factory === "unchecked" ? open(x) : null), rest.some(x => x.factory === "not_listed") ? setupGuide() : null);
-  if (!all.length) put(add(card(null), el("p", "note", "No repositories here.")));
-  // (0.145.1, the owner's word) Under the lists: the way to add repositories not shown here (addMore), in a tab of its
-  // own, and "Look again" beside it, with how old the list is.
-  if (repos) {
-    const more = addMore(o), row = el("div", "s-more");
-    if (more && more.href) { const a = el("a", "s-go", more.label); a.href = more.href; if (more.newTab) a.target = "_blank"; a.rel = "noopener noreferrer"; row.append(a); }
-    else if (more) row.append(el("p", "note", more.words));
-    const old = Number.isInteger(repos.as_of) && repos.as_of >= 0 ? repos.as_of : 0, wait = lookedAgain && Date.now() - lookedAgain < LOOK_AGAIN_MS;
-    const again = add(smallButton("", false, () => lookAgain()), icon("again"));
-    again.setAttribute("aria-label", "Look again"); again.title = wait ? "Once a minute at most" : "Look again";
-    if (wait) again.setAttribute("aria-disabled", "true");
-    add(row, again, el("span", "note", old < 90 ? "Just now" : agoWords(old) + " ago"));
-    put(add(card(null), row, repos.more === true ? el("p", "note", "Showing the first " + (repos.repositories || []).length + ".") : null));
-  }
+  if (!all.length && !(away && more && more.href)) put(add(card(null), el("p", "note", "No repositories here.")));
+  if (repos && !away) adding();
 }
 // "Add factory" for one repository: a plain link to the account service's page for it, whose name is said on hover;
 // null where this floor cannot (no account service, or a floor run for a fixed list, which would not show it).
@@ -4534,7 +4558,7 @@ const ROLE = {off: "Roles are not used in this organisation.", owner: "You are a
   unknown: "Your role could not be checked just now. Try again shortly."};
 function sectionOrg() {
   const mine = section === "people" && hasRoles(orgNow()), r = mine ? roleOf[orgNow().toLowerCase()] : null;
-  put(add(el("div", "s-head"), el("p", "crumb", orgNow()), el("h2", null, SECTIONS.find(s => s.id === section).label), el("p", "sub", mine ? "Who can use it is decided by access to the projects on GitHub." : NOT_HERE[section])),
+  put(add(el("div", "s-head"), el("h2", null, SECTIONS.find(s => s.id === section).label), el("p", "sub", NOT_HERE[section])),
     mine ? el("p", null, r === undefined ? "Checking your role…" : Object.hasOwn(ROLE, r) ? ROLE[r] : ROLE.unknown) : null);
 }
 // The project on show, counted from its own reading the way the server counts the others (app.summary_of).

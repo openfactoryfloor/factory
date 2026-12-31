@@ -2,6 +2,7 @@
 the floor drawn through it is the floor GitHub's whole answers draw, what is in it, who is shown it, and that nothing
 is decided from it. On the made-up busy project (tests/made_up_busy.py), never a real one."""
 import ast
+import concurrent.futures
 import json
 import os
 import pathlib
@@ -156,6 +157,32 @@ class WhatItCosts(unittest.TestCase):
             reading = copied.Reading(types.SimpleNamespace(conditional=print), {path: ["t", jobs], "actions/runs?before": run})
             reading.got["actions/runs?x"] = run
             self.assertEqual((reading.ended(path), reading.had_ended(path)), (ended, ended), attempt)
+
+    def test_one_list_held_that_did_not_have_the_run_ended_is_enough_to_ask_once_more(self):
+        """The last reading left two lists that disagree about it: from which of them the jobs held are is not known."""
+        path, jobs = "actions/runs/5/jobs?per_page=100&filter=all", json.dumps({"jobs": [{"status": "completed", "run_attempt": 1}]})
+        run = lambda status, attempt: ["t", json.dumps({"workflow_runs": [{"id": 5, "status": status, "run_attempt": attempt}]})]      # noqa: E731
+        for other, had in ((("completed", 1), True), (("in_progress", 1), False), (("completed", 2), False), (("queued", 2), False)):
+            for lists in ((run("completed", 1), run(*other)), (run(*other), run("completed", 1))):
+                reading = copied.Reading(types.SimpleNamespace(conditional=print), {path: ["t", jobs], "actions/runs?x": lists[0], "actions/workflows/a.yml/runs?x": lists[1]})
+                reading.got.update({"actions/runs?x": run("completed", 1), "actions/workflows/a.yml/runs?x": run("completed", 1)})
+                self.assertEqual((reading.had_ended(path), reading.ended(path)), (had, had), other)
+
+    def test_a_run_whose_status_changed_is_always_named_by_the_lists(self):
+        """What the jobs held rest on in a reading of what moved: a run that ended since is asked about in the reading that first sees it
+        so. Whichever list says it, whatever else is as it was, and however long ago GitHub dates it."""
+        states = [("queued", None), ("in_progress", None), ("completed", "success"), ("completed", "failure")]
+        rows = lambda *runs: json.dumps({"workflow_runs": list(runs)})      # noqa: E731
+        run = lambda n, status, end, attempt=1: {"id": n, "status": status, "conclusion": end, "run_attempt": attempt, "updated_at": mb.at(600)}      # noqa: E731
+        now, still = mb.NOW.timestamp(), run(6, "completed", "success")
+        with concurrent.futures.ThreadPoolExecutor(2) as pool:
+            for path in ("actions/runs?per_page=100", "actions/workflows/deploy.yml/runs?branch=main&per_page=100"):
+                for was in (*states, None):
+                    for new in (*states, ("completed", "success", 2), None):
+                        held = {path: ["t", rows(still, *([run(5, *was)] if was else []))]}
+                        after = json.loads(rows(*([run(5, *new)] if new else []), still))
+                        named = copied.by_lists(types.SimpleNamespace(get=lambda asked, after=after: after), held, now, pool).runs
+                        self.assertEqual(named, frozenset({5} if was != new else ()), (path, was, new))
 
     def test_jobs_held_from_while_the_run_was_going_are_asked_once_more_when_it_has_ended(self):
         """One job had ended and the next was not there yet: what was held looked like all there was, for good."""

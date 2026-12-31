@@ -1679,6 +1679,53 @@ class AddedUp(unittest.TestCase):
         for bad in (line("00:00", "12, 11"), line("00:00", "11, 11"), line("00:00", "x"), good.replace("; behind 11", ""), good.replace("behind 1 (requests 1)", "behind 0"), good.replace("behind 1 (requests 1), ", "")):
             self.assertEqual(count.total([bad])["not read"], 1, bad)
 
+    def test_numbers_that_were_behind_with_none_counted_are_read_as_the_floor_writes_them(self):
+        """An answer counts once, by what was worst in it: a list with one thing behind and another closed with no delivery is `different`."""
+        count, floor = self.script(), Floor()
+        floor.reading()
+        floor.at[0] += 90
+        floor.comes(*change(floor.busy, 104, "edited", title="GitHub does not say so yet", updated_at=floor.when()))
+        floor.busy.prs[106].update(state="closed", closed_at=floor.when(200), updated_at=floor.when(200))
+        floor.reading()
+        self.assertRegex(floor.said[-1], r"behind 0, untold 2 \(.*\), different 2 \(.*\); better 2; behind 104\.")
+        found = count.total([self.GOOD[:20] + floor.said[-1]])
+        self.assertEqual((found["not read"], found["by"]["different"]["all"], found["better"], list(found["late"])), (0, 2, 2, [("1", 104)]))
+
+    def test_thirty_numbers_at_most_are_written(self):
+        count, fed = self.script(), feed.Fed(["example/shop", True], [], {what: [] for what in feed.NEEDS}, {}, None)
+        for n in (30, 31, 400):
+            written = feed.line(1, fed, {"behind": {"requests": 1}}, 0, False, None, set(range(1, n + 1)))
+            self.assertEqual(count.read(written)["late"], list(range(1, 31)), n)
+
+    def test_the_next_line_is_put_beside_one_that_was_different_and_is_as_clean_after_a_fault(self):
+        """Why the guide asks when the delivery came: a late one and a fault of the fold are followed by the same."""
+        count = self.script()
+
+        def play(late):
+            floor, real = Floor(), feed._View.place
+            floor.reading()
+            floor.at[0] += 90
+            when = floor.when()
+            floor.busy.prs[106].update(state="closed", closed_at=when, updated_at=when)
+            closed = change(floor.busy, 106, "closed")
+            with mock.patch.object(feed._View, "place", real if late else lambda one, what, n, value: real(one, what, n, {**value, "state": "open", "closed_at": None} if what == "pulls" and n == 106 else value)):
+                floor.busy.prs[104].update(title="Another, told of", updated_at=when)
+                floor.comes(*(change(floor.busy, 104) if late else closed))
+                floor.reading(2)
+            floor.at[0] += 9
+            floor.comes(*closed)                         # late; or another about it, for a label put on since
+            floor.reading(2)
+            return count.total(f"2026-03-10T08:00:{at:02} {said}" for at, said in enumerate(floor.said[-2:]))
+        for late in (True, False):
+            found = play(late)
+            ((first, after),) = count.followed(found)
+            self.assertTrue(first[2] and first[3], late)
+            self.assertEqual((first[1][-2:], after[1][-2:], after[2:]), ("00", "01", (0, 0, 0, {"change": 1}, 1)), late)
+        self.assertRegex(count.words(found), r"lines with `different` or `better`: 1\n  project 1: 2026-03-10T08:00:00 different \d, better 1, missed \d, told change 1; next: 2026-03-10T08:00:01 different 0, better 0, missed 0, told change 1, old 1\n")
+        self.assertIsNone(count.followed(count.total([self.GOOD, self.GOOD.replace("Feed of 1,", "Feed of 2,").replace("08:00:01", "08:00:09")]))[0][1])      # another project's is no next
+        none = "2026-03-10T08:00:03 Feed of 1, part: told 0, rows 0, missed 0; same 0, asked 0, later 0, behind 0, untold 0, different 0; better 0."
+        self.assertIsNone(count.followed(count.total([self.GOOD, none]))[0][1])      # nor is one that told of nothing
+
     def test_a_line_of_before_is_left_out_and_said(self):
         count, old = self.script(), self.GOOD.replace(" behind 0,", "")
         found = count.total([self.GOOD, old])

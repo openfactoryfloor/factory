@@ -1213,6 +1213,15 @@ aws logs tail /aws/lambda/factory-floor-NAME --since 7d --format short --filter-
 
 `--since` and `--until` (`2026-01-31T09:00`) count part of it: deliveries made on purpose are then told apart from ordinary work by when they were made. A line is counted only when it is exactly the date and what the floor writes, and once however often it is given. Any other that holds the words `Feed of` is among those that "could not be read". Lines written before 0.160.0 are left out, and it says how many: they were compared in a way that found less.
 
+**When a delivery was only late.** A change closed on GitHub whose delivery has not come yet can read `different` and `better`, if another delivery has just changed the same list. A fault of the feed reads the same. The script lists each such line with the project's next line that told of a delivery. **A clean next line proves nothing by itself**: it is as clean after a fault, because each reading takes out what it has compared. Such a line is explained only when all of this is written down:
+
+1. **What it was:** the one change or request, by its number, and what happened to it, with GitHub's time for that. It is before the line's date.
+2. **That its delivery came after the line:** GitHub's list of the App's deliveries (the App's settings, "Advanced") shows the delivery that said so, delivered after the line's date. If it came before, or cannot be found, this is a fault of the feed.
+3. **That the next line took it:** that line is dated after the delivery, within five minutes of the first, counts a delivery of its kind, and reads `different 0`, `better 0` and `missed 0`.
+4. **That nothing is left over:** that one thing accounts for every `different` and `better` in the line.
+
+One that fails any of these is a fault until its cause is found. `better` must still be 0 for the proof: a line explained so does not change that by itself.
+
 ### On
 
 From 0.160.2. **Refused until a shadow has shown enough**, and only for a floor where every account on the list is its owner's own. **It has not been run against a real GitHub or a real AWS yet.**

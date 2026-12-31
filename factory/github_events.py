@@ -4,7 +4,8 @@
 
 GitHub sends a delivery to one address of a GitHub App for everything that happens where the App is installed. This
 function checks that a delivery is GitHub's and is for a project this floor serves, and leaves a mark (news.py) that
-something happened there. It keeps nothing of the delivery itself, asks GitHub nothing, and answers at once. It is the
+something happened there, with the number of the change, commit or run it was about. It keeps nothing else of the
+delivery, asks GitHub nothing, and answers at once. It is the
 floor's one public address with no sign-in, so it can do little: read one secret, look up a project's record, and add
 to one table. The floor's own function has no such address.
 
@@ -153,7 +154,7 @@ class Door:
             if news.came_before(self.store, delivery.lower()):
                 return AGAIN, 202
             for number in ids:
-                news.leave(self.store, number, now, moved)
+                news.leave(self.store, number, now, moved, self.numbers(name, event))
             news.done(self.store, delivery.lower(), now)      # last: a delivery cut short before here is taken whole when it is sent again
         except (stores.StoreError, served.Unavailable):
             return NOT_KEPT, 503
@@ -183,6 +184,29 @@ class Door:
                 owner, _, called = r["full_name"].partition("/")
                 about.append(([r["full_name"], *(f"{was_owner or owner}/{was_called or called}" for was_owner, was_called in before if was_owner or was_called)], r["id"]))
         return about, moved
+
+    @staticmethod
+    def numbers(name: str, event: dict) -> dict:
+        """What this delivery was about, by number and by nothing else (news.numbers_of): {} when it cannot be said so, and
+        then only that it came is marked. A push to the main branch is such a one: it may make any open change clash."""
+        def of(thing, key):
+            found = event.get(thing)
+            return found.get(key) if isinstance(found, dict) else None
+        if name in ("pull_request", "pull_request_review"):
+            about = {"changes": [of("pull_request", "number")]}
+        elif name in ("issues", "issue_comment"):
+            about = {"changes": [of("issue", "number")]}
+        elif name == "status":
+            about = {"commits": [event.get("sha")]}
+        elif name == "check_suite":
+            about = {"commits": [of("check_suite", "head_sha")]}
+        elif name == "workflow_run":
+            about = {"commits": [of("workflow_run", "head_sha")], "runs": [of("workflow_run", "id")]}
+        elif name == "push" and isinstance(of("repository", "default_branch"), str) and event.get("ref") != "refs/heads/" + of("repository", "default_branch"):
+            about = {"commits": [event.get("after")]}
+        else:
+            return {}
+        return news.numbers_of(about)
 
     def serves(self, project: str, number: int) -> bool:
         entry = self.serving.has(project)

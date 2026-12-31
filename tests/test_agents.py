@@ -765,6 +765,23 @@ class Readings(Case):
         self.assertNotEqual(theirs, first)
         self.assertEqual(self.look(f"projects/{tl.SHOP}/state", key)[1]["as_of"], theirs)
 
+    def test_on_a_floor_that_keeps_the_stored_copy_an_agent_never_reads_or_writes_it(self):
+        self.start(FACTORY_COPY="dynamodb://factory-floor")
+        key = self.connect()
+        rooms = self.floor.copy.signins.rooms
+        self.floor.about(self.mine, tl.SHOP, "access")
+        self.assertTrue([room for room in rooms.values() if room.copies is not None])
+        with mock.patch("factory.copied.Copies.read", side_effect=AssertionError("read")), mock.patch("factory.copied.Copies.write", side_effect=AssertionError("written")):
+            self.assertEqual(self.state(key)[0], 200)
+            self.look(f"projects/{tl.SHOP}/state?fresh=1", key)
+            self.floor.copy(tl.named(tl.SHOP))
+        room = json.loads(self.table.items[f"{lam.NAME}|room/{tl.kept_as(tl.SHOP)}"]["value"]["S"])
+        self.assertEqual((self.rows("copy/"), "whole_asked" in room), ({}, False))      # nor makes the next person's reading ask everything again
+        mine = self.agents._floors(self.agents._find(shared.name_of(key)))
+        floor, name = mine.opened(tl.SHOP)
+        with self.assertRaises(app.CannotAnswer):
+            floor._read(name)
+
     def test_a_new_one_at_most_once_a_minute_however_many_ask(self):
         key, other = self.connect("One"), self.connect("Two")
         self.state(key)

@@ -3912,6 +3912,8 @@ const AUTO_QUIET = 2 * 60 * 1000;                           // no pointer or key
 const AUTO_SLOW = 2 * 60 * 1000;
 const AUTO_SPREAD = [0, 5 * 1000];                          // and a little more, at random, so that pages left open together do not ask together
 const AUTO_OFTEN = 3 * 1000;                                // in place of both where the server says it may be asked often (`often`, v0.146.0), somebody at the page or not (v0.147.0): a floor on a wall is watched too
+const AUTO_AT_IT = 1000;                                    // (v0.155.0) and there, while somebody is at the page (AUTO_QUIET): every second and a little
+const AUTO_SOON = [400, 400, 500, 700, 1000, 1000];        // (v0.155.0) there, when a newer reading is being made: asked again this soon, as one takes about a second. After these, the page's own wait
 const AUTO_SOONEST = 15 * 1000;                             // never sooner than this after the last ask
 const AUTO_BACK = 5 * 60 * 1000;                            // when the server cannot answer: twice this, then twice as long each time,
 const AUTO_MOST = 30 * 60 * 1000;                           // up to this
@@ -3961,6 +3963,7 @@ function autoWait() {
   // AUTO_SOONEST after the last ask. Each ask plans the next from when it was made.
   const now = Date.now();
   if (autoFailures) return autoLast + autoBack() - now;
+  if (autoOften && now - autoSeen < AUTO_QUIET) return Math.max(0, autoLast + AUTO_AT_IT - now) + Math.random() * 250;
   if (autoOften) return Math.max(0, autoLast + AUTO_OFTEN - now) + Math.random() * 1000;
   const every = now - autoSeen >= AUTO_QUIET ? AUTO_SLOW : AUTO_EVERY;
   const due = Math.max(autoLast + AUTO_SOONEST, autoLast + every);
@@ -4035,13 +4038,24 @@ async function autoAsk() {
   autoTimer = null;
   if (Date.now() - autoSeen >= AUTO_IDLE || autoHold()) return autoPlan();
   const shown = state, moved = () => reading || watching || state !== shown;      // something else read meanwhile: what it shows stands
+  const held = () => { autoBusy = false; try { return autoHold(); } finally { autoBusy = true; } };      // anything else under way, this ask aside
   autoBusy = true; autoLast = Date.now();
   try {
     // Has it changed? Answered by the server from what it holds. The same word as the reading shown carries, no newer
     // reading being made and none that failed: nothing else is asked.
-    const checked = await api("projects/" + project + "/version");
-    autoOften = !!(checked && checked.often === true);
-    if (moved()) return;
+    // (v0.155.0) While a newer one is being made, where it may be asked often: the same small question again, soon
+    // (AUTO_SOON), until its word moves. The state is asked for then, once.
+    let checked = null;
+    for (let i = 0; ; i++) {
+      checked = await api("projects/" + project + "/version");
+      autoOften = !!(checked && checked.often === true);
+      if (moved()) return;
+      if (!autoOften || i >= AUTO_SOON.length || !checked.reading || checked.failed || !checked.version || checked.version !== autoVersion) break;
+      await new Promise(done => setTimeout(done, AUTO_SOON[i]));
+      if (moved() || held()) return;
+      autoLast = Date.now();
+    }
+    if (autoOften && held()) return;
     if (checked && checked.version && checked.version === autoVersion && !checked.reading && !checked.failed) { autoFine(); return; }
     const fresh = await api("projects/" + project + "/state");
     if (moved()) return;

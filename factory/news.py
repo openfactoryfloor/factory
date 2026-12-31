@@ -10,7 +10,7 @@ WHAT IS KEPT, in a table of its own of the shape store.py has (one key, `name`),
     news/ID      GitHub's number for a repository: when a delivery that may change its floor last came   {"at": seconds}
     moved/ID     when a delivery that may change who can see it last came                                {"at": seconds}
     seen/GUID    a delivery's own id, so that the same one sent again is refused                         {}
-    what/ID      (0.153.0) what those deliveries were about, by number, for the last WHILE seconds       {"from", "changes", "commits", "runs"}
+    what/ID      (0.155.0) what those deliveries were about, by number, for the last WHILE seconds       {"from", "changes", "commits", "runs"}
 
 ALL THAT IS KEPT OF A DELIVERY is the number of the change or request, the commit's id (40 hex digits) and the workflow
 run's number, each with the time it came. NEVER a title, a name, a login or any other text: `numbers_of` lets nothing

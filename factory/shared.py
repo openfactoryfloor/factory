@@ -96,6 +96,7 @@ PROGRESS_STALE = 40              # progress written longer ago than this is said
 PROGRESS_MOST = 30               # writes of it at most, for one reading
 MARKED_SECONDS = 15              # a reading that a delivery has come since is still handed out this long after it was made: a burst of deliveries is one reading, not one each
 COPIED_SECONDS = 5               # the same, on a floor that keeps the stored copy (copied.py), where a reading asks only what moved
+OFTEN_EVERY, OFTEN_READING = 0.9, 0.3      # app.VERSION_EVERY where a page may ask often (--check-often): just under the page's own second (AUTO_AT_IT) and its soonest ask again (AUTO_SOON)
 SETTLE = 2                       # a reading, or GitHub's yes, from less than this after a delivery's mark counts as from before it: GitHub's answers can run
                                  # a moment behind its deliveries, and two machines' clocks differ a little
 STAGES = ("changes", "lines", "hoppers")      # the stages of a reading that are said (status.gather)
@@ -1506,7 +1507,7 @@ class Room(app.Room):
         # name on the fixed list; on a listed floor its name and its repository's number (app.kept_name).
         self.kept_as = kept_as or project
         self.key, self.kick, self.woke = "room/" + self.kept_as, (lambda: None), threading.Event()
-        self.copies = None           # copied.Copies, on a floor that keeps the stored copy (0.153.0)
+        self.copies = None           # copied.Copies, on a floor that keeps the stored copy (0.155.0)
         self.news = None             # news.News, on a floor that GitHub's deliveries are marked for (0.146.0)
         self.later = False           # True: nothing is read from GitHub inside a request. Every reading, the first and "Read again" too, is left as a job
         self.asked, self.acting, self.turns = Asked(self), Turn(self), Turns(self)
@@ -1693,6 +1694,7 @@ class Projects(app.Projects):
     the people let in share is the Room's (above), and what app.Projects did behind the scenes is left as a job."""
 
     session = None                   # a hash of the session these floors belong to: who asked, when a job is left (SignIns._attach)
+    often = False                    # whether this server lets a page ask often (a setting, noted by `version`)
     reading_hub = None               # what its readings through the stored copy ask GitHub with (`_through_the_copy`)
     yes_at = let_in_at = None        # when GitHub last said yes to this person, and when that was last used (app.Projects._still_let_in)
 
@@ -1748,7 +1750,14 @@ class Projects(app.Projects):
 
     def version(self, project: str) -> dict:
         said = super().version(project)
-        return {**said, "often": True} if self.room.news is not None and self.room.news.often else said
+        self.often = self.room.news is not None and self.room.news.often
+        return {**said, "often": True} if self.often else said
+
+    def _version_every(self, last: dict) -> float:
+        """Where a page may ask often: sooner than it asks, and sooner still while a newer reading is being made."""
+        if not self.often:
+            return super()._version_every(last)
+        return OFTEN_READING if last.get("reading") else OFTEN_EVERY
 
     def _do(self, kind: str, work):
         """Do a piece of work only one copy should do at a time. NOT_MINE when another has it."""

@@ -188,12 +188,12 @@ NEWS_SINCE = "0.146.0"
 OFTEN_SINCE = "0.147.0"
 VERSION_ROUTE = "GET /api/v1/projects/{owner}/{repo}/version"      # as factory/on_lambda.py names it
 NEWS_LEAVE = "read-github-news"                  # with COPY_LEAVE, the leaves a floor's role may carry that `create` does not give (LEAVES)
-# THE STORED COPY (`--stored-copy on|off`, from 0.153.0: docs/SERVERLESS.md, "The stored copy"). On, the floor keeps what GitHub
+# THE STORED COPY (`--stored-copy on|off`, from 0.155.0: docs/SERVERLESS.md, "The stored copy"). On, the floor keeps what GitHub
 # last said of each project (factory/copied.py) in a table of its own, which this tool makes, as it makes the floor's
 # (`ensure_table`), with leave to get, put and delete there and nothing more. Off, the setting and the leave go, and the
 # table is left: what is in it lapses. Neither at create nor for --all.
 COPY = "FACTORY_COPY"
-COPY_SINCE = "0.153.0"
+COPY_SINCE = "0.155.0"
 COPY_LEAVE = "keep-the-copy"
 # THE REPOSITORIES LISTING'S TWO LINKS (`update NAME --app-slug SLUG` / `--account ADDRESS`, from 0.144.0: docs/APP.md,
 # "Every repository you can reach"). The GitHub App's slug, for GitHub's page to install it on another account; and an

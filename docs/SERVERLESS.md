@@ -1025,7 +1025,7 @@ From 0.146.0, and off unless it is turned on. A floor [serving the records in it
 |---|---|
 | `news/NUMBER` | Under GitHub's number for the repository: when something last happened there |
 | `moved/NUMBER` | When something last happened that may change who can see it: the repository made private, moved or deleted, or the App taken off it. GitHub's yes to each person from before that no longer stands, and GitHub is asked again at their next request |
-| `what/NUMBER` | From 0.153.0: the numbers of the changes and requests, the commit ids and the workflow runs' numbers that the last ten minutes' deliveries were about, each with its time. Anything that is not such a number is not kept. Only a page's reading uses them, through [the stored copy](#the-stored-copy), to know what to ask GitHub about again |
+| `what/NUMBER` | From 0.155.0: the numbers of the changes and requests, the commit ids and the workflow runs' numbers that the last ten minutes' deliveries were about, each with its time. Anything that is not such a number is not kept. Only a page's reading uses them, through [the stored copy](#the-stored-copy), to know what to ask GitHub about again |
 | `seen/ID` | That this delivery has come and its marks were left, so that the same one sent again does nothing. One cut short is not remembered, and is taken whole when it is sent again |
 
 **What is refused and dropped**, in this order. Nothing is written before the last step.
@@ -1064,7 +1064,7 @@ Everything GitHub signed is answered 202, kept or dropped. The function answers 
 9. `python3 hosting/aws_serverless.py update NAME --github-news on`. The floor's role is given leave to read the inbox and nothing more. `off` puts all of it back.
 10. For an open page that asks every few seconds in place of every half minute (from 0.147.0), on a floor at [an address of its own](#an-address-of-its-own), in this order:
     1. Move the floor to 0.147.0 or later, **before** the route is made. An earlier version answers "There is nothing at that address" to whatever comes by it, and open pages stop updating by themselves. So the tool refuses to change a floor in any way that leaves it on an earlier version while its API has the route, and `list` says when one is.
-    2. Give "has this project changed?" a route and a limit of its own on the floor's API. The route leads where `$default` leads. `RATE` and `BURST` are yours to choose: 20 a second and 40 at once is some sixty open pages.
+    2. Give "has this project changed?" a route and a limit of its own on the floor's API. The route leads where `$default` leads. `RATE` and `BURST` are yours to choose: 20 a second and 40 at once is some twenty open pages with somebody at them, or sixty with nobody (from 0.155.0). Past it AWS turns the question away, and that page tries again in half a minute.
        ```
        aws apigatewayv2 create-route --api-id API --route-key 'GET /api/v1/projects/{owner}/{repo}/version' --target integrations/INTEGRATION
        aws apigatewayv2 update-stage --api-id API --stage-name '$default' \
@@ -1077,16 +1077,16 @@ Everything GitHub signed is answered 202, kept or dropped. The function answers 
 
 **That is the only other route the floor answers**, and only to a GET of exactly that path, asking nothing more. The answer, the sign-in and who is let in are the same as by `$default`. Make no other route that leads to the floor's own function.
 
-**How soon a change shows.** With all of this on: GitHub's delivery, up to four seconds until the page asks, the time a reading of the project takes, and two or three seconds until the page takes it up. The reading is most of it on a busy project. Changes that follow close on one another wait longer: a reading is made again after a quarter of a minute at the soonest (five seconds with [the stored copy](#the-stored-copy)), and never beyond [the share of the allowance](APP.md#githubs-hourly-allowance) it may use. Without GitHub's deliveries it cannot be seconds, however often the page asks: GitHub is then read again only when the reading is a minute old at the least, and five or fifteen where little is happening.
+**How soon a change shows.** With all of this on: GitHub's delivery, about a second until the page asks (up to four where nobody has touched it for two minutes), the time a reading of the project takes, and half a second until the page takes it up. The reading is most of it on a busy project. Changes that follow close on one another wait longer: a reading is made again after a quarter of a minute at the soonest (five seconds with [the stored copy](#the-stored-copy)), and never beyond [the share of the allowance](APP.md#githubs-hourly-allowance) it may use. Without GitHub's deliveries it cannot be seconds, however often the page asks: GitHub is then read again only when the reading is a minute old at the least, and five or fifteen where little is happening.
 
-**What a page left open costs.** About a thousand small requests an hour, each some hundredth of a second of the function and five or six reads of the table: with all of it at list prices, around two cents for a working day. Asking costs GitHub nothing. While nothing happens GitHub is read again every five minutes, all of it "not modified", which is not charged to anybody's allowance. On a busy project, a page left open with nobody at it can use up to a fifth of its viewer's allowance an hour, for the eight hours until it stops.
+**What a page left open costs.** About 3,200 small requests an hour while somebody is at it, and a thousand while nobody is, each some hundredth of a second of the function and five or six reads of the table. At list prices that is about $6.50 an hour for a thousand pages with somebody at them, $2 with nobody: some five cents a page at most for a working day. Asking costs GitHub nothing. While nothing happens GitHub is read again every five minutes, all of it "not modified", which is not charged to anybody's allowance. On a busy project, a page left open with nobody at it can use up to a fifth of its viewer's allowance an hour, for the eight hours until it stops.
 
 ## The stored copy
 
-From 0.153.0, and off unless it is turned on. For a floor [serving the records in its store](#serving-the-records-factory_projectsstore). The floor keeps what GitHub last said of each project, so that a reading asks GitHub only about what moved, and a server that has just started does not begin from nothing. **It has not been run against a real GitHub or a real AWS yet.**
+From 0.155.0, and off unless it is turned on. For a floor [serving the records in its store](#serving-the-records-factory_projectsstore). The floor keeps what GitHub last said of each project, so that a reading asks GitHub only about what moved, and a server that has just started does not begin from nothing. **It has not been run against a real GitHub or a real AWS yet.**
 
 ```
-python3 hosting/aws_serverless.py update NAME --version 0.153.0 --stored-copy on
+python3 hosting/aws_serverless.py update NAME --version 0.155.0 --stored-copy on
 ```
 
 That makes the table `factory-floor-NAME-copy`, gives the floor's role leave to get, put and delete in it, and sets `FACTORY_COPY`. `off` takes the setting and the leave away; what is in the table lapses.
@@ -1104,11 +1104,11 @@ On a made-up busy project (twelve open changes, four commits each, a week of mer
 | The first look after a night away: charged, and "not modified" | 227 and 1 | 4 and 50 |
 | How long that reading takes | 7.8 s | 1.5 s |
 
-The deliveries' numbers need the function that takes them on 0.153.0 or later as well; until then the page is drawn by the lists alone.
+The deliveries' numbers need the function that takes them on 0.155.0 or later as well; until then the page is drawn by the lists alone.
 
 The times are GitHub's answers alone, not the floor's own work or AWS's. "Not modified" is not charged; that it is said to one person for what another was told relies on GitHub's tags being the same for both, which only a real GitHub can show.
 
-**From GitHub's delivery to the page**, on that project: about a second for the mark, up to four until the page asks, half a second for the reading, two or three until the page takes it up. Some four to nine seconds, against nine to fourteen without the copy.
+**From GitHub's delivery to the page**, on that project: a little over a second for the mark, then about two until the floor is drawn again: some three to four seconds in all, with somebody at the page and the function already awake. That is worked out in the tests with the page's own code, each answer taking 0.1 of a second and a reading 0.8 from being asked for; a function that has to start first adds about a second.
 
 **What is kept** is one item for each project, `copy/NUMBER`, under GitHub's number for the repository (about 10 KB for the project above, 300 KB at most): numbers, titles, logins, labels, times, states, commit ids, branch names, the names of jobs and checks, links to GitHub, and the "In short" lines of each review. **Never** a description or a comment (only the factory's own marks in them, and the numbers of the requests a change closes), and no code, diff, file name, commit message, e-mail address or token. The list of fields is `FIELDS` in `factory/copied.py`; an answer not on it is not kept.
 

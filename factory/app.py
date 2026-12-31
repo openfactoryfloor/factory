@@ -1009,7 +1009,7 @@ class Projects:
         if project not in self.hubs:
             raise NotFound(project)
         last = self.versioned.get(project)
-        if last is not None and 0 <= self.clock() - last[0] < VERSION_EVERY:
+        if last is not None and 0 <= self.clock() - last[0] < self._version_every(last[1]):
             return last[1]
         self._still_let_in(project)
         held = self.kept.get((project, "report"))
@@ -1021,6 +1021,9 @@ class Projects:
             said = {"version": self._word(project, report), "reading": bool(report.get("reading")), "failed": bool(report.get("reading_failed"))}
         self.versioned[project] = (self.clock(), said)
         return said
+
+    def _version_every(self, last: dict) -> float:
+        return VERSION_EVERY
 
     def _word(self, project: str, report: dict) -> str:
         """The opaque word for a reading (`version`): the same reading, the same word; a newer one, another. Made from
@@ -3849,7 +3852,7 @@ def build(argv: list[str] | None = None, sharing: dict | None = None, proxied: b
     parser.add_argument("--copy", metavar="WHERE", default=os.environ.get("FACTORY_COPY", ""), help="with --projects store: dynamodb://TABLE, a table of its own for "
                         "what GitHub last said of each project, so that a reading asks only what moved (docs/SERVERLESS.md; FACTORY_COPY)")
     parser.add_argument("--check-often", action="store_true", default=os.environ.get("FACTORY_CHECK_OFTEN", "") == "1", help="with --github-news: let an open page ask this server "
-                        "every few seconds whether its project has changed, in place of every half minute")
+                        "every second or few whether its project has changed, in place of every half minute")
     parser.add_argument("--roles", metavar="FUNCTION", default=os.environ.get("FACTORY_ROLES", ""), help="with --projects store: the account service's function that "
                         "says what role a person holds in an organisation, NAME-roles, for the page \"People and roles\" (default: there are no roles)")
     parser.add_argument("--not-served-link", metavar="URL", default=os.environ.get("FACTORY_NOT_SERVED_LINK", ""), help="with --projects store: the https address of a page "

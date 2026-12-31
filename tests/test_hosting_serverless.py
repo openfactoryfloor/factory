@@ -2197,12 +2197,12 @@ class ToldByGitHub(unittest.TestCase):
 
 
 class TheStoredCopy(unittest.TestCase):
-    """`update NAME --stored-copy on|off` (FACTORY_COPY, from 0.153.0): its table made, then one leave more, then the setting."""
+    """`update NAME --stored-copy on|off` (FACTORY_COPY, from 0.155.0): its table made, then one leave more, then the setting."""
 
     COPY = "factory-floor-shop-copy"
 
-    def cloud(self, version="0.153.0"):
-        return stored(Cloud(images=("0.151.0-lambda", "0.153.0-lambda")), version=version)
+    def cloud(self, version="0.155.0"):
+        return stored(Cloud(images=("0.151.0-lambda", "0.155.0-lambda")), version=version)
 
     def test_on_makes_the_table_and_off_leaves_it(self):
         cloud = self.cloud()
@@ -2226,8 +2226,8 @@ class TheStoredCopy(unittest.TestCase):
     def test_what_would_not_work_is_refused_before_anything_is_changed(self):
         on, theirs = ("--stored-copy", "on"), self.cloud()
         theirs.tables[self.COPY] = {"status": ["ACTIVE"], "keys": [{"AttributeName": "name", "KeyType": "HASH"}], "lapses": "until", "tags": []}
-        for cloud, argv, words in ((self.cloud("0.151.0"), ("shop", *on), "that came with 0.153.0"), (theirs, ("shop", *on), "this tool did not make"),
-                                   (Cloud(images=("0.153.0-lambda",)).function(version="0.153.0"), ("shop", *on), "only for a floor that serves"),
+        for cloud, argv, words in ((self.cloud("0.151.0"), ("shop", *on), "that came with 0.155.0"), (theirs, ("shop", *on), "this tool did not make"),
+                                   (Cloud(images=("0.155.0-lambda",)).function(version="0.155.0"), ("shop", *on), "only for a floor that serves"),
                                    (self.cloud(), ("--all", *on), "for floors you name, never for --all.")):
             code, said = run(cloud, "update", *argv)
             self.assertEqual((code, cloud.did), (2, []), (argv, said))

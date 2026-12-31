@@ -1552,7 +1552,7 @@ class Room(app.Room):
         self.history.on_saved = lambda tag: self.alter(lambda said: {**said, "history": tag} if said.get("history") != tag else None)
 
     def tell(self, text: str | None) -> None:
-        """Say in the server's log what went wrong with this project's readings (0.155.1: until then only whoever
+        """Say in the server's log what went wrong with this project's readings (0.156.1: until then only whoever
         asked was told, on the page). The same words are not said twice running; None: it goes well again."""
         if text is not None and text != self.told:
             self.say(text)
@@ -1831,7 +1831,7 @@ class Projects(app.Projects):
             if type(last) is int and number <= last:
                 # The store began counting again under a kept reading with a higher number: the floor moved to another
                 # address (every name in its table is under the address) or was given a new table, and its history, in
-                # the bucket, came along. It counts on from there. (0.155.1: until then that one stood as the newest
+                # the bucket, came along. It counts on from there. (0.156.1: until then that one stood as the newest
                 # until as many readings had been made again, and nothing said so.)
                 number = room.store.count("made/" + room.kept_as, last - number + 1)
                 room.tell(f"The numbers of {project}'s readings had begun again below the kept one's ({last}), so this one is number {number}.")

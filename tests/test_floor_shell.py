@@ -675,7 +675,7 @@ console.log(JSON.stringify({text: els.panel.text(), links: els.panel.all().filte
         repos = {**self.REPOS, "as_of": 30, "installations": [{"account": "example", "selected": True, "count": 2, "settings": "https://github.com/organizations/example/settings/installations/7"},
                                                                {"account": "northgate", "selected": False, "count": 2}]}
         out = run_node(self.WHY, **EVERY, floors=[{"id": "example/shop"}], repos=repos, me={"login": "someone", "sign_in": True, "signed_in": True})
-        self.assertEqual(out["links"], [["Add repositories not shown here", "https://github.com/organizations/example/settings/installations/7?state=floor.example"]])
+        self.assertEqual(out["links"], [["Add repositories not shown here", "https://account.example.com/to-github?account=example&installation=7"]])
         self.assertIn("Just now", out["text"])
         self.assertEqual((out["again"], out["press"]), (None, 1))                          # pressed by the person: it asks again
         # "all": nothing said; a settings page not of GitHub's own form is never linked
@@ -692,18 +692,18 @@ const under = els.panel.all().filter(n => n.tag === "a" && !String(n.attrs["aria
 const foot = els["project-pick"].all().filter(n => n.tag === "a").map(n => [n.textContent, n.href, n.target || null]);
 const footName = (els["project-pick"].all().find(n => n.tag === "a") || {attrs: {}}).attrs["aria-label"] || null;
 console.log(JSON.stringify({under, foot, footName, again: els.panel.all().some(n => n.attrs["aria-label"] === "Look again")}));"""
-        page = "https://github.com/settings/installations/9"
-        for seat, want in (({"account": "example", "selected": True, "count": 2, "settings": page}, [["Add repositories not shown here", page + "?state=floor.example", "_blank"]]),
+        page, through = "https://github.com/settings/installations/9", "https://account.example.com/to-github/own?account=example&installation=9"      # through the account service, which brings the person back
+        for seat, want in (({"account": "example", "selected": True, "count": 2, "settings": page}, [["Add repositories not shown here", through, None]]),
                            ({"account": "example", "selected": False, "count": 2, "settings": page}, [])):
             out = run_node(drive, **EVERY, floors=[{"id": "example/shop"}], repos={**self.REPOS, "installations": [seat]}, me={"login": "someone", "sign_in": True, "signed_in": True})
             self.assertEqual(out["under"], want)
-            self.assertEqual(out["foot"], [["Add repositories", page + "?state=floor.example", "_blank"]] if want else [])      # the picker's last entry: the same, in words that fit the rail
+            self.assertEqual(out["foot"], [["Add repositories", through, None]] if want else [])      # the picker's last entry: the same, in words that fit the rail
             self.assertEqual(out["footName"], "Add repositories not shown here" if want else None)
             self.assertTrue(out["again"])                                      # beside it, either way
 
     def test_the_links_to_github_say_the_trip_began_here_only_with_an_account_service_to_send_it_back(self):
         # (0.153.0) [words, address, target] of each link to GitHub: under the list, and at the foot of the two pickers
-        drive = """showSection("home"); const links = n => n.all().filter(a => a.tag === "a" && String(a.href).startsWith("https://github.com/")).map(a => [a.attrs["aria-label"] || a.textContent, a.href, a.target || null]);
+        drive = """showSection("home"); const links = n => n.all().filter(a => a.tag === "a" && (String(a.href).startsWith("https://github.com/") || String(a.href).includes("/to-github"))).map(a => [a.attrs["aria-label"] || a.textContent, a.href, a.target || null]);
 console.log(JSON.stringify({under: links(els.panel), projects: links(els["project-pick"]), orgs: links(els["org-pick"])}));"""
         new, page, me = "https://github.com/apps/factory-floor/installations/new", "https://github.com/settings/installations/9", {"login": "someone", "sign_in": True, "signed_in": True}
         seat = {"account": "example", "selected": True, "count": 2, "settings": page}
@@ -711,11 +711,22 @@ console.log(JSON.stringify({under: links(els.panel), projects: links(els["projec
             repos = {**self.REPOS, "accounts": ["example"], "installations": [seat], "set_up": set_up}
             said = lambda o: mark and mark + o                                   # noqa: E731
             out = run_node(drive, **EVERY, floors=[{"id": "example/shop"}], repos=repos, me=me)
-            add = [["Add repositories not shown here", page + said("example"), "_blank"]]
+            add = [["Add repositories not shown here", "https://account.example.com/to-github/own?account=example&installation=9" if set_up else page, tab]]
             self.assertEqual(out, {"under": add, "projects": add, "orgs": [["Connect another organisation", new + said("example"), None]]})
             out = run_node('org = "someone";' + drive, **EVERY, floors=[{"id": "example/shop"}], repos=repos, me=me)
             connect = [["Connect this account", new + said("someone"), tab]]
             self.assertEqual(out, {"under": connect, "projects": connect, "orgs": [["Connect another organisation", new + said("someone"), None]]})
+        # the two addresses the account service knows, beside the page the floor was given; an installation it was not told of properly goes straight to GitHub
+        own, org_page = page, "https://github.com/organizations/example/settings/installations/7"
+        for set_up, settings, want in (("https://account.example.com", org_page, "https://account.example.com/to-github?account=example&installation=7"),
+                                       ("https://account.example.com/v2/projects", org_page, "https://account.example.com/v2/to-github?account=example&installation=7"),
+                                       ("https://account.example.com/", own, "https://account.example.com/to-github/own?account=example&installation=9"),
+                                       ("https://account.example.com/", org_page, "https://account.example.com/to-github?account=example&installation=7"),      # (the setting as a floor has it: a name and a slash)
+                                       ("https://account.example.com/v2/", org_page, "https://account.example.com/v2/to-github?account=example&installation=7"),
+                                       ("https://account.example.com/", org_page.replace("example", "northgate"), org_page.replace("example", "northgate")),      # (another organisation's page than the account shown)
+                                       ("http://account.example.com/", own, own), (None, org_page, org_page)):
+            repos = {**self.REPOS, "installations": [{**seat, "settings": settings}], "set_up": set_up}
+            self.assertEqual(run_node(drive, **EVERY, floors=[{"id": "example/shop"}], repos=repos, me=me)["under"], [["Add repositories not shown here", want, None if want != settings else "_blank"]])
         # an account name not in GitHub's characters is never put in the address
         out = run_node('org = "some_one";' + drive, **EVERY, floors=[{"id": "example/shop"}], repos={**self.REPOS, "accounts": ["example"]}, me=me)
         self.assertEqual([one[1] for one in out["under"]], [new])

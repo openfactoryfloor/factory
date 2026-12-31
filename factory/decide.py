@@ -225,8 +225,10 @@ def picture_lines(seen: dict | None) -> list[str]:
 
 
 def note_pictures(gh, number: int, head: str, seen: dict | None, who: str | None, opener=urllib.request.urlopen) -> None:
-    """After a merge is done: one comment, as the person who merged, of the pictures that were on their page."""
-    send(gh, f"issues/{number}/comments", {"body": "\n".join([f"Merged by {'@' + who if who else 'a person'} in the Open Factory Floor app, at {head}.", "", *picture_lines(seen)])}, opener)
+    """After a merge is done: one comment, as the person who merged, of the pictures that were on their page. Their name
+    is held to a login's form, as everything else in the note is held to its own."""
+    named = "@" + who if isinstance(who, str) and hoppers.LOGIN.fullmatch(who) else "a person"
+    send(gh, f"issues/{number}/comments", {"body": "\n".join([f"Merged by {named} in the Open Factory Floor app, at {head}.", "", *picture_lines(seen)])}, opener)
 
 
 def send_back(gh, cfg: dict, report: dict, number: int, reason, who: str | None, opener=urllib.request.urlopen, pictures: list[str] | None = None) -> dict:

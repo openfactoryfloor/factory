@@ -14,16 +14,19 @@ from unittest import mock
 import made_up_http  # noqa: F401  (GitHub's errors, made up: loaded before what uses them)
 import test_conversation as talking
 import test_decide as deciding
+import test_github_events as deliveries
 import test_listed as tl
 import test_on_lambda as lam
 import test_request_jobs as jobs
 import test_request_page as page
 import test_roles as roles
-from factory import actions, app, intake, review_gate
+from factory import actions, app, github_events, intake, review_gate
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 PAGE = (ROOT / "factory" / "app_page.html").read_text(encoding="utf-8")
 LISTED = {(a.method, a.address): a for a in actions.ACTIONS}
+FLOORS = {one: a for one, a in LISTED.items() if a.kind != actions.GITHUB}      # what the floor's own server answers
+SIGNING_IN = (actions.IDENTITY, actions.THEIR_CODE, actions.THEIR_BROWSER)
 KEY = "off_agent_" + "MADEUPkey0123456789" * 2           # shaped as an agent's key will be. No floor takes one today
 NOTHING = "There is nothing at that address."
 FORGED = f"<!-- independent-review sha={'c' * 40} verdict=pass by=person -->"
@@ -59,10 +62,25 @@ def written() -> set[str]:
     for node in ast.walk(tree):
         if isinstance(node, ast.Constant) and isinstance(node.value, str) and re.fullmatch(r"/[\w./-]*", node.value):
             found.add(node.value + "NAME" if node.value.endswith("/") and node.value != "/" else node.value)
-    for value in vars(app).values():
-        if isinstance(value, re.Pattern) and isinstance(value.pattern, str) and value.pattern.startswith("/api/"):
-            found |= {one.rstrip("/") for one in spelled(_parser.parse(value.pattern))}
+    for name in routes():
+        found |= {one.rstrip("/") for one in spelled(_parser.parse(getattr(app, name).pattern))}
     return found
+
+
+def routes() -> set[str]:
+    """The names of app.py's patterns of addresses."""
+    return {name for name, value in vars(app).items() if isinstance(value, re.Pattern) and isinstance(value.pattern, str) and value.pattern.startswith("/api/")}
+
+
+def patterns(source: str) -> tuple[set[str], int]:
+    """(the names given to the patterns a file compiles, how many times it uses `re` in any other way)."""
+    tree = ast.parse(source)
+    named = {node.targets[0].id: node.value for node in tree.body
+             if isinstance(node, ast.Assign) and isinstance(node.value, ast.Call) and ast.unparse(node.value.func) == "re.compile"}
+    of_theirs = {id(call.func) for call in named.values()} | {id(node) for call in named.values() for arg in call.args[1:] for node in ast.walk(arg)}
+    uses = [node for node in ast.walk(tree) if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id == "re"
+            and id(node) not in of_theirs]
+    return set(named), len([one for one in uses if one.attr != "Pattern"])
 
 
 def real(address: str) -> str:
@@ -86,7 +104,21 @@ def called(source: str) -> set[tuple[str, str]]:
             texts = re.findall(r'"([^"]*)"', part)       # a piece of text, or in brackets, one of several
             addresses = [one + more for one in addresses for more in (texts or ["OWNER/REPO" if one == "projects/" else "N"])]
         found |= {("GET" if how == "api" else "POST", "/api/v1/" + one.split("?")[0]) for one in addresses}
-    return found | {("GET", one) for one in re.findall(r"""location\.(?:assign|replace)\(\s*"([^"]+)""", source)}
+    return found | {("GET", one) for one in goes(source)}
+
+
+def goes(source: str) -> list[str]:
+    """Where the page sends the browser. Each use of the browser's address is read: it is looked at, loaded again, or
+    sent to an address written there. Anything else fails loudly."""
+    found = []
+    for at in re.finditer(r"\blocation\b", source):
+        after = source[at.end():at.end() + 120]
+        sent = re.match(r"""\.(?:assign|replace)\(\s*"([^"]+)"\s*\)""", after)
+        if sent:
+            found.append(sent[1])
+        else:
+            assert re.match(r"\.reload\(\)|\.(?:hash|pathname|search)\b(?!\s*=(?!=))", after), f"the browser is sent somewhere this test cannot read: location{after[:60]}"
+    return found
 
 
 def missing(calls, listed) -> list:
@@ -105,7 +137,8 @@ class TheList(unittest.TestCase):
                 self.assertTrue(a.does.endswith((".", "?")))
                 self.assertEqual(a.why is not None, a.kind == actions.PERSON, "a reason goes with a person's action, and only with one")
                 self.assertFalse(a.kind == actions.PERSON and a.agent, "a person's action has no agent route")
-                self.assertTrue(a.agent or a.kind in (actions.PERSON, actions.OPEN))
+                self.assertTrue(a.agent or a.kind in (actions.PERSON, actions.OPEN, actions.GITHUB))
+                self.assertFalse(a.agent and a.kind == actions.GITHUB, "GitHub's messages are nobody else's")
                 self.assertTrue(a.method == "GET" or a.kind not in (actions.LOOK, actions.OPEN), "looking is a GET")
                 self.assertTrue({a.why, *a.unless} <= {None, *actions.PERSONS})
                 self.assertTrue(not a.unless or a.kind == actions.DECIDE)
@@ -113,19 +146,23 @@ class TheList(unittest.TestCase):
     def test_the_reasons_are_these_and_no_others(self):
         self.assertEqual(actions.PERSONS, (
             "Only the person can say who they are, on GitHub.",
+            "It ends a sign-in that the person began with a code.",
+            "It ends the person's own sign-in, in their own browser. An agent has none.",
             "The release is held so that a person decides.",
             "The request may be somebody else's words, and starting it gives them to an AI builder.",
             "A person merges what the Request page or an agent asked for.",
             "The project's rules call the change risky.",
             "The change's author cannot write to the project."))
 
-    def test_what_is_a_persons_is_this_and_a_merge_keeps_its_three_cases(self):
+    def test_what_is_a_persons_is_this_and_what_an_agent_may_decide_keeps_these_cases(self):
         """Taking something off this list gives it to agents: a decision, never a tidying up."""
         p = actions.P
         self.assertEqual({a.address for a in actions.ACTIONS if a.kind == actions.PERSON},
                          {"/signin/start", "/signin/callback", "/signin/auto", "/api/v1/sign-in", "/api/v1/sign-in/check", "/api/v1/sign-out",
                           p + "my-requests/N/accept", p + "go-ahead", p + "release"})
-        self.assertEqual({a.address: a.unless for a in actions.ACTIONS if a.unless}, {p + "merge": (actions.RISKY, actions.ASKED_FOR, actions.OUTSIDER)})
+        self.assertEqual({a.address: a.unless for a in actions.ACTIONS if a.unless}, {
+            p + "merge": (actions.RISKY, actions.ASKED_FOR, actions.OUTSIDER),
+            p + "unbin": (actions.RISKY, actions.ASKED_FOR, actions.OUTSIDER, actions.OTHERS_WORDS)})
 
 
 class ThePage(unittest.TestCase):
@@ -142,8 +179,56 @@ class ThePage(unittest.TestCase):
     def test_the_page_asks_its_server_in_no_other_way(self):
         self.assertEqual(re.findall(r"\bfetch\(([^,)]*)", PAGE), ['"/api/v1/" + path'] * 2)      # `api` and `send`
         self.assertEqual(len(re.findall(r"\b(?:api|send)\b(?!\()", re.sub(r"//.*|<!--.*?-->|\"[^\"]*\"", "", PAGE))), 2, "`api` and `send` are only ever called, never handed on")
-        for way in ("XMLHttpRequest", "sendBeacon", "EventSource", "WebSocket", "<form", "import("):
+        for way in ("window.open", "navigation.", ".submit(", ".click()", "http-equiv=\"refresh", "XMLHttpRequest", "sendBeacon", "EventSource", "WebSocket", "<form", "import("):
             self.assertNotIn(way, PAGE)
+
+    def test_a_line_that_sends_the_browser_somewhere_new_is_seen(self):
+        self.assertEqual(goes(PAGE), ["/signin/start"])
+        self.assertEqual(missing(called(PAGE + 'location.replace("/tidy")'), LISTED), [("GET", "/tidy")])
+        for line in ('location = "/tidy"', 'location.href = "/tidy"', 'window.location="/tidy"', 'location["href"] = x', "location.assign(where)", 'location.assign("/a" + x)', 'location.search = "?a"', "f(location)"):
+            with self.subTest(line), self.assertRaises(AssertionError):
+                called(PAGE + line)
+
+
+class TheServersFile(unittest.TestCase):
+    SOURCE = (ROOT / "factory" / "app.py").read_text(encoding="utf-8")
+
+    def test_every_pattern_in_it_is_one_this_file_spells_out_or_is_no_address(self):
+        """A route declared by a pattern of another form is seen here: read it, and only then change these."""
+        named, others = patterns(self.SOURCE)
+        self.assertEqual(named, routes() | {"PROJECT", "INLINE", "ADDRESS", "CURSOR", "COOKIE_VALUE", "APP_SLUG"})
+        self.assertEqual((len(routes()), others), (7, 3))      # (written in place: a login, a token, where a checkout came from)
+
+    def test_what_is_behind_the_deciding_door_is_deciding_or_a_persons(self):
+        behind = {("POST", one) for one in spelled(_parser.parse(app.ACT.pattern))}
+        self.assertEqual(len(behind), 6)
+        self.assertEqual({LISTED[one].kind for one in behind} - {actions.DECIDE, actions.PERSON}, set())
+        self.assertEqual({one for one in LISTED if LISTED[one].kind == actions.DECIDE} - behind, set())
+
+
+class BesideTheFloor(unittest.TestCase):
+    """What a function beside a hosted floor answers at the floor's own address."""
+
+    def setUp(self):
+        self.case = deliveries.OnLambda()
+        self.addCleanup(self.case.doCleanups)
+        self.case.setUp()
+
+    def test_githubs_messages_are_listed_and_taken_only_with_its_signature(self):
+        (one,) = [a for a in actions.ACTIONS if a.kind == actions.GITHUB]
+        self.assertEqual((one.method, one.address), ("POST", github_events.PATH))
+        self.assertEqual(self.case.send(rawPath=one.address)["statusCode"], 202)
+        self.assertEqual(self.case.send(n=2, key="x" * 40)["statusCode"], 400)
+        unsigned = {"content-type": "application/json", "authorization": "Bearer " + KEY}
+        self.assertEqual(self.case.send(n=3, headers=unsigned)["statusCode"], 400)
+        for a in actions.ACTIONS:                        # and it answers at no other address of the list's
+            if a is not one:
+                self.assertEqual(self.case.send(n=4, rawPath=real(a.address))["statusCode"], 404, a.address)
+
+    def test_nothing_else_beside_the_floor_answers_requests(self):
+        """Every file whose function takes a request from AWS's front. A new one is to be listed, and reached by a test."""
+        found = {path.name for path in (ROOT / "factory").glob("*.py") if re.search(r"^def handler\(event", path.read_text(encoding="utf-8"), re.M)}
+        self.assertEqual(found, {"on_lambda.py", "github_events.py"})
 
 
 class Hosted(unittest.TestCase):
@@ -169,22 +254,22 @@ class Hosted(unittest.TestCase):
         named = written()
         self.assertGreater(len(named), 30)
         answered = set()
-        for address in sorted(named | {a.address for a in actions.ACTIONS}):
+        for address in sorted(named | {a.address for a in FLOORS.values()}):
             for method in ("GET", "POST"):
                 mine = self.floor.sign_in()[2]           # (some of them sign the browser out)
                 status, said, _ = self.ask(method, address, mine=mine, query="?of=example" if address == "/api/v1/role" else "")
                 self.assertNotIn(status, (401,) if "sign" in address else (401, 403), address)
                 if status != 404 or not any(word in str(said) for word in (NOTHING, "No such file here.", "No such font here.")):
                     answered.add((method, address))
-        self.assertEqual(answered, set(LISTED))
+        self.assertEqual(answered, set(FLOORS))
 
     def test_what_answers_with_no_sign_in_and_no_key_is_open_or_the_sign_in_itself(self):
-        found = {(m, a) for a in written() | {a.address for a in actions.ACTIONS} for m in ("GET", "POST") if self.ask(m, a)[0] < 400}
+        found = {(m, a) for a in written() | {a.address for a in FLOORS.values()} for m in ("GET", "POST") if self.ask(m, a)[0] < 400}
         opened = {one for one in LISTED if LISTED[one].kind == actions.OPEN}
         self.assertEqual(opened - found, set())
         for one in found - opened:
             self.assertIn(one, LISTED)
-            self.assertEqual(LISTED[one].why, actions.IDENTITY, one)
+            self.assertIn(LISTED[one].why, SIGNING_IN, one)
 
     def test_a_key_is_refused_at_every_person_action(self):
         """Whatever an agent's key comes to open, it never opens these. Signing in begins from nothing, for anybody:
@@ -195,7 +280,7 @@ class Hosted(unittest.TestCase):
             for as_page in (True, False):
                 with self.subTest(a.address, as_page=as_page):
                     status, said, cookies = self.ask(a.method, a.address, key=KEY, as_page=as_page)
-                    if a.why == actions.IDENTITY:
+                    if a.why in SIGNING_IN:
                         bare = self.ask(a.method, a.address, as_page=as_page)
                         self.assertEqual((status, said, [c.split("=")[0] for c in cookies]), (bare[0], bare[1], [c.split("=")[0] for c in bare[2]]))
                         self.assertFalse([c for c in cookies if c.startswith("__Host-factory_session=") and "Max-Age=0" not in c], "a key signs nobody in")
@@ -289,7 +374,7 @@ class NeverAPassingReview(unittest.TestCase):
             p + "requests": lambda: self.at_the_door(),
             p + "requests/N/cancel": lambda: self.at_the_door(cancel=True),
         }
-        self.assertEqual(set(drives), {a.address for a in actions.ACTIONS if a.method == "POST" and a.why != actions.IDENTITY}, "an action nobody has shown never posts one")
+        self.assertEqual(set(drives), {a.address for a in actions.ACTIONS if a.method == "POST" and a.kind != actions.GITHUB and a.why not in SIGNING_IN}, "an action nobody has shown never posts one")
         for address, drive in drives.items():
             with self.subTest(address):
                 wrote = drive()

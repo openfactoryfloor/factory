@@ -4,8 +4,12 @@ The aim: whatever a person can do on the page, their own agent can do too, excep
 this is a list and nothing more. Nothing that runs reads it, no agent can reach a hosted floor with it, and it
 changes nothing on any floor. An agent's way in, when there is one, is made from it.
 
+WHAT IS COVERED: every address the floor's own server answers (app.py), and the one address that a function beside a
+hosted floor answers in its place (github_events.py). An account service's own addresses are not here.
+
 Each action is one address, and of one kind:
   open    answers anybody, with no sign-in and no key
+  github  GitHub's own messages, each proved by its signature: nobody else's, no person's and no agent's
   look    changes nothing
   ask     asks for work, or takes back what the person asked for
   decide  changes what becomes of somebody's change
@@ -17,16 +21,18 @@ from __future__ import annotations
 
 from typing import NamedTuple
 
-OPEN, LOOK, ASK, DECIDE, PERSON = KINDS = ("open", "look", "ask", "decide", "person")
+OPEN, GITHUB, LOOK, ASK, DECIDE, PERSON = KINDS = ("open", "github", "look", "ask", "decide", "person")
 
 # Why something is a person's. The test holds this list to the word, so that a new reason is seen in review.
 IDENTITY = "Only the person can say who they are, on GitHub."
+THEIR_CODE = "It ends a sign-in that the person began with a code."
+THEIR_BROWSER = "It ends the person's own sign-in, in their own browser. An agent has none."
 HELD = "The release is held so that a person decides."
 OTHERS_WORDS = "The request may be somebody else's words, and starting it gives them to an AI builder."
 ASKED_FOR = "A person merges what the Request page or an agent asked for."
 RISKY = "The project's rules call the change risky."
 OUTSIDER = "The change's author cannot write to the project."
-PERSONS = (IDENTITY, HELD, OTHERS_WORDS, ASKED_FOR, RISKY, OUTSIDER)
+PERSONS = (IDENTITY, THEIR_CODE, THEIR_BROWSER, HELD, OTHERS_WORDS, ASKED_FOR, RISKY, OUTSIDER)
 
 
 class Action(NamedTuple):
@@ -50,13 +56,16 @@ ACTIONS = (
     Action(OPEN, "GET", "/healthz", "Whether the server is up."),
     Action(OPEN, "GET", "/api/v1/me", "Who is asking. Signed out, only how to sign in.", agent="who_am_i"),
 
+    # GitHub's messages that something happened. Answered by a function beside a hosted floor's (github_events.py).
+    Action(GITHUB, "POST", "/api/v1/github/events", "GitHub says that something happened."),
+
     # Signing in and out.
     Action(PERSON, "GET", "/signin/start", "Go to GitHub to sign in.", why=IDENTITY),
     Action(PERSON, "GET", "/signin/callback", "Come back from GitHub.", why=IDENTITY),
     Action(PERSON, "GET", "/signin/auto", "Begin signing in by itself, on a first visit.", why=IDENTITY),
     Action(PERSON, "POST", "/api/v1/sign-in", "Begin signing in with a code.", why=IDENTITY),
-    Action(PERSON, "POST", "/api/v1/sign-in/check", "Has the code been typed in yet?", why=IDENTITY),
-    Action(PERSON, "POST", "/api/v1/sign-out", "Sign out.", why=IDENTITY),
+    Action(PERSON, "POST", "/api/v1/sign-in/check", "Has the code been typed in yet?", why=THEIR_CODE),
+    Action(PERSON, "POST", "/api/v1/sign-out", "Sign out.", why=THEIR_BROWSER),
 
     # Looking.
     Action(LOOK, "GET", "/api/v1/projects", "List the projects.", agent="list_projects"),
@@ -83,7 +92,8 @@ ACTIONS = (
     Action(DECIDE, "POST", P + "merge", "Merge a change that is ready.", agent="merge", unless=(RISKY, ASKED_FOR, OUTSIDER)),
     Action(DECIDE, "POST", P + "send-back", "Send a change back, with a reason.", agent="send_back"),
     Action(DECIDE, "POST", P + "bin", "Reject a change, with a reason.", agent="reject"),
-    Action(DECIDE, "POST", P + "unbin", "Take something out of the bin.", agent="take_out_of_bin"),
+    Action(DECIDE, "POST", P + "unbin", "Take something out of the bin.", agent="take_out_of_bin",
+           unless=(RISKY, ASKED_FOR, OUTSIDER, OTHERS_WORDS)),      # (a change can be merged again, a request can be built: the cases of both)
     Action(PERSON, "POST", P + "my-requests/N/accept", "Merge what was built for one's own request.", why=ASKED_FOR),
     Action(PERSON, "POST", P + "go-ahead", "Give a waiting request the go-ahead.", why=OTHERS_WORDS),
     Action(PERSON, "POST", P + "release", "Release what is held.", why=HELD),

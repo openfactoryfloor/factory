@@ -400,7 +400,7 @@ A function only has an address once it is there, and the app must be told its ad
 - **`--sign-in-auto on`** (on `create`, with `--secret`; or `update NAME --sign-in-auto on|off`) sets `FACTORY_SIGN_IN_AUTO=on`: somebody who arrives with no sign-in is taken to GitHub to sign in by itself, in place of being shown the button ([what it does and does not do](APP.md#signing-in-by-itself)). `off`, the default, is the setting taken away. Refused, before anything is changed, on a floor that signs people in with a code (it is one click it begins), for a version before 0.103.0 (an older one would ignore it and show the button), and with `--all`. Taking a floor's secret away while it is on is refused too, unless `--sign-in-auto off` is given with it: the floor would not start. The two sign-ins it can begin from one caller in ten minutes are counted in the table, once for all copies (`auto-caller/HASH`), as every other sign-in begun is (`caller/HASH`).
 - **`update NAME --measure-readings on|off`** sets or takes away `FACTORY_MEASURE_READINGS=1` on that one floor, and nothing else of its settings, which are not printed. On, the floor writes one line to its log for each reading, saying what the reading was made of and **naming the project read, private ones included** ([Measuring what a reading is made of](APP.md#githubs-hourly-allowance)). It is meant to be switched on briefly, to measure, and off again: `list` says "measuring readings" beside a floor that has it on, so that it is not forgotten. Never at `create`, and never with `--all`. A version before 0.143.0 ignores it.
 - **`update NAME --app-slug SLUG`** and **`--account ADDRESS`** set `FACTORY_APP_SLUG` and `FACTORY_ACCOUNT` on the floors named, and nothing else of their settings, which are not printed ([Every repository you can reach](APP.md)). Each is held to the app's own form before anything is asked (the tests keep the tool's rule and the app's in step): the slug is small letters, digits and single dashes, at most 100; the address is https, a name, no user name, password, query or fragment, printable ASCII, at most 500 characters. `--no-app-slug`, `--no-account`, or an empty value, takes each away. `list` shows `app SLUG` and `sets up at ADDRESS` beside a floor that has them. Never at `create`, and never with `--all`.
-- **`update`** changes the version, whether a named floor decides, its projects, its secret, its theme, whether it signs people in by itself, which key it locks with, or (on a floor that [serves the records](#making-such-a-floor-on-lambda)) its `--not-served-link`, and nothing else: every other setting is read from the function and sent back as it was. It never changes a floor from one kind to the other. A secret's leave is given before the setting and taken away after it. Updating signs nobody out, since sessions are in the table: **except a change of key**, which signs everybody on that floor out once ([below](#one-key-for-every-floor)).
+- **`update`** changes the version, whether a named floor decides, its projects, its secret, its theme, whether it signs people in by itself, which key it locks with, or (on a floor that [serves the records](#making-such-a-floor-on-lambda)) its `--not-served-link`, and nothing else: every other setting is read from the function and sent back as it was. Only `--projects` changes a floor's kind ([below](#moving-a-floor-to-the-records-and-back)). A secret's leave is given before the setting and taken away after it. Updating signs nobody out, since sessions are in the table: **except a change of key**, which signs everybody on that floor out once ([below](#one-key-for-every-floor)).
 - **`list`** shows each floor's version, whether it is running (`unfinished`: made, and not yet public; `behind`: at an address of its own, finished, and the name still leads elsewhere, [until `switch`](#switch); `asleep`: unused for weeks, and woken by the next request), whether it decides, how people sign in, whether it locks with the shared key or one of its own, its address and its projects (or "the projects kept as records in its store"), with "signs in by itself" after them when it does; and then which floors share the one key.
 - **`delete NAME`** removes the address, the function and the role. It **leaves, and says so**: the table, the floor's folder of the bucket, the key and the log group. They hold what was kept, and a key cannot be brought back. The shared key is left too, and when the floor taken away was the last that locked with it, that is said, with what the key goes on costing. Nothing is ever removed that this tool did not make.
 - **`cost NAME`** reads the function's own figures from CloudWatch (requests, time, how many were turned away, the table's read and write units, bytes of log, and for an address of its own the API's requests) and prints what they come to at list prices, for the days asked and as a month of the same. A shared key is one key: its dollar is divided among the floors that lock with it, and the line says among how many and which.
@@ -940,13 +940,36 @@ python3 hosting/aws_serverless.py writer shop > shop-writer-policy.json
 | Command | What it does |
 |---|---|
 | `update --repo` | Refused before anything is changed: repositories beside the setting would stop the floor from starting. Add and remove its projects as records (below) |
-| `update --projects store` | On a floor given its projects: refused, as above. On a floor that serves the records: nothing to change |
+| `update --projects store` / `list` | Moves a floor from one kind to the other ([below](#moving-a-floor-to-the-records-and-back)) |
 | `update` with neither | Keeps the floor as it is: `FACTORY_PROJECTS` and `FACTORY_NOT_SERVED_LINK` are kept, and no repository is added. `--version`, `--decide`, `--secret`, `--theme`, `--shared-key` and `--own-key` work as on any floor, but a version before 0.99.0 is refused |
 | `list` | Says "the projects kept as records in its store" where a floor given its projects lists them |
 | `delete` | As for any floor. It says that the table it leaves also holds the floor's records, which do not lapse unless they were put with a lease: a floor made again by this name, at the same address, serves them again; at another address it does not see them |
 | `switch`, `cost` | As for any floor |
 | `image` | Takes no floor: the same image serves both kinds |
 | `writer` | Below. Refused on a floor given its projects, which reads no record, and on a floor whose address (`FACTORY_HOSTED`) has a port, such as `https://floor.example.com:8443`: the app takes one, but this tool reads only a name, and prints nothing for it |
+
+#### Moving a floor to the records, and back
+
+In place: the address, the sign-ins and the table stay.
+
+```
+python3 hosting/aws_serverless.py update shop --projects store --plan
+python3 hosting/aws_serverless.py update shop --projects store --records-checked
+```
+
+1. `--plan` changes nothing. It prints the commands to run, with your own access: one puts and shows each project's record, one copies its history. The tool can do neither itself.
+2. When every project "is served", run the second. It changes the function's settings, once. Without `--records-checked` it is refused: a project with no record would not be served.
+
+**The copy is optional.** Without it the floor loses steps older than about a week, and its first reading is a full one. Copy before the move: after it, a copy replaces what the floor has added.
+
+| Kept by | One project | Several |
+|---|---|---|
+| a list | `NAME/OWNER__REPO.history.json` | `NAME/owner/repo/history.json` |
+| the records | `NAME/owner/repo/NUMBER/history.json` | the same |
+
+(`cost.json` goes beside it, named the same way.)
+
+**Back:** `update shop --projects list --repo OWNER/REPO [--repo …]`, naming every project. The records stay, unread. Every project is then shown, and may be decided on where the floor decides, whatever its record said. `--not-served-link` and `--github-news` are taken away with it, since a list has neither. History added since the move is not read unless it is copied back: `--plan` prints how.
 
 **Giving something else leave to add and remove projects: `writer NAME`.** It prints, and only prints, an IAM policy: nothing is made or attached, and the tool's list of what it may ask of AWS is unchanged. It asks AWS for the account and for the function's settings (the floor's address), and the `aws` command for the region. The document alone goes to standard output, so it can be piped or saved; what it is goes to standard error. Give it, in IAM, to whatever is to add and remove the floor's projects (a role or a user of its own). For a floor called `shop` at its function URL it is:
 

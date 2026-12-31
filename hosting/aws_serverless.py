@@ -14,6 +14,8 @@ bucket, its keys, its images and its rules.
     python3 hosting/aws_serverless.py create shop --projects store [--not-served-link URL] --client-id Iv23... --version 0.99.0 [… as above]
     python3 hosting/aws_serverless.py switch shop --zone ZONE [--was VALUE] [--plan]
     python3 hosting/aws_serverless.py update [shop …|--all] [--version 0.75.0] [--decide on|off] [--repo …] [--secret NAME|none] [--theme NAME]
+    python3 hosting/aws_serverless.py update shop --projects store --plan|--records-checked
+    python3 hosting/aws_serverless.py update shop --projects list --repo OWNER/REPO [--repo …] [--plan]
     python3 hosting/aws_serverless.py update shop --not-served-link URL|none
     python3 hosting/aws_serverless.py update shop --sign-in-auto on|off
     python3 hosting/aws_serverless.py update shop --measure-readings on|off
@@ -84,9 +86,10 @@ hold what was kept, and a key cannot be brought back.
 A FLOOR THAT SERVES THE PROJECTS KEPT AS RECORDS IN ITS STORE (`create NAME --projects store`, in place of
 `--repo`): its function is given FACTORY_PROJECTS=store and no repository, and whoever runs the floor adds and
 removes projects while it runs, one record each (`.venv/bin/python -m factory.served`). Everything else is made as for any
-floor. A floor is never changed from one kind to the other: `update --repo` is refused on such a floor, and
-`update --projects store` on a floor given its projects. `writer NAME` prints, and only prints, the IAM policy that
-lets something else add and remove that floor's projects and nothing more.
+floor. `update --projects store` moves a floor given its projects to this kind, and `--projects list --repo …` moves it
+back (`move_projects`): one change of its settings each way. This tool reads and writes no record, so `--plan` prints the
+commands that do, and the move is refused without `--records-checked`. `writer NAME` prints, and only prints, the IAM
+policy that lets something else add and remove that floor's projects and nothing more.
 """
 from __future__ import annotations
 
@@ -1299,11 +1302,10 @@ def at_own_address_last(aws: Aws, name: str, host: str, zone: str, cert: str, fo
 
 
 def update(aws: Aws, names: list[str], everything: bool, version: str | None, decide: bool | None, repos: list[str] | None = None, secret=KEEP, key=KEEP, theme=KEEP,
-           link=KEEP, stored: bool = False, auto=KEEP, builders=KEEP, measure=KEEP, slug=KEEP, setup_page=KEEP, told=KEEP, often=KEEP) -> int:
+           link=KEEP, auto=KEEP, builders=KEEP, measure=KEEP, slug=KEEP, setup_page=KEEP, told=KEEP, often=KEEP) -> int:
     """`key`: "shared" or "own", to move the floors named from the key they lock with to the other kind. `theme`:
     the floor's own theme (the one its version has without the setting: the setting taken away). `link`: FACTORY_NOT_SERVED_LINK, on a floor that serves
-    the records only (None: taken away). `stored` (`--projects store`): only ever says what such a floor is already;
-    a floor given its projects is never changed into one, and `repos` is refused on one. `auto`: True or False to
+    the records only (None: taken away); `repos` is refused on one. (`move_projects` is what changes a floor's kind.) `auto`: True or False to
     have the floor sign people in by itself (FACTORY_SIGN_IN_AUTO=on), or not; only on one that signs in by one click.
     `builders`: the builder commits its Request page may trust (FACTORY_BUILDER_COMMITS), as builders_fit gives them,
     or None to take the setting away. `measure`: True or False to have the floor write each reading's log line
@@ -1311,7 +1313,7 @@ def update(aws: Aws, names: list[str], everything: bool, version: str | None, de
     FACTORY_ACCOUNT, each held to the app's form, or None to take it away; for floors named, never --all. `told`, `often`:
     True or False for FACTORY_GITHUB_NEWS and FACTORY_CHECK_OFTEN (True refused for now), on a floor that serves the records. Left out
     (KEEP), the floor keeps what it has, whatever else changes."""
-    if version is None and decide is None and repos is None and secret is KEEP and key is KEEP and theme is KEEP and link is KEEP and not stored and auto is KEEP and builders is KEEP and measure is KEEP and slug is KEEP and setup_page is KEEP and told is KEEP and often is KEEP:
+    if version is None and decide is None and repos is None and secret is KEEP and key is KEEP and theme is KEEP and link is KEEP and auto is KEEP and builders is KEEP and measure is KEEP and slug is KEEP and setup_page is KEEP and told is KEEP and often is KEEP:
         raise Stop("Update what? Give --version, --decide on|off, --repo, --secret, --shared-key, --own-key, --theme, --not-served-link, --sign-in-auto on|off, --builder-commits, "
                    "--measure-readings on|off, --app-slug, --account, --github-news on|off or --check-often off.")
     if often is True:
@@ -1351,14 +1353,11 @@ def update(aws: Aws, names: list[str], everything: bool, version: str | None, de
             raise Stop(f"{one['name']} has no address yet: it was stopped part-way through being made. Nothing was changed: finish it with `create` and the same words first.")
         if theme is not KEEP:
             floor.theme_fits(theme, version or one["version"], one["name"])
-        # A floor keeps its kind. Refused here, before anything of any floor named is changed.
+        # A floor keeps its kind here (`move_projects` changes it). Refused before anything of any floor named is changed.
         if one["stored"] and repos is not None:
             raise Stop(f"{one['name']} serves {STORED_WORDS} (FACTORY_PROJECTS), so it is given no projects at start: --repo would put repositories beside that setting, and the floor "
                        "would refuse to start. Nothing was changed. To add a project, put its record; to take one away, remove it: .venv/bin/python -m factory.served put|remove OWNER/REPO "
-                       f"(docs/SERVERLESS.md). This tool does not change a floor from one kind to the other in this version: a new floor, by another name, made with --repo, is the way.")
-        if stored and not one["stored"]:
-            raise Stop(f"{one['name']} serves the projects it was given ({', '.join(one['repos'])}). Nothing was changed: this tool does not change a floor from serving the projects "
-                       f"given with --repo to serving {STORED_WORDS}, or back, in this version. A new floor, by another name, made with --projects store, is the way.")
+                       f"(docs/SERVERLESS.md). To have it serve a list again, give --projects list with --repo.")
         if link is not KEEP and not one["stored"]:
             raise Stop(f"{one['name']} serves the projects it was given, and --not-served-link is only for a floor that serves {STORED_WORDS} (the app refuses to start with it otherwise). "
                        "Nothing was changed.")
@@ -1505,6 +1504,99 @@ def update(aws: Aws, names: list[str], everything: bool, version: str | None, de
                                                                     + (", which its role may use only for its own address" if moving else ", as before; its leave was written again, for its own address")])])
                 + ("." + " EVERYBODY ON THIS FLOOR SIGNS IN AGAIN, ONCE: what the key it had locked does not open with the new one, so the sessions kept are dropped as their cookies come back."
                    + old_key_words(aws, name, had_key, kinds[name], shared_key) if moving else ". Nobody was signed out: sessions are in its table."))
+    return 0
+
+
+def kept_paths(name: str, repos: list[str], repo: str) -> tuple[str, str]:
+    """Where a floor given its projects keeps one's history and last cost report, in the bucket (factory/app.py's build:
+    one project by its name whole; each of several in a folder of its own, in small letters)."""
+    start = f"{name}/{repo.replace('/', '__')}." if len(repos) == 1 else f"{name}/{repo.lower()}/"
+    return start + "history.json", start + "cost.json"
+
+
+def record_steps(name: str, repos: list[str], address: str, decide: bool, account: str, region: str, back: bool = False) -> list[str]:
+    """The commands a person runs with their own access, ready to paste: this tool can read or write neither a record nor
+    an object (ASKS). `back`: only the copies, from the records' folders to the list's."""
+    lines, bucket = [f"export AWS_REGION={region}"], f"s3://{floor.bucket_name(account)}/"
+    for repo in repos:
+        number = f"n=$(gh api repos/{repo} --jq .id)"
+        if not back:
+            served = f".venv/bin/python -m factory.served --store dynamodb://{table_name(name)} --hosted {address}"
+            lines.append(f"{number} && {served} put {repo} --repo \"$n\" --show always{' --decide' if decide else ''} && {served} show {repo}")
+        copies = []
+        for old in kept_paths(name, repos, repo):
+            new = f"{name}/{repo.lower()}/$n/" + ("history.json" if old.endswith("history.json") else "cost.json")
+            copies.append("aws s3 cp " + " ".join(f'"{bucket}{path}"' for path in ((new, old) if back else (old, new))))
+        lines.append(f"{number} && {{ {'; '.join(copies)}; }}")
+    return lines
+
+
+def move_projects(aws: Aws, name: str, to: str, repos: list[str] | None, checked: bool, plan: bool) -> int:
+    """Change a floor, in place, from the projects it was given to the records in its store (`to`: "store"), or back
+    ("list", with `repos`): one change of its settings, and nothing else of it. Everything that can be refused is asked
+    first. It reads no record: `checked` is the person's word that each was put and shown (`--records-checked`), and
+    `plan` prints the commands for that and changes nothing. No setting's value is said but the floor's address and projects."""
+    one = function_there(aws, name)
+    if one is None:
+        raise Stop(f"No such floor: {name}")
+    if one["state"] not in ("Active", "Inactive") or one["updating"] != "Successful":
+        raise Stop(f"{name} is {one['state'].lower()}, and its last change is {one['updating'].lower()}: nothing was changed. Try again when it is ready.")
+    if to == STORED:
+        stored_fits(one["version"], name)
+    if one["stored"] == (to == STORED):
+        if repos and [r.lower() for r in repos] != [r.lower() for r in one["repos"]]:
+            raise Stop(f"{name} already serves a list. Nothing was changed: give --repo without --projects to change it.")
+        aws.say(f"{name}: already so, left alone.")
+        return 0
+    account, region, env = aws.account(), aws.region(), dict(one["env"])
+    absent = [setting for setting in ("FACTORY_HOSTED", "FACTORY_SIGN_IN", "FACTORY_STORE", "FACTORY_KEEP", floor.KEY_VAR) if not env.get(setting)]
+    if absent:
+        raise Stop(f"{name} has no {', '.join(absent)}, which a floor that serves {STORED_WORDS} needs. Nothing was changed.")
+    # Its role's leave is for this table and this folder, whole: so it holds for both kinds, and only while these are what the floor uses.
+    if env["FACTORY_STORE"] != f"dynamodb://{table_name(name)}" or env["FACTORY_KEEP"].rstrip("/") != f"s3://{floor.bucket_name(account)}/{name}" or not floor.ADDRESS.fullmatch(env["FACTORY_HOSTED"]):
+        raise Stop(f"{name}'s address, store or kept place is not as this tool gives it, so it cannot tell where the records go. Nothing was changed.")
+    role = role_there(aws, name, account) if one["role"] == role_name(name) else None
+    if role is None or not {TABLE_LEAVE, floor.FOLDER_LEAVE} <= set(role["inline"]):
+        raise Stop(f"{name}'s role is not the one this tool makes ({role_name(name)}), with leave to use its table and its folder. Nothing was changed.")
+    not_ours(name, one["others"])
+    dropped = []
+    if to == STORED:
+        repos = floor.checked_repos(one["repos"])
+        if not repos:
+            raise Stop(f"{name} names no project. Nothing was changed.")
+        env.pop("GITHUB_REPOSITORY", None)
+        env.pop("GITHUB_REPOSITORIES", None)
+        env[PROJECTS] = STORED
+    else:
+        dropped = [setting for setting in (LINK, NEWS, OFTEN) if env.pop(setting, None) is not None]      # the app refuses to start with these on a list
+        env.pop(PROJECTS)
+        floor.set_repos(env, repos)
+    also = f" It also loses {', '.join(dropped)}, which only the records' kind has." if dropped else ""
+    if plan:
+        aws.say(f"{name}: {', '.join(repos)}. NOTHING WAS CHANGED.")
+        if to == STORED:
+            aws.say("1. Run these, from a copy of Open Factory Floor. Each project must say \"is served\". The `aws s3 cp` lines are optional: they keep its history and last cost report. A file that is not there is no matter.")
+        else:
+            aws.say("1. To keep the history added since the move, run these. A file that is not there is no matter.")
+        for line in record_steps(name, repos, env["FACTORY_HOSTED"].rstrip("/"), one["decide"], account, region, back=to != STORED):
+            aws.say("   " + line)
+        aws.say("2. Then: python3 hosting/aws_serverless.py update " + name + (" --projects store --records-checked" if to == STORED else " --projects list " + " ".join(f"--repo {r}" for r in repos)))
+        if also:
+            aws.say("  " + also)
+        return 0
+    if to == STORED and not checked:
+        raise Stop(f"Each project needs its record first, or {name} would stop serving it. Nothing was changed. `update {name} --projects store --plan` prints the commands; "
+                   "when every record shows, run this again with --records-checked.")
+    try:
+        aws("lambda", "update-function-configuration", "--function-name", function_name(name), "--environment", json.dumps({"Variables": env}))
+    except Stop as e:                                    # only the kind of failure: what `aws` says of the words it was given could hold a setting's value
+        kind = re.search(r"failed: An error occurred \(([A-Za-z]{1,60})\)", str(e))
+        raise Stop(f"AWS did not take {name}'s new settings ({kind.group(1) if kind else 'no reason it gives in one word'}). `list` shows what it serves.") from None
+    wait_ready(aws, name)
+    if NEWS in dropped:                                  # only once the floor no longer reads it
+        aws("iam", "delete-role-policy", "--role-name", role_name(name), "--policy-name", NEWS_LEAVE, missing=("NoSuchEntity",))
+    undo = f" Back: update {name} --projects list " + " ".join(f"--repo {r}" for r in repos)
+    aws.say(f"{name}: now serves {STORED_WORDS if to == STORED else ', '.join(repos)}. Nobody was signed out." + (undo if to == STORED else " Its records were left.") + also)
     return 0
 
 
@@ -1964,7 +2056,10 @@ def main(argv: list[str] | None = None, aws: Aws | None = None) -> int:
     up.add_argument("--repo", action="append", help="OWNER/REPO; the floor's projects become exactly the ones given")
     up.add_argument("--secret", help="the name or ARN of a Secrets Manager secret, or `none` to take it away")
     up.add_argument("--theme", help="the floor's own theme: its colours and fonts, for everybody who has not chosen another for themselves")
-    up.add_argument("--projects", choices=(STORED,), help="refused on a floor given its projects: a floor is not changed from one kind to the other. On a floor that serves the records, nothing to change")
+    up.add_argument("--projects", choices=(STORED, "list"), help="move one floor, by itself: `store`, to the projects kept as records in its store (first --plan, then --records-checked); "
+                    "`list`, back to the ones given with --repo")
+    up.add_argument("--records-checked", action="store_true", help="with --projects store: every project's record was put and shown, as --plan says")
+    up.add_argument("--plan", action="store_true", help="with --projects: print what to run, and change nothing")
     up.add_argument("--not-served-link", metavar="URL", help="on a floor that serves the projects kept as records: the https address of a page saying how to have a project served there, or `none` to take it away")
     up.add_argument("--sign-in-auto", choices=("on", "off"), help="on a floor that signs people in with one click: `on` begins that sign-in by itself when a person arrives with "
                     "no sign-in; `off` shows the button again. Needs version " + AUTO_SINCE + " or later")
@@ -2021,8 +2116,20 @@ def main(argv: list[str] | None = None, aws: Aws | None = None) -> int:
         if args.what == "update":
             if args.all and args.names:
                 raise Stop("Name floors, or give --all: not both.")
-            if args.repo and args.projects:
+            if args.repo and args.projects == STORED:
                 raise Stop("A floor serves the projects given with --repo, or the projects kept as records in its store: not both. Nothing was changed.")
+            if args.projects:
+                if args.all or len(args.names) != 1:
+                    raise Stop("--projects moves one floor: name that floor, and only that one.")
+                if not floor.NAME.fullmatch(args.names[0]):
+                    raise Stop("A floor's name is lower-case letters, digits and dashes, starting with a letter.")
+                if any(value not in (None, False) for key, value in vars(args).items() if key not in ("what", "names", "projects", "repo", "records_checked", "plan")):
+                    raise Stop("--projects goes by itself: make any other change in an update of its own. Nothing was changed.")
+                if args.projects == "list" and (args.records_checked or not args.repo):
+                    raise Stop("--projects list goes with --repo OWNER/REPO, once for each project, and not with --records-checked. Nothing was changed.")
+                return move_projects(aws, args.names[0], args.projects, floor.checked_repos(args.repo) if args.repo else None, args.records_checked, args.plan)
+            if args.plan or args.records_checked:
+                raise Stop("--plan and --records-checked go with --projects. Nothing was changed.")
             if args.not_served_link not in (None, "none") and not link_fits(args.not_served_link):
                 raise Stop(LINK_WORDS + " `--not-served-link none` takes the link away. Nothing was changed.")
             given = KEEP if args.builder_commits is None else None if args.builder_commits == "none" else builders_fit(args.builder_commits)
@@ -2031,7 +2138,7 @@ def main(argv: list[str] | None = None, aws: Aws | None = None) -> int:
             return update(aws, args.names, args.all, args.version, None if args.decide is None else args.decide == "on", floor.checked_repos(args.repo) if args.repo else None,
                           KEEP if args.secret is None else None if args.secret == "none" else args.secret, "shared" if args.shared_key else "own" if args.own_key else KEEP,
                           KEEP if args.theme is None else floor.checked_theme(args.theme), KEEP if args.not_served_link is None else None if args.not_served_link == "none" else args.not_served_link,
-                          args.projects == STORED, KEEP if args.sign_in_auto is None else args.sign_in_auto == "on", given,
+                          KEEP if args.sign_in_auto is None else args.sign_in_auto == "on", given,
                           KEEP if args.measure_readings is None else args.measure_readings == "on",
                           None if args.no_app_slug or args.app_slug == "" else KEEP if args.app_slug is None else args.app_slug,
                           None if args.no_account or args.account == "" else KEEP if args.account is None else args.account,

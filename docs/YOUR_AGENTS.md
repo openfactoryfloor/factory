@@ -26,7 +26,7 @@ It cannot ask for work, merge, reject, release or give a go-ahead. When somethin
 
 **What it reads goes to whoever makes it.** If your project is private, that is private work going to them.
 
-**It may use a tenth of your GitHub allowance: 500 questions in any hour**, for all your agents together, however many there are and however often they ask. GitHub gives you 5,000 for everything you do. Past the tenth an agent is told when to ask again, and your own page goes on. (It holds from 0.158.1.)
+**It may use a tenth of your GitHub allowance: 500 questions in any hour**, for all your agents together, however many there are and however often they ask. GitHub gives you 5,000 for everything you do. Past the tenth an agent is told when to ask again, and your own page goes on. (From 0.159.0; from 0.159.1 also where the clocks of the floor's copies differ by a few minutes.)
 
 **So what it is told may be older than your page.** It is given the newest reading there is, yours included. When that is old, one is made for it: five minutes after the last at the soonest, and later when the last one was dear. A project too big for the tenth is read for it only when you open its page. It never has the cost worked out: it is given what the page last showed.
 
@@ -91,23 +91,24 @@ No new table, key or permission is needed. Every other `update` goes on as befor
 
 On a floor that does not matter first, then on your own. `HOST` is the floor's address (`https://…`).
 
-**Before.** The privacy notice people see says what an agent is given. The floor is on 0.158.1 or later. Then keep a copy of the limits, before step 2:
+**Before.** The privacy notice people see says what an agent is given. The floor is on 0.159.1 or later. Then keep a copy of the limits, and of nothing else, before step 2:
 
 ```
 API=$(aws apigatewayv2 get-apis --query "Items[?Name=='factory-floor-NAME'].ApiId" --output text)
-aws apigatewayv2 get-stages --api-id $API > before.json
+limits() { aws apigatewayv2 get-stages --api-id $API --query 'Items[].{stage: StageName, auto: AutoDeploy, all: DefaultRouteSettings, routes: RouteSettings}'; }
+limits > before.json
 ```
 
 **After step 3**, only the two routes may differ. Anything but `SAME`: stop, and put the limits back.
 
 ```
-aws apigatewayv2 get-stages --api-id $API > after.json
-rest() { jq -S '.Items[] | .RouteSettings //= {} | del(.LastUpdatedDate, .DeploymentId, .LastDeploymentStatusMessage, .RouteSettings["POST /mcp"], .RouteSettings["GET /agent/{proxy+}"])' "$1"; }
-diff <(rest before.json) <(rest after.json) && echo SAME
+limits > after.json
+rest() { jq -S '.[] | .routes //= {} | del(.routes["POST /mcp"], .routes["GET /agent/{proxy+}"])' "$1"; }
+[ -n "$(rest before.json)" ] && diff <(rest before.json) <(rest after.json) && echo SAME
 aws apigatewayv2 get-stages --api-id $API --query 'Items[].keys(@)'      # no AccessLogSettings
 ```
 
-**After step 4**, `list` says `lets agents in` and no `LOOK AT THIS`. A made-up key is refused, as a header and in the address (401 twice), nothing can be sent to `/agent` (404), and a minute later no key is in the log (0). Look at the log again once a real agent has asked.
+**After step 4**, `list` says `lets agents in` and no `LOOK AT THIS`. A made-up key is refused, as a header and in the address (401 twice), nothing can be sent to `/agent` (404), and a minute later no key is in the log (0). Without its `--filter-pattern` the last command says more than 0: if not, it is not looking at the right log. Look again once a real agent has asked.
 
 ```
 FAKE=off_agent_$(printf 'A%.0s' {1..43})
@@ -123,14 +124,14 @@ aws logs filter-log-events --log-group-name /aws/lambda/factory-floor-NAME --sta
 - After you sign out, it still answers. After **Turn off**, its next question is refused.
 - **The next day**, more than eight hours after it was connected, it still answers: its GitHub access has been renewed by then.
 
-**Off, once, on the floor that does not matter.** `--agents off`, then the `off all` it prints. The agent gets 404, and no GitHub access is left in the store (0):
+**Off, once, on the floor that does not matter.** This counts the GitHub access kept for agents. While one is connected it says 1 or more: if it says 0, it is not looking at the right table.
 
 ```
-aws dynamodb scan --table-name factory-floor-NAME --select COUNT --filter-expression 'begins_with(#n, :p)' \
-    --expression-attribute-names '{"#n": "name"}' --expression-attribute-values '{":p": {"S": "agentpass/"}}' --query Count
+aws dynamodb scan --table-name factory-floor-NAME --select COUNT --filter-expression 'contains(#n, :p)' \
+    --expression-attribute-names '{"#n": "name"}' --expression-attribute-values '{":p": {"S": "|agentpass/"}}' --query Count
 ```
 
-Let agents in again: the old key is still refused.
+Then `--agents off`, and the `off all` it prints. The agent gets 404, and the count says 0. Let agents in again: the old key is still refused.
 
 **Before other people's agents**, three more, with a throwaway GitHub account: the next day's answer above; which token GitHub drops past ten in an hour; and that taking the app's access away at GitHub ends in one "connect again".
 

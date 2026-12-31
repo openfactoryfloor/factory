@@ -204,7 +204,7 @@ COPY_LEAVE = "keep-the-copy"
 # deliveries (made by hand: this tool does not make it) keeps the few fields of each that the page is drawn from in a table
 # of their own, and the floor compares them with what GitHub answers. This tool makes the table, gives the floor's role and
 # the receiver's one leave each on it, and sets both. `shadow` is refused unless the receiver is this floor's, runs a version
-# that has the feed, and is held to two copies at once (its limits are counted by each copy for itself). Both are given the
+# that has the feed, and is held to two copies at once (so that a flood starts no more, whoever it is from: what it keeps is counted in the table). Both are given the
 # list of accounts: only their projects have a feed, and a stored copy kept twelve months, whoever else is on the floor. THE RECEIVER'S IMAGE AND ITS COPIES ARE CHANGED BY HAND, by the commands this
 # prints. The receiver is also given the table of stored copies, with leave to DELETE there and nothing more (the owner's word, 31
 # December 2026): GitHub tells it, and nobody else, that a project was taken away. Off, the receiver stops first and keeps its leaves and
@@ -512,7 +512,7 @@ def feed_fits(aws: Aws, one: dict, version: str, feed: Feeding, copied, account:
         raise Stop(f"{feed.receiver} runs version {receiver['version']}, which does not delete the stored copy of a project that is taken away: that came with {RECEIVER_SINCE}. Nothing was changed. Move it first: "
                    f"aws lambda update-function-code --function-name {feed.receiver} --image-uri {one['image'].rsplit(':', 1)[0]}:{version}{SUFFIX}")
     if receiver["copies"] != RECEIVER_COPIES:
-        raise Stop(f"{feed.receiver} is held to {receiver['copies'] or 'no number of'} copies at once, and the feed's limits are counted by each copy for itself. Nothing was changed. Hold it to {RECEIVER_COPIES} first: "
+        raise Stop(f"{feed.receiver} is held to {receiver['copies'] or 'no number of'} copies at once, and a flood of deliveries would start as many as there are. Nothing was changed. Hold it to {RECEIVER_COPIES} first: "
                    f"aws lambda put-function-concurrency --function-name {feed.receiver} --reserved-concurrent-executions {RECEIVER_COPIES}")
     if receiver["seconds"] < RECEIVER_SECONDS:
         raise Stop(f"{feed.receiver} may run for {receiver['seconds']} seconds, and what an account of many projects takes away may take longer to delete. Nothing was changed. Give it {RECEIVER_SECONDS} first: "

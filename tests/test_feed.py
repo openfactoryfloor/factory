@@ -383,7 +383,7 @@ class ItsForm(unittest.TestCase):
         self.assertNotIn(SECRET, json.dumps(item))
         self.assertNotIn("@", json.dumps(item))
         self.assertEqual(set(item), {"of", "rows", "needs", "told", "missed", "minute", "hour"})
-        self.assertEqual(set(self.fed(floor)), {"fed/1", "watched/1"})
+        self.assertEqual(set(self.fed(floor)), {"fed/1", "watched/1", f"counted/{INSTALLATION}"})
         for row in item["rows"]:
             found.setdefault(row["kind"], set()).update(tc.named({name: v for name, v in row.items() if name not in ("i", "commits")}) | ({"commits"} if "commits" in row else set()))
         self.assertEqual(next(row for row in item["rows"] if row["kind"] == "merged")["commits"], [["b" * 40, "(#100)"]])
@@ -506,19 +506,85 @@ class Floods(unittest.TestCase):
                 self.at[0] += 60
                 kept += self.send(10)
             self.assertEqual(kept, 60)
-            self.assertEqual(self.taking.counted[INSTALLATION][1], 211)
+            taken = self.table.get(f"counted/{INSTALLATION}").value["taken"]
+            self.assertEqual(sum(n for _, n in taken) - self.taking.held[INSTALLATION][0], 211)
             self.log.clear()
             self.assertEqual(self.send(20, number=2), 6)
             self.at[0] += 60
             self.assertEqual(self.send(20, number=2), 0)
             self.assertIn(f"feed: request: {feed.INSTALLATION}", self.log)
-            self.at[0] += 3600
+            self.at[0] += 3600 + feed.HOLD + 60
             self.assertEqual(self.send(1, number=2), 1)
+
+    def test_the_installations_share_is_one_for_every_copy_of_the_receiver_in_any_hour(self):
+        """[R3] Played: up to six copies at once, some ending with what they took unused, a hundred repositories, three hours."""
+        sure, sent = random.Random(5), []
+        with mock.patch.multiple(feed, FOR_ONE=300), mock.patch.object(feed, "leave", lambda *a: sent.append(self.at[0]) or feed.KEPT):
+            new = lambda: feed.Taking(self.table, (INSTALLATION,), (ACCOUNT,), lambda line: None)      # noqa: E731
+            copies = [new() for _ in range(6)]
+            for turn in range(3600):
+                at = sure.randrange(6)
+                for _ in range(sure.randrange(1, 4)):
+                    copies[at].take(*request(self.busy, 11), sure.randrange(1, 100), self.at[0])
+                if turn % 200 == 199:
+                    copies[at] = new()
+                self.at[0] += 3
+        dearest = max(sum(1 for t in sent if since <= t < since + 3600) for since in sorted(set(sent)))
+        self.assertLessEqual(dearest, 300)
+        self.assertGreater(dearest, 300 - 6 * feed.BLOCK)      # (at most a block a copy lies unused)
+
+    def test_a_quiet_installation_is_not_held_to_what_was_taken_and_not_used(self):
+        for _ in range(300):                             # one delivery in 61 seconds, for five hours
+            self.at[0] += 61
+            self.assertTrue(self.taking._share(INSTALLATION, self.at[0]))
+        self.assertLessEqual(sum(n for _, n in self.table.get(f"counted/{INSTALLATION}").value["taken"]), 60 + feed.BLOCK)
+
+    def test_two_copies_that_take_at_the_same_moment_are_both_counted(self):
+        other = feed.Taking(self.table, (INSTALLATION,), (ACCOUNT,), self.log.append)
+        for step in ("put_new", "put_if"):
+            real, once = getattr(self.table, step), [True]
+
+            def meanwhile(name, *a, real=real, once=once, **k):
+                if once and name.startswith("counted/"):
+                    once.clear()
+                    self.assertTrue(other._share(INSTALLATION, self.at[0]))
+                return real(name, *a, **k)
+            before = sum(n for _, n in (self.table.get(f"counted/{INSTALLATION}") or store.Item({"taken": []}, None, None)).value["taken"])
+            with mock.patch.object(self.table, step, meanwhile):
+                self.assertTrue(self.taking._share(INSTALLATION, self.at[0]))
+            self.assertEqual((once, sum(n for _, n in self.table.get(f"counted/{INSTALLATION}").value["taken"]) - before), ([], 2 * feed.BLOCK - (2 * (feed.BLOCK - 1) if step == "put_if" else 0)))
+            self.at[0] += feed.HOLD
+
+    def test_what_goes_back_goes_back_once_even_when_the_write_was_made_and_not_answered(self):
+        self.taking._share(INSTALLATION, self.at[0])
+        self.at[0] += feed.HOLD
+        real = self.table.put_if
+
+        def lost(*a, **k):
+            real(*a, **k)
+            raise store.Unreachable("made up")
+        with mock.patch.object(self.table, "put_if", lost):
+            self.assertRaises(store.Unreachable, self.taking._share, INSTALLATION, self.at[0])
+        self.taking._share(INSTALLATION, self.at[0])
+        self.assertEqual(sum(n for _, n in self.table.get(f"counted/{INSTALLATION}").value["taken"]), 1 + 2 * feed.BLOCK)
+
+    def test_when_it_cannot_be_counted_nothing_is_kept_and_a_flood_past_it_asks_the_table_once_a_minute(self):
+        with mock.patch.object(self.table, "get", side_effect=store.Unreachable("made up")):
+            self.assertEqual((self.send(), self.log), (0, [f"feed: request: {feed.DOWN}"]))
+        self.assertFalse(self.table.there(feed.key(1)))
+        self.table.put(f"counted/{INSTALLATION}", {"taken": [["x", 1], [int(self.at[0] // 60), feed.FOR_ONE], 7]})      # (what is not of its form is not counted)
+        asked = []
+        real = self.table.get
+        with mock.patch.object(self.table, "get", lambda name: asked.append(name) or real(name)):
+            self.assertEqual((self.send(40), asked), (0, [f"counted/{INSTALLATION}"]))
+        self.assertEqual(self.table.held[f"counted/{INSTALLATION}"]["until"], self.at[0] + 7200)
 
     def test_what_is_past_the_limit_is_paid_for_at_most_once_in_ten_minutes(self):
         self.send(100)
-        with mock.patch.object(store.Memory, "put_if", side_effect=AssertionError("written")), mock.patch.object(store.Memory, "put_new", side_effect=AssertionError("written")):
+        real, written = self.table._write, []
+        with mock.patch.object(self.table, "_write", lambda name, *a: written.append(name) or real(name, *a)):
             self.assertEqual(self.send(500), 0)
+        self.assertEqual(written, [f"counted/{INSTALLATION}"] * (500 // feed.BLOCK))      # nothing of the project's; and the installation's share, once in so many
         self.assertIsNotNone(self.table.get(feed.key(1)).value["missed"])
 
     def test_nothing_is_made_of_one_that_is_not_kept(self):
@@ -668,7 +734,8 @@ class Receiver(ev.Endpoint):
         return self.door.take("POST", ev.headers_for(header, body, n=self.n), body)
 
     def there(self):
-        return sorted(self.fed.held)
+        """What the feed's table holds of a repository. (Beside it: how much of the installation's hour is taken, which is of none.)"""
+        return sorted(name for name in self.fed.held if not name.startswith("counted/"))
 
 
 class AtTheDoor(unittest.TestCase):
@@ -870,12 +937,12 @@ class AtTheDoor(unittest.TestCase):
 
         def get(name):
             asked.append(name)
-            if len(asked) == 3:
+            if len(asked) == 4:                          # (the first is of the installation's share)
                 raise store.Unreachable("made up")
             return real(name)
         with mock.patch.object(floor.fed, "get", get):
             self.assertEqual(floor.comes(*change(self.busy, 104)), 202)      # (the marks are as they were)
-        self.assertEqual((asked[2], floor.there()), (feed.watched(ev.NUMBER), [feed.watched(ev.NUMBER)]))
+        self.assertEqual((asked[3], floor.there()), (feed.watched(ev.NUMBER), [feed.watched(ev.NUMBER)]))
         self.assertIn(f"feed: change: {feed.DOWN}", floor.said)
 
     def test_what_may_not_be_shown_is_never_written_and_then_taken_out(self):
@@ -912,18 +979,18 @@ class AtTheDoor(unittest.TestCase):
             floor = Floor()
             floor.reading()
             floor.comes(*change(floor.busy, 104))
-            self.assertEqual((floor.table.get(tc.KEY).until - floor.clock(), sorted(floor.fed_.held)), (365 * 86_400, ["fed/1", "watched/1"]))
+            self.assertEqual((floor.table.get(tc.KEY).until - floor.clock(), sorted(floor.fed_.held)), (365 * 86_400, [f"counted/{INSTALLATION}", "fed/1", "watched/1"]))
             if leaves == "the list":                     # (a setting changed: the next server's)
                 floor.room.copies.feed = feed.Feed(floor.fed_, floor.clock, (9002,))
             else:                                        # moved to another account, or GitHub does not say whose it is in a number
                 floor.busy.repo["owner"] = {"the repository": {"id": 9002}, "a word": {"id": str(ACCOUNT)}, "unsaid": None}[leaves]
                 floor.projects.kept.pop((mb.SHOP, "access"))
             floor.reading(301)
-            self.assertEqual(sorted(floor.fed_.held), [], leaves)
+            self.assertEqual(sorted(floor.fed_.held), [f"counted/{INSTALLATION}"], leaves)      # (of no project, and gone by itself in two hours)
             floor.reading(301)                           # (the first of the two found nothing changed, and wrote nothing)
             self.assertEqual(floor.table.get(tc.KEY).until - floor.clock(), 14 * 86_400, leaves)
             floor.comes(*change(floor.busy, 104, title="Later"))      # (even while the receiver still has the older list)
-            self.assertEqual(sorted(floor.fed_.held), [])
+            self.assertEqual(sorted(floor.fed_.held), [f"counted/{INSTALLATION}"])
 
     def test_the_ceiling_ends_what_a_lost_message_left(self):
         """[R4] The message that it was taken away never came."""

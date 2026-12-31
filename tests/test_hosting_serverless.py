@@ -2072,6 +2072,60 @@ class MeasuringReadings(unittest.TestCase):
             run(Cloud(), "create", "shop", "--repo", "example/shop", "--client-id", "Iv23abcdefgh", "--measure-readings", "on")
 
 
+class ToldByGitHub(unittest.TestCase):
+    """`update NAME --github-news on|off` and `--check-often on|off` (FACTORY_GITHUB_NEWS, FACTORY_CHECK_OFTEN, from
+    0.146.0): for floors named that serve the records, once the table of marks is there; one leave more for the
+    floor's role, to read that table alone, given before the setting and taken after it."""
+
+    INBOX = "factory-floor-shop-inbox"
+
+    def cloud(self, version="0.146.0", inbox=True):
+        cloud = stored(Cloud(images=("0.145.1-lambda", "0.146.0-lambda")), version=version)
+        if inbox:
+            cloud.tables[self.INBOX] = {"status": ["ACTIVE"], "keys": [{"AttributeName": "name", "KeyType": "HASH"}], "lapses": "until", "tags": []}
+        return cloud
+
+    def leaves(self, cloud):
+        return cloud.roles[FN + "-lambda"]["inline"]
+
+    def test_on_and_off(self):
+        cloud = self.cloud()
+        before, had = dict(env_of(cloud)), set(self.leaves(cloud))
+        code, said = run(cloud, "update", "shop", "--github-news", "on")
+        self.assertEqual((code, did(cloud)), (0, ["iam put-role-policy", "lambda update-function-configuration"]), said)
+        self.assertEqual(env_of(cloud), {**before, "FACTORY_GITHUB_NEWS": "dynamodb://" + self.INBOX})
+        self.assertEqual(self.leaves(cloud)["read-github-news"]["Statement"],
+                         [{"Effect": "Allow", "Action": "dynamodb:GetItem", "Resource": f"arn:aws:dynamodb:{REGION}:{ACCOUNT}:table/{self.INBOX}"}])
+        since = len(cloud.did)
+        code, said = run(cloud, "update", "shop", "--check-often", "on")
+        self.assertEqual((code, did(cloud, since)), (0, ["lambda update-function-configuration"]), said)
+        self.assertEqual(env_of(cloud)["FACTORY_CHECK_OFTEN"], "1")
+        listed = run(cloud, "list")[1]
+        self.assertIn("told by GitHub  checks often", listed)
+        self.assertEqual(run(cloud, "update", "shop", "--decide", "on")[0], 0)            # every other change keeps both, and is not refused for the leave
+        self.assertEqual((env_of(cloud)["FACTORY_CHECK_OFTEN"], env_of(cloud)["FACTORY_GITHUB_NEWS"]), ("1", "dynamodb://" + self.INBOX))
+        self.assertEqual(run(cloud, "update", "shop", "--decide", "off")[0], 0)
+        since = len(cloud.did)
+        code, said = run(cloud, "update", "shop", "--github-news", "off")                 # asking often goes with it
+        self.assertEqual((code, did(cloud, since)), (0, ["lambda update-function-configuration", "iam delete-role-policy"]), said)
+        self.assertEqual((env_of(cloud), set(self.leaves(cloud))), (before, had))
+        self.assertNotIn("told by GitHub", run(cloud, "list")[1])
+
+    def test_what_would_not_work_is_refused_before_anything_is_changed(self):
+        on = ("--github-news", "on")
+        for cloud, argv, words in ((self.cloud(inbox=False), ("shop", *on), f"There is no table {self.INBOX} yet"),
+                                   (self.cloud(version="0.145.1"), ("shop", *on), "that came with 0.146.0"),
+                                   (Cloud(images=("0.146.0-lambda",)).function(version="0.146.0"), ("shop", *on), "only for a floor that serves"),
+                                   (self.cloud(), ("shop", "--check-often", "on"), "goes with --github-news on"),
+                                   (self.cloud(), ("shop", "--github-news", "off", "--check-often", "on"), "goes with --github-news on"),
+                                   (self.cloud(), ("--all", *on), "for floors you name, never for --all."),
+                                   (self.cloud(), ("--all", "--check-often", "on"), "for floors you name, never for --all.")):
+            code, said = run(cloud, "update", *argv)
+            self.assertEqual((code, cloud.did), (2, []), (argv, said))
+            self.assertIn(words, said)
+        self.assertEqual(set(tool.LEAVES) & {tool.NEWS_LEAVE}, set())                     # `create` never gives it
+
+
 class TheListingsLinks(unittest.TestCase):
     """`update NAME --app-slug SLUG | --no-app-slug` and `--account ADDRESS | --no-account` (FACTORY_APP_SLUG,
     FACTORY_ACCOUNT, from 0.144.0): for floors named, never at create or for --all; each held to the app's own form;

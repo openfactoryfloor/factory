@@ -557,11 +557,16 @@ def kept_for(report, cost=None, quick: float = QUICK_SECONDS, quiet: float = QUI
             seconds = quick if idle <= 3600 else quiet if idle >= 86400 else KEPT_SECONDS
     except ValueError:
         pass
+    return float(max(seconds, afforded(cost)))
+
+
+def afforded(cost) -> float:
+    """The least time between one person's readings of one project, for what the last one cost them (READING_SHARE)."""
     paid = ((cost or {}).get("last_reading") or {}).get("paid") if isinstance(cost, dict) else None
     limit = ((cost or {}).get("allowance") or {}).get("limit") if isinstance(cost, dict) else None
     if type(paid) is int and paid > 0:
-        seconds = max(seconds, min(3600.0, paid * 3600 / (READING_SHARE * (limit if type(limit) is int and limit > 0 else 5000))))
-    return float(seconds)
+        return min(3600.0, paid * 3600 / (READING_SHARE * (limit if type(limit) is int and limit > 0 else 5000)))
+    return 0.0
 
 
 class Room:
@@ -987,8 +992,11 @@ class Projects:
     def _kept_for(self, project: str, report) -> float:
         """How long a reading is handed out again before the next ask has GitHub read again: the server's to
         decide, never the page's (kept_for). What the reading cost is this person's own last reading's."""
+        return kept_for(report, self._last_cost(project, report))
+
+    def _last_cost(self, project: str, report):
         own = (self.kept.get((project, "report")) or (None, None))[1]
-        return kept_for(report, (report or {}).get("github") if isinstance(report, dict) and report.get("github") else (own or {}).get("github") if isinstance(own, dict) else None)
+        return (report or {}).get("github") if isinstance(report, dict) and report.get("github") else (own or {}).get("github") if isinstance(own, dict) else None
 
     def version(self, project: str) -> dict:
         """Has this project changed? `version`: an opaque word for the reading this person would be shown now, which
@@ -3795,6 +3803,11 @@ def build(argv: list[str] | None = None, sharing: dict | None = None, proxied: b
     parser.add_argument("--projects", metavar="WHERE", default=os.environ.get("FACTORY_PROJECTS", ""), help="with --hosted, --sign-in and --store: `store`, to serve the "
                         "projects kept as records in the store (python3 -m factory.served), added and removed while the floor runs, in place of any given at start "
                         "(docs/SERVERLESS.md)")
+    parser.add_argument("--github-news", metavar="WHERE", default=os.environ.get("FACTORY_GITHUB_NEWS", ""), help="with --projects store: dynamodb://TABLE, the table where "
+                        "the function that takes GitHub's deliveries (factory/github_events.py) marks that something happened, so that an open page shows it sooner "
+                        "(docs/SERVERLESS.md; default: GitHub is only asked)")
+    parser.add_argument("--check-often", action="store_true", default=os.environ.get("FACTORY_CHECK_OFTEN", "") == "1", help="with --github-news: let a page in use ask this server "
+                        "every few seconds whether its project has changed, in place of every half minute")
     parser.add_argument("--not-served-link", metavar="URL", default=os.environ.get("FACTORY_NOT_SERVED_LINK", ""), help="with --projects store: the https address of a page "
                         "that says how to have a project served here, linked from what somebody none of whose projects is served is told (default: no link)")
     parser.add_argument("--app-slug", metavar="SLUG", default=os.environ.get("FACTORY_APP_SLUG", ""), help="with --sign-in: the GitHub App's slug, as in "
@@ -3915,6 +3928,20 @@ def build(argv: list[str] | None = None, sharing: dict | None = None, proxied: b
         except ValueError as e:
             print(f"{e} Nothing was started.", file=sys.stderr)
             return 2
+    told = None
+    if args.github_news:
+        if not by_records:
+            print("--github-news (or FACTORY_GITHUB_NEWS) goes with --projects store: only a project's record says which repository GitHub's deliveries are about. Nothing was started.", file=sys.stderr)
+            return 2
+        from . import news                               # noqa: PLC0415  loaded only by a server that is told what GitHub says
+        try:
+            told = news.News(shared_store.named(args.github_news, os.environ, space=site.host), often=args.check_often)
+        except ValueError:
+            print("--github-news (or FACTORY_GITHUB_NEWS) takes dynamodb://TABLE, in the region AWS_REGION says. Nothing was started.", file=sys.stderr)
+            return 2
+    elif args.check_often:
+        print("--check-often (or FACTORY_CHECK_OFTEN=1) goes with --github-news: without it there is nothing sooner to see. Nothing was started.", file=sys.stderr)
+        return 2
     # The GitHub App's client secret, for the one-click sign-in. From the environment alone (what is typed after a
     # command shows in the machine's list of what is running), taken out of it at once, and never printed.
     secret = os.environ.pop("FACTORY_SIGN_IN_SECRET", "")
@@ -4060,7 +4087,7 @@ def build(argv: list[str] | None = None, sharing: dict | None = None, proxied: b
         if table is not None:
             signins = shared.SignIns(args.sign_in, () if by_records else project if len(projects) == 1 else projects, table, locker, "https://" + site.host, deciding=args.decide,
                                      let_in=args.let_in, secret=secret, places=places, serving=serving, say=lambda text: print(f"The store: {text}", file=sys.stderr, flush=True),
-                                     **({"listed": True, "reaching": reaching} if by_records else {}), listing=listing, **(sharing or {}))
+                                     **({"listed": True, "reaching": reaching} if by_records else {}), **({"news": told} if told is not None else {}), listing=listing, **(sharing or {}))
             return handler(None, page, signins, site, shared.Callers(table), **({"door": intake.Door("", hosted=True)} if args.intake else {}), **how), signins
         if args.sign_in:
             signins = SignIns(args.sign_in, project if len(projects) == 1 else projects, args.decide, let_in=args.let_in if site.hosted else "", history=history, secret=secret,

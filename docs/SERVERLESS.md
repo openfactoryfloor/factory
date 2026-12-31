@@ -98,7 +98,7 @@ Every name begins with the floor's address and `|`. A HASH is a SHA-256. PROJECT
 | `caller/HASH` | Under a hash of a caller's address: the times they began a sign-in in the last ten minutes |
 | `auto-caller/HASH` | Only on a floor that [signs people in by itself](APP.md#signing-in-by-itself): the same, for the sign-ins it began by itself |
 | `usual` | How long the last sign-in was to last, and whether its token can be renewed |
-| `room/PROJECT` | Which reading is newest and which version of the history holds it; when somebody last decided; what is left to be done, with a hash of the session that asked; why the last cost report failed, and why each person's last reading failed (under a hash of their session), in the app's own words; when the cost report was made and what it cost to ask; hashes of the sessions that have just decided; and, on a copy that leaves its readings for later, when each such session's watch last had a reading made and how many it has had |
+| `room/PROJECT` | Which reading is newest and which version of the history holds it; on a floor [told by GitHub](#told-by-github), what that reading cost; when somebody last decided; what is left to be done, with a hash of the session that asked; why the last cost report failed, and why each person's last reading failed (under a hash of their session), in the app's own words; when the cost report was made and what it cost to ask; hashes of the sessions that have just decided; and, on a copy that leaves its readings for later, when each such session's watch last had a reading made and how many it has had |
 | `asked/PROJECT/HASH` | Under a hash of what was asked (which line, change or request): when, whether sending it had begun, and whether it was sent |
 | `turns/PROJECT` | A count |
 | `asking/HASH`, `renewing/HASH`, `acting/PROJECT`, `job/KIND/PROJECT` | Leases: a random word for the owner, and when it lapses |
@@ -990,6 +990,52 @@ On a floor that serves the records, for each project, in this order (the person 
 
 `remove` takes a project away again; `show` says what its record says. Removing the only project a signed-in person has here signs them out at their next listing, as [signing out](#serving-the-records-factory_projectsstore) says (within about five seconds of the removal, once the door asks GitHub afresh): so whoever runs a floor and tries `remove` on their own project, with no other project served to them, will be signed out, and is told at sign-in that none of their projects is served until it is put back.
 
+## Told by GitHub
+
+From 0.146.0, and off unless it is turned on. A floor [serving the records in its store](#serving-the-records-factory_projectsstore) can be told by GitHub when something happens, so that an open page shows it within seconds. **Nothing here has been run against a real GitHub or a real AWS yet**, only against made-up ones in the tests, and `hosting/aws_serverless.py` does not make the parts yet: they are made by hand, as below.
+
+**How it goes.** GitHub sends a delivery to `https://FLOOR/api/v1/github/events`. A small function of its own (`factory.github_events.handler`, in the floor's own image) checks it and leaves a mark in a table of its own: "something happened at this repository, at this time". The floor reads the mark when somebody's page asks whether their project has changed, and has GitHub read again, with that person's own access. With no mark, no table or no answer from it, the floor does what it does without any of this.
+
+**What is kept is three kinds of mark**, each for a day, and nothing of the delivery itself: no title, no name, no words, no address.
+
+| Name | What it holds |
+|---|---|
+| `news/NUMBER` | Under GitHub's number for the repository: when something last happened there |
+| `moved/NUMBER` | When something last happened that may change who can see it: the repository made private, moved or deleted, or the App taken off it. GitHub's yes to each person from before that no longer stands, and GitHub is asked again at their next request |
+| `seen/ID` | That this delivery has come and its marks were left, so that the same one sent again does nothing. One cut short is not remembered, and is taken whole when it is sent again |
+
+**What is refused and dropped**, in this order. Nothing is written before the last step.
+
+1. Anything over 2 MB, not a POST, sent by a browser, without GitHub's headers, or whose signature is not right for the exact bytes received: 400, always the same answer. The signature is compared in constant time, before anything is read.
+2. Anything from an installation of the GitHub App that is not on the floor's list. **The list is closed unless it is given**: missing, empty or mistyped, it lets nothing through, and there is no word for "all". What is dropped leaves one line in the log, "dropped: not on the list", and nothing else. Somebody else installing the App has a line of its own, "unlisted installation created", which also names nobody.
+3. What was sent for another App, what the floor has no use for, a repository the floor has no record of (by GitHub's number for it, not its name alone; one just renamed or moved is looked for under its old name as well), and a delivery that came before.
+
+Everything GitHub signed is answered 202, kept or dropped. The function answers 503 when a setting is missing or its table cannot be reached. GitHub does not send a delivery again by itself, so a lost one is made up for by the floor's own reading, five minutes later (up to fifteen for a project where nothing has happened for a day).
+
+**It decides nothing.** Every deciding press reads GitHub at that moment ([what is decided on](APP.md#what-is-decided-on)), and a mark never lets anybody in or keeps anybody out: it only has GitHub asked.
+
+**The function's settings.** The same `FACTORY_HOSTED` and `FACTORY_STORE` as the floor, and:
+
+| Setting | What it is |
+|---|---|
+| `FACTORY_GITHUB_NEWS` | `dynamodb://factory-floor-NAME-inbox`, the table of marks |
+| `FACTORY_GITHUB_APP` | The GitHub App's number (on its settings page: "App ID") |
+| `FACTORY_GITHUB_INSTALLATIONS` | The installations to listen to, by number, with commas between |
+| `FACTORY_GITHUB_SECRET_FROM` | The NAME of the webhook's secret in Secrets Manager, such as `factory-floor-NAME/github-webhook`. Never the secret itself. At least 32 characters |
+
+**Changing the secret.** Put the new one in Secrets Manager under the same name with `-next` after it, and have the function start afresh (any change of its settings does). It takes both. Give GitHub the new one, move it to the first name, take `-next` away, and have the function start afresh again.
+
+**Turning it on, by hand, in this order.** `NAME` is the floor's.
+
+1. The table `factory-floor-NAME-inbox`, of [the same shape](#turning-it-on) as the floor's own: a partition key called `name`, and time-to-live on `until`.
+2. The webhook's secret: at least 32 random characters, made by whoever runs the floor and put in Secrets Manager. It is not typed after a command.
+3. A role for the function that may do four things and no more: read that secret (and the same name with `-next`), read (`GetItem`) the floor's own table under `FLOOR-HOST|project/` only, read and add by name (`GetItem`, `PutItem`) in the inbox, and write its own log.
+4. The function, from the floor's image with `factory.github_events.handler` as its command: arm64, 256 MB, 10 seconds, 2 copies at most, its log kept 30 days, and the settings above.
+5. A route `POST /api/v1/github/events` on the floor's API leading to it, with a limit of its own (20 a second, 100 at once). `hosting/aws_serverless.py` does not know this route yet: until it does, `create` and `switch` refuse to touch a floor whose API has one. `update` and `list` work.
+6. On the GitHub App's page: the webhook's address and secret, "Active" ticked, and these events: pull request, pull request review, issues, issue comment, push, status, check suite, workflow run, repository.
+7. `python3 hosting/aws_serverless.py update NAME --github-news on`. The floor's role is given leave to read the inbox and nothing more. `off` puts all of it back.
+8. Once the route that answers "has this project changed?" has a limit of its own, `update NAME --check-often on`: a page in use then asks every few seconds in place of every half minute, which is what makes it seconds. Without it, up to half a minute.
+
 ## What comes next
 
 1. **Two floors sharing one key, on AWS itself**, with the list above in hand: that each role is held to its own address, and what KMS answers when it is not.
@@ -997,3 +1043,4 @@ On a floor that serves the records, for each project, in this order (the person 
 3. **The page sent compressed**, and a lighter answer for the asks made while a reading is being made.
 4. **An address of its own, on AWS itself**: one floor that does not matter, made with `--address` in a zone of its own, looked at with `curl --connect-to`, then an always-on floor's address taken over with `switch` and put back, with the list above in hand.
 5. **Sharing what is still each copy's own**, where it is worth it: the door's last yes (so that the grace is the same on every copy, and a new copy asks GitHub less), and GitHub's "has this changed?" answers for the shared reading.
+6. **[Told by GitHub](#told-by-github), the rest of it**: the hosting tool making the function, its table and its route; and the page drawn from what GitHub said, so that the first look after a while away waits for no reading.

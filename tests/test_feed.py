@@ -1149,6 +1149,15 @@ class Compared(unittest.TestCase):
         self.assertEqual(said([thing(5, 1)], [five], 4), ({"later": {"changes": 1}}, 0))
         self.assertEqual(said([five], [], None, [five], False), ({"untold": {"changes": 1}}, 0))        # GitHub took it away, and nobody said so
 
+    def test_the_numbers_of_what_was_behind_are_in_the_line(self):
+        floor = Floor()
+        floor.reading()
+        floor.at[0] += 90
+        floor.comes(*request(floor.busy, 12, title="GitHub does not say so yet", updated_at=floor.when()))
+        floor.busy.issues[11].update(title="Moves the list", updated_at=floor.when(5))
+        floor.reading(2)
+        self.assertRegex(floor.said[-1], r", behind [1-9]\d* \([a-z 0-9,]+\), .*; better \d+; behind 12[.;]")
+
     def test_what_happened_is_said_in_fixed_words(self):
         floor = Floor()
         floor.reading()
@@ -1225,7 +1234,7 @@ class Loaded(unittest.TestCase):
 
 class AddedUp(unittest.TestCase):
     """hosting/feed_count.py: the floor's lines, added up."""
-    LINE = "2026-03-10T08:00:0{} Feed of 1, {}: told 3 (change 2, request 1), rows 3, missed 0; same 2 (changes 1, requests 1), asked 0, later 0, behind 1 (request 1), untold 0, different 0; better 0; saw merged 1, old 2.\n"
+    LINE = "2026-03-10T08:00:0{} Feed of 1, {}: told 3 (change 2, request 1), rows 3, missed 0; same 2 (changes 1, requests 1), asked 0, later 0, behind 1 (request 1), untold 0, different 0; better 0; behind 11; saw merged 1, old 2.\n"
 
     def counted(self, text, *more):
         done = subprocess.run([sys.executable, str(ROOT / "hosting" / "feed_count.py"), *more], input=text, capture_output=True, text=True, timeout=60)
@@ -1239,10 +1248,11 @@ class AddedUp(unittest.TestCase):
         self.assertEqual((feed_count.KINDS, feed_count.OUTCOMES, feed_count.SAW), (tuple(feed.KINDS), feed.OUTCOMES, feed.SAW))
         self.assertEqual(set(feed_count.PLACES), {name for _, name in feed.PLACES} | {"other"})
         fed = feed.Fed(["example/shop", True], [], {}, dict.fromkeys(feed.KINDS, 2), 5.0)
-        written = feed.line(1, fed, {name: {"changes": 1, "tip": 2} for name in feed.OUTCOMES}, 4, True, dict.fromkeys(feed.SAW, 3))
+        written = feed.line(1, fed, {name: {"changes": 1, "tip": 2} for name in feed.OUTCOMES}, 4, True, dict.fromkeys(feed.SAW, 3), {107, 9})
         one = feed_count.read(written)
         self.assertEqual((one["told"], one["saw"], one["better"], one["missed"], one["whole"]), (fed.told, dict.fromkeys(feed.SAW, 3), 4, 1, True))
         self.assertEqual(one["by"], {name: {"all": 3, "changes": 1, "tip": 2} for name in feed.OUTCOMES})
+        self.assertEqual(one["late"], [9, 107])
         self.assertTrue(feed_count.read(written + " It could not be taken out, and is folded again.")["again"])
 
     def script(self):
@@ -1280,6 +1290,16 @@ class AddedUp(unittest.TestCase):
         long = good.replace("08:00:01 ", "08:00:01.123000+00:00 2026/03/10/floor[$LATEST]0123456789abcdef ")      # (as `aws logs tail` writes it without --format short)
         self.assertEqual((count.total([long])["lines"], count.total([long])["first"]), (1, "2026-03-10T08:00:01"))
         self.assertEqual(count.total([good], since="2026-03-11T00:00")["lines"], 0)
+
+    def test_one_that_goes_on_being_behind_is_listed(self):
+        count = self.script()
+        line = lambda at, numbers, project=1: f"2026-03-10T08:{at} Feed of {project}, part: told 1 (request 1), rows 1, missed 0; same 0, asked 0, later 0, behind 1 (requests 1), untold 0, different 0; better 0; behind {numbers}."      # noqa: E731
+        found = count.total([line("00:00", "11, 12"), line("00:40", "12"), line("01:00", "12"), line("01:01", "11"), line("09:00", "12", 2)])
+        self.assertEqual(count.repeats(found), [("1", 11, "2026-03-10T08:00:00", "2026-03-10T08:01:01")])
+        self.assertIn("behind in two readings more than a minute apart: 1\n  number 11 of project 1: 2026-03-10T08:00:00 to 2026-03-10T08:01:01\n", count.words(found))
+        good = line("00:00", "11")
+        for bad in (line("00:00", "12, 11"), line("00:00", "11, 11"), line("00:00", "x"), good.replace("; behind 11", ""), good.replace("behind 1 (requests 1)", "behind 0"), good.replace("behind 1 (requests 1), ", "")):
+            self.assertEqual(count.total([bad])["not read"], 1, bad)
 
     def test_a_line_of_before_is_left_out_and_said(self):
         count, old = self.script(), self.GOOD.replace(" behind 0,", "")

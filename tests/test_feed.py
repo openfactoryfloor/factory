@@ -1106,6 +1106,67 @@ class TakenAwayLater(unittest.TestCase):
                 self.assertLessEqual(len([name for name in asked[before:] if name.startswith("example/")]), removal.SOME)
         self.assertNotIn(1129, self.left(floor))
 
+    def test_what_a_delivery_names_goes_though_the_feeds_table_cannot_be_asked(self):
+        """The marks and the copy do not wait for it; and it is not taken as having come, so that it is taken whole when sent again."""
+        for named, there in (((ev.SHOP, ev.NUMBER), True), (("example/p0", 1000), False)):
+            floor = self.account(2)
+            if not there:
+                floor.records.delete(served.key(named[0]))
+            with mock.patch.object(floor.fed, "get", side_effect=store.Unreachable("made up")), mock.patch.object(floor.fed, "delete", side_effect=store.Unreachable("made up")):
+                self.assertEqual(self.says(floor, named=[named]), 503)
+            self.assertNotIn(copied.key(named[1]), floor.copies.held)
+            self.assertEqual(floor.marks.there(f"moved/{named[1]}"), there)
+            with mock.patch.object(removal, "take", side_effect=store.Unreachable("made up")):      # only the first of its steps
+                self.assertEqual(self.says(floor, named=[named]), 503)
+            self.assertNotIn(named[1], self.left(floor))
+            floor.n -= 1                                 # the same delivery again
+            self.assertEqual((self.says(floor), self.left(floor)), (202, {7}))
+
+    def test_a_repository_deleted_or_transferred_is_looked_for_under_the_account_that_had_it(self):
+        """GitHub says only the installation's own number in an event of a repository."""
+        owner = lambda n: {"id": n, "login": "x"}      # noqa: E731
+        for action, mine, changes, known in (("deleted", ACCOUNT, None, True), ("transferred", 555, {"owner": {"from": {"user": owner(ACCOUNT)}}}, True), ("transferred", 555, {"owner": {"from": {"organization": owner(ACCOUNT)}}}, True),
+                                             ("transferred", ACCOUNT, None, False), ("transferred", ACCOUNT, {"owner": {"from": "x"}}, False), ("deleted", None, None, False)):
+            for cut in (False, True):
+                floor = self.account(3)
+                event = {"action": action, "sender": {}, "repository": {"private": True, **({"owner": owner(mine)} if mine else {})}, **({"changes": changes} if changes else {})}
+                if cut:
+                    with mock.patch.object(floor.fed, "delete", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+                        floor.comes("repository", event)
+                else:
+                    self.assertEqual(floor.comes("repository", event), 202)
+                    self.assertNotIn(ev.NUMBER, self.left(floor))      # what it names goes, whether it says whose it was or not
+                held = floor.fed.get(removal.account(ACCOUNT)).value
+                self.assertEqual((ev.NUMBER in held["going"], str(ev.NUMBER) in held["of"]), (cut and known, cut or not known), (action, changes, cut))
+                self.assertEqual(github_events.WHOSE in floor.said, not known)
+                if cut and known:
+                    self.busy_elsewhere(floor)
+                    self.assertEqual(self.left(floor), {7, 1000, 1001, 1002})
+
+    def test_a_look_written_as_its_project_is_taken_away_does_not_stay(self):
+        """The removal lands between what is written down first and the look; or part-way, so that it is still going; or it cannot be told."""
+        def whole(floor):
+            self.says(floor)
+
+        def begun(floor):
+            removal.take(floor.fed, ACCOUNT, None, floor.at[0])
+
+        def down(floor):
+            floor.fed.get = mock.Mock(side_effect=store.Unreachable("made up"))
+        for meanwhile in (whole, begun, down):
+            floor = self.account(0)
+            floor.fed.delete(feed.watched(ev.NUMBER))
+            real, once = floor.fed.put, [True]
+
+            def put(name, *a, floor=floor, real=real, once=once, meanwhile=meanwhile, **k):
+                if once and name == feed.watched(ev.NUMBER):
+                    once.clear()
+                    meanwhile(floor)
+                return real(name, *a, **k)
+            with mock.patch.object(floor.fed, "put", put):
+                floor.look.look(ev.NUMBER, ACCOUNT, ev.SHOP)
+            self.assertEqual((once, feed.watched(ev.NUMBER) in floor.fed.held), ([], False), meanwhile.__name__)
+
     def test_one_looked_at_again_meanwhile_is_kept(self):
         floor = self.account(3)
         self.assertEqual(removal.take(floor.fed, ACCOUNT, None, floor.at[0]), [ev.NUMBER, 1000, 1001, 1002])

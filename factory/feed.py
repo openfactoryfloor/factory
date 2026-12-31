@@ -796,6 +796,12 @@ class Feed:
         at = _at((_get(self.store, watched(number)) or stores.Item({}, None, None)).value, "at")
         if (not _time(at, now) or now - at >= DAY) and removal.begin(self.store, account, number, project, now):
             self.store.put(watched(number), {"at": now}, until=now + DAYS * DAY)
+            try:                                         # looked at again once it is written, as in `leave`: it may have been taken away in between,
+                stays = removal.stands(self.store, account, number)      # and what is not written down there would never be found again
+            except stores.StoreError:
+                stays = False
+            if not stays:
+                self.store.delete(watched(number))
 
     def read(self, number: int, of: list, who: str | None = None) -> Seen | None:
         """What is there, when it is of this very repository as GitHub names it to this person; None for no feed. `who`: their

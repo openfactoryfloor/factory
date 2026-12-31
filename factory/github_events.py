@@ -112,6 +112,7 @@ HOLDS = {"repository": {"repository", "changes"}, "installation": {"repositories
 ANY = {"action", "installation", "sender", "organization", "enterprise"}
 
 FORGOTTEN = "copies: removed"    # the log's words when stored copies were deleted, with how many repositories
+WHOSE = "feed: a delivery took something away and does not say whose it was"
 NOT_TIDY = "feed: what is left to remove was not removed just now"
 KEPT, REFUSED, UNLISTED, STRANGER, NOT_APP, NO_USE, UNSERVED, AGAIN, NOT_READY, NOT_KEPT = WORDS = (
     "kept", "refused: not signed by GitHub, or not in its form", "dropped: not on the list", "unlisted installation created", "dropped: not this app's",
@@ -188,21 +189,28 @@ class Door:
         only = not about and self.feeding is not None and self.feeding.wants(event) and name == "issue_comment" and event.get("action") in ("edited", "deleted")
         if only:
             about = self.repositories([event.get("repository")])
-        gone, account = self.gone(name, event), (event["installation"].get("account") or {})
-        account = account.get("id") if isinstance(account, dict) else None
+        gone, account = self.gone(name, event), self.account(name, event)
         every = self.feeding is not None and gone is not None and (name == "installation" or name in INSTALLED and not 0 < len(gone) < CUT)      # everything of the account's, whatever is named
         gone = gone or []
         if not about and not gone and not every:
             return NO_USE, 202
-        try:
-            if self.feeding is not None and (gone or every):       # in one write, before anything is deleted: what this run does not come to, a later one does (`tidy`)
+        unwritten = None
+        if self.feeding is not None and (gone or every):           # in one write, before anything is deleted: what this run does not come to, a later one does (`tidy`)
+            if account is None:                                    # what it names goes all the same
+                self.say(WHOSE)
+            try:
                 gone = list(dict.fromkeys([*gone, *self.feeding.going(account, None if every else gone, self.clock())]))
+            except stores.StoreError as e:                         # what it names is marked, and its copy deleted, all the same; and it is not taken as having come
+                unwritten = e
+        try:
             found = [(number, next((entry for entry in map(self.serving.has, names) if served.matches(entry, number)), None)) for names, number in about]
             ids = [number for number, entry in found if entry is not None]
             looked = {number for _, number in about}
             rest = [number for number in gone if number not in looked]      # past REPOSITORIES
             if not ids and not rest:
                 self.away(gone, account, self.feeding)                               # (a record already removed: nothing of it stays here all the same)
+                if unwritten is not None:
+                    raise unwritten
                 return UNSERVED, 202
             # The feed keeps only what the record lets be shown, as the door does (served.serves_as): one that may be shown
             # only while it is public, and is not, has nothing here.
@@ -220,6 +228,8 @@ class Door:
             if hidden and self.feeding is not None:                 # (these after them: that who may see it has changed is said whatever becomes of this)
                 self.feeding.drop(hidden)
             self.away(gone, account, self.feeding, UNDER_WAY)
+            if unwritten is not None:
+                raise unwritten
             news.done(self.store, delivery.lower(), now)      # last: a delivery cut short before here is taken whole when it is sent again
         except (stores.StoreError, served.Unavailable):
             return NOT_KEPT, 503
@@ -267,6 +277,20 @@ class Door:
             return None
         given = event.get(INSTALLED[name]) if name in INSTALLED else [event.get("repository")]
         return list(dict.fromkeys(r["id"] for r in given if isinstance(r, dict) and type(r.get("id")) is int and r["id"] > 0)) if isinstance(given, list) else []
+
+    @staticmethod
+    def account(name: str, event: dict) -> int | None:
+        """GitHub's number for the account that had what this delivery takes away; None when it does not say. An event of one
+        repository says only the installation's own number, so there it is by the repository's owner: of one that was
+        transferred, the owner before."""
+        if name in INSTALLED:
+            return _number(event["installation"], "account")
+        if event.get("action") != "transferred":
+            return _number(event.get("repository"), "owner")
+        before = event.get("changes")
+        for step in ("owner", "from"):
+            before = before.get(step) if isinstance(before, dict) else None
+        return _number(before, "user") or _number(before, "organization")
 
     @staticmethod
     def about(name: str, event: dict) -> tuple[list, bool]:

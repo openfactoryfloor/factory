@@ -104,6 +104,13 @@ def begin(store, owner: int, number: int, project: str, now: float) -> bool:
     return _alter(store, "accounts", every, now) and _alter(store, account(owner), one, now)
 
 
+def stands(store, owner: int, number: int) -> bool:
+    """Is this project written down here, and not going?"""
+    item = _get(store, account(owner))
+    of, going, _ = _read(item.value if item else None)
+    return number in of and number not in going
+
+
 def _soon(store, owner: int, now: float) -> None:
     """Have the next run look at this account first."""
     def how(value):

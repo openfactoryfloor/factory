@@ -1534,8 +1534,8 @@ class Compared(unittest.TestCase):
         floor.reading(2)
         self.assertRegex(floor.said[-1], r", behind [1-9]\d* \([a-z 0-9,]+\), .*; better \d+; behind 12[.;]")
 
-    def test_the_numbers_of_what_was_different_are_in_the_line(self):
-        """A run of a change that was merged: GitHub takes the change off it and gives the run no new time."""
+    def test_what_github_changes_by_itself_where_nothing_was_made_is_untold(self):
+        """[M8] A run of a change that was merged: GitHub takes the change off it and gives the run no new time."""
         floor = Floor()
         floor.busy.ci[-1].update(pull_requests=[{"number": 104}])
         floor.reading()
@@ -1543,10 +1543,50 @@ class Compared(unittest.TestCase):
         floor.busy.ci[-1].update(pull_requests=[])
         floor.comes(*delivery(floor.busy, "workflow_run", "completed", workflow_run={**floor.busy.ci[-2], "name": SECRET}))
         floor.reading()
-        self.assertRegex(floor.said[-1], rf", different 2 \(runs 2\); better 0; different runs {floor.busy.ci[-1]['id']}[.;]")
+        self.assertRegex(floor.said[-1], r", untold 2 \(runs 2\), different 0; better 0[.;]")
+        self.assertNotIn(SECRET, floor.said[-1])
+
+    def test_only_an_answer_nothing_was_made_of_about_a_thing_nobody_told_of_is_untold(self):
+        """[M8] The same difference, with no later time: whose it is decides, and not which field or which list."""
+        when, sha = "2026-03-10T08:00:00Z", "c" * 40
+        thing = lambda title, n=5: {"number": n, "id": n, "title": title, "state": "open", "labels": [], "created_at": when, "updated_at": when}      # noqa: E731
+        run = lambda *changes: {"workflow_runs": [{"id": 5, "updated_at": when, "pull_requests": list(changes)}]}      # noqa: E731
+        tip, merged = ({"commit": {"sha": one * 40}} for one in "ab"), ({"commit": {"message": f"(#{n})"}} for n in (1, 2))
+        for path, (ours, theirs), what in (("actions/workflows/ci.yml/runs?per_page=100", (run({"number": 1}), run()), "runs"), ("pulls?state=open", ([thing("a")], [thing("b")]), "changes"),
+                                           ("pulls/5", (thing("a"), thing("b")), "change"), ("issues/5", (thing("a"), thing("b")), "request"), ("commits/" + sha + "/statuses?per_page=100", ([thing("a")], [thing("b")]), "statuses"),
+                                           ("branches/main", tip, "tip"), ("final commits/" + sha, merged, "merged"), ("pulls?state=open&per_page=100", ([thing("a", 5), {**thing("a", 6), "created_at": "2026-03-10T07:00:00Z"}],
+                                                                                                                                                        [{**thing("a", 6), "created_at": "2026-03-10T07:00:00Z"}, thing("a", 5)]), "changes")):
+            def said(made=False, heard=False, path=path, ours=ours, theirs=theirs):
+                given = {path: ["", json.dumps(ours)]}
+                folded = feed.Folded(given, [], {name: set() for name in feed.NEEDS}, {path} if made else set(), set(), False)
+                return feed.compare(folded, {path: ["", json.dumps(theirs)]}, 1e10, {5: when} if heard and what not in ("tip", "merged") else {}, given, told_of=frozenset([path] if heard else []))[0]
+            with self.subTest(path):
+                self.assertEqual([said(), said(made=True), said(heard=True)], [{"untold": {what: 1}}, {"different": {what: 1}}, {"different": {what: 1}}])
+
+    def test_a_branch_a_row_told_of_that_github_says_otherwise_of_is_different(self):
+        for told, word in ((True, "different"), (False, "untold")):
+            floor = Floor()
+            floor.reading()
+            now = floor.at[0] + 90
+            fed = feed.Fed(OF, [{"kind": "tip", "branch": "main", "before": "a" * 40, "after": "b" * 40, "at": int(now), "i": 1}, {"kind": "merged", "commits": [["d" * 40, "(#5)"]], "i": 2}] if told else [], {}, {}, None)
+            held = {name: ["", json.dumps(value)] for name, value in (("branches/main", {"commit": {"sha": "b" * 40}}), ("final commits/" + "d" * 40, {"commit": {"message": "(#5)"}}))}
+            asked = {"branches/main": ["", json.dumps({"commit": {"sha": "c" * 40}})], "final commits/" + "d" * 40: ["", json.dumps({"commit": {"message": "(#6)"}})]}
+            self.assertIn(f", {word} 2 (merged 1, tip 1)", floor.room.copies.feed.against(feed.Seen(1, fed, now, None), held, now - 60, asked, False))
+
+    def test_the_numbers_of_what_was_different_are_in_the_line(self):
+        """A change closed whose delivery is late, on a list another delivery changed."""
+        floor = Floor()
+        floor.reading()
+        floor.at[0] += 90
+        when = floor.when()
+        floor.busy.prs[106].update(state="closed", closed_at=when, updated_at=when)
+        floor.busy.prs[104].update(title=SECRET, updated_at=when)
+        floor.comes(*change(floor.busy, 104))
+        floor.reading(2)
+        self.assertRegex(floor.said[-1], r"; different changes 106, requests 106[.;]")
         self.assertNotIn(SECRET, floor.said[-1])
         count = AddedUp.script(self)
-        self.assertIn(f"what was different, by GitHub's numbers:\n  project 1: 2026-03-10T08:00:01 runs {floor.busy.ci[-1]['id']}\n", count.words(count.total(["2026-03-10T08:00:01 " + floor.said[-1]])))
+        self.assertIn("what was different, by GitHub's numbers:\n  project 1: 2026-03-10T08:00:01 changes 106, requests 106\n", count.words(count.total(["2026-03-10T08:00:01 " + floor.said[-1]])))
 
     def test_only_a_number_is_said_of_what_was_different_and_thirty_at_most(self):
         path = "pulls?state=open"

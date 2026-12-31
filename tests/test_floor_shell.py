@@ -232,7 +232,7 @@ const SECTION_IDS = ["floor", "requests", "changes", "releases", "numbers", "set
 const ORG_SECTIONS = ["home", "people", "billing"], orgWide = s => ORG_SECTIONS.includes(s);
 let section = "floor", sectionHost = null, org = null, project = given.project, state = given.state, shape = given.shape, past = {changes: {}};
 let floors = given.floors || [], me = given.me || null, access = given.access || null, repos = given.repos || null, bare = given.bare || null, reposWhy = given.reposWhy || "";
-const LOOK_AGAIN_MS = 60000; let lookedAgain = given.lookedAgain || 0; const lookAgainPressed = []; function lookAgain() { lookAgainPressed.push(1); } const gone = []; function goToFloor(id) { gone.push(id); }
+const GUIDE = "https://guide.example/#"; const LOOK_AGAIN_MS = 60000; let lookedAgain = given.lookedAgain || 0; const lookAgainPressed = []; function lookAgain() { lookAgainPressed.push(1); } const gone = []; function goToFloor(id) { gone.push(id); }
 const agoWords = s => s < 90 ? "a moment" : Math.round(s / 60) + " minutes";
 const FLOOR = /^[A-Za-z0-9_-][A-Za-z0-9_.-]{0,99}\/[A-Za-z0-9_-][A-Za-z0-9_.-]{0,99}$/;
 const location = {hash: given.hash || ""};
@@ -304,8 +304,8 @@ class Runs(unittest.TestCase):
 for (const s of SECTION_IDS) { showSection(s); const host = s === "floor" ? els.floorhead : els.panel; const h = host.all().find(n => n.className === "s-head");
   seen[s] = h ? h.children.map(n => n.textContent) : null; }
 console.log(JSON.stringify({seen, links: els.sections.children.length, asked}));""", **EVERY)
-        self.assertEqual(out["seen"]["changes"], ["example / shop", "Changes"])
-        self.assertEqual({k: v[1] for k, v in out["seen"].items()}, {"floor": "Floor", "requests": "Requests", "changes": "Changes", "releases": "Releases",
+        self.assertEqual(out["seen"]["changes"], ["Changes"])
+        self.assertEqual({k: v[0] for k, v in out["seen"].items()}, {"floor": "Floor", "requests": "Requests", "changes": "Changes", "releases": "Releases",
                                                                      "numbers": "Numbers and cost", "settings": "Project settings"})
         self.assertEqual(out["links"], 11)                                 # (0.145.3) the organisation's heading and its three, the project's heading and its six
         self.assertEqual(out["asked"], ["my-requests"])                    # the person's requests, when Requests opens; never the cost
@@ -324,6 +324,26 @@ console.log(JSON.stringify({table, opened}));""", **EVERY)
             ["Merging alone #15", "sam", "pill go", "Merging by itself", "See"],
             ["Add a <b>thing</b> #12", "alice", "pill idle", "Waiting for review", "See"]])     # their words passed on as text; the report's word, not "being tested"
         self.assertEqual(out["opened"], [["change", n] for n in (13, 14, 18, 17, 16, 15, 12)])
+
+    def test_who_is_looking_coming_late_redraws_what_was_said_without_it(self):
+        # (the review of #238) the section is drawn before GitHub has said what this person may do: drawn again when it has
+        out = run_node("""for (const id of ["who", "login", "badge"]) els[id] = new Node("span");
+let answer; const api = () => new Promise(done => { answer = done; }), nextStep = () => {}, mayDecide = () => false;
+""" + "async " * (not function("whoIsLooking").startswith("async")) + function("whoIsLooking") + """
+showSection("changes"); const before = els.panel.text(); const coming = whoIsLooking();
+answer({login: "someone", standing: "write"});
+coming.then(() => { const after = els.panel.text(); els.panel.replaceChildren(); document.body.classList.remove("ready"); const c = whoIsLooking(); answer({login: "someone", standing: "write"});
+  return c.then(() => console.log(JSON.stringify([before.includes("Needs a person's review"), after.includes("Needs your review"), els.panel.children.length]))); });""", **EVERY)
+        self.assertEqual(out, [True, True, 0])                                 # and nothing is drawn before the floor is read
+
+    def test_the_floor_says_the_next_thing_to_press(self):
+        # the first of what waits is the page's one strong button; with nothing waiting, asking for something is
+        drive = """showSection("floor"); const b = els.waiting.all().filter(n => n.tag === "button"); const said = b.map(n => [n.textContent, n.className]); if (b.length) b[0].click(); console.log(JSON.stringify([said, section]));"""
+        self.assertEqual(run_node(drive, **EVERY), [[["See it", "small primary"], ["Review", "small"], ["See it", "small"]], "changes"])
+        idle = {**EVERY, "state": {"open": []}}
+        self.assertEqual(run_node(drive, **idle), [[["New request", "small primary"]], "requests"])
+        self.assertEqual(run_node(drive, **{**idle, "shape": {**SHAPE, "builder": None}}), [[], "floor"])      # nobody here builds a request
+        self.assertEqual(run_node(drive, **idle, askHidden=True), [[], "floor"])
 
     def test_your_review_is_said_only_to_somebody_who_can_give_it(self):
         def said(access):
@@ -388,9 +408,13 @@ console.log(JSON.stringify(two.children.map(c => c.children.map(k => k.tag + ":"
 
     def test_settings_are_read_from_the_factory_file(self):
         out = run_node("""showSection("settings"); const on = els.panel.all().filter(n => n.className === "s-opt on").map(n => n.text());
-console.log(JSON.stringify({on, text: els.panel.text(), buttons: els.panel.all().filter(n => n.tag === "button").length}));""", **EVERY)
+const ticks = els.panel.all().filter(n => n.tag === "svg" && n.attrs["aria-label"]).map(n => n.attrs["aria-label"]), links = els.panel.all().filter(n => n.tag === "a").map(n => [n.textContent, n.href, n.target]);
+console.log(JSON.stringify({on, ticks, links, text: els.panel.text(), buttons: els.panel.all().filter(n => n.tag === "button").length}));""", **EVERY)
         self.assertEqual(len(out["on"]), 1)
-        self.assertIn("Ordinary changes (this project)", out["on"][0])
+        self.assertIn("Ordinary changes", out["on"][0])
+        self.assertEqual(out["ticks"], ["This project"])                                     # one tick, beside the one in force
+        self.assertEqual(out["links"], [["Change in factory.yml", "https://github.com/example/shop/blob/HEAD/factory.yml", "_blank"]])
+        self.assertNotIn("May only change", out["text"])                                     # what is not set is left out
         for said in ("npm test", "/, /checkout", "api/billing/**", "payments (moves money)", "web: releases by itself unless held"):
             self.assertIn(said, out["text"])
         self.assertEqual(out["buttons"], 0)
@@ -575,6 +599,47 @@ console.log(JSON.stringify({text: els.panel.text(), links: els.panel.all().filte
         self.assertIn(["Connect this account", "https://github.com/apps/factory-floor/installations/new?state=floor.someone"], out["links"])
         self.assertIn("SO someone (you)", out["orgs"])                                         # always there, even with nothing set up
 
+    def test_all_projects_has_one_strong_button_the_thing_to_do_next(self):
+        drive = """showSection("home"); const strong = els.panel.all().filter(n => ["a", "button"].includes(n.tag) && /\\b(s-go|primary)\\b/.test(n.className || "")).map(n => n.attrs["aria-label"] || n.textContent);
+console.log(JSON.stringify({strong, first: els.panel.children[1].text(), text: els.panel.text()}));"""
+        me = {"login": "someone", "sign_in": True, "signed_in": True}
+        # not connected: connecting comes first, and nothing says the empty list is empty
+        out = run_node('org = "someone";' + drive, **EVERY, floors=[{"id": "example/shop"}], repos={**self.REPOS, "accounts": ["example"], "repositories": []}, me=me)
+        self.assertEqual(out["strong"], ["Connect this account"])
+        self.assertTrue(out["first"].startswith("Connect this account"), out)
+        self.assertNotIn("No repositories here.", out["text"])
+        # connected, no factory yet: adding one
+        bare = [{"id": "example/blog", "public": False, "factory": "none"}]
+        seat = [{"account": "example", "selected": True, "count": 1, "settings": "https://github.com/settings/installations/9"}]
+        out = run_node('org = "example";' + drive, **{**EVERY, "project": None, "ready": False, "state": None}, floors=[], repos={**self.REPOS, "accounts": ["example"], "repositories": bare, "installations": seat}, me=me)
+        self.assertEqual(out["strong"], ["Add factory to blog, goes to account.example.com"])
+        # a factory with something waiting: opening it. With nothing waiting, nothing is pressed for
+        out = run_node(drive, **EVERY, floors=[{"id": "example/shop"}], repos={**self.REPOS, "repositories": bare, "installations": seat}, me=me)
+        self.assertEqual(out["strong"], ["Open shop"])
+        out = run_node(drive, **{**EVERY, "state": {"open": []}}, floors=[{"id": "example/shop"}], repos={**self.REPOS, "repositories": bare, "installations": seat}, me=me)
+        self.assertEqual(out["strong"], [])
+        # connected, and nothing given to it: giving it something
+        out = run_node('org = "example";' + drive, **{**EVERY, "project": None, "ready": False, "state": None}, floors=[], repos={**self.REPOS, "accounts": ["example"], "repositories": [], "installations": seat}, me=me)
+        self.assertEqual(out["strong"], ["Add repositories not shown here"])
+
+    def test_a_list_that_could_not_be_read_can_be_asked_for_again(self):
+        out = run_node("""showSection("home"); const b = els.panel.all().find(n => n.tag === "button" && n.textContent === "Try again"); b.click();
+console.log(JSON.stringify([els.panel.text().includes("Could not list your repositories: GitHub is down."), lookAgainPressed.length]));""",
+                       **EVERY, floors=[{"id": "example/shop"}], reposWhy="GitHub is down.", me={"login": "someone", "sign_in": True, "signed_in": True}, lookedAgain=10 ** 13)
+        self.assertEqual(out, [True, 1])
+
+    def test_a_project_with_no_factory_file_has_the_button_where_an_account_service_can_carry_on(self):
+        # The card itself is the server's page; the words give way to one link, and are what is left with no account service.
+        shown = PAGE[PAGE.index("function notSetUp("):PAGE.index("// (0.144.0) Nothing read:")]
+        for need in ('addFactory({id: project, factory: "none"})', "words.hidden = !!go", "if (reposAsked) reposAsked.then(press)"):
+            self.assertIn(need, shown)
+        drive = """for (const id of ["notsetup-more", "stage", "cost", "ask", "notsetup", "notsetup-how"]) els[id] = els[id] || new Node("p");
+const notice = () => {}, autoStop = () => {}, reposAsked = null;
+""" + function("notSetUp") + """
+notSetUp("https://guide.example/"); console.log(JSON.stringify([!!els["notsetup-how"].hidden, els["notsetup-more"].all().filter(n => n.tag === "a").map(n => [n.attrs["aria-label"] || n.textContent, n.href])]));"""
+        self.assertEqual(run_node(drive, **EVERY, repos=self.REPOS), [True, [["Add factory to shop, goes to account.example.com", "https://account.example.com/setup?repository=example%2Fshop"]]])
+        self.assertEqual(run_node(drive, **EVERY, repos={**self.REPOS, "set_up": None}), [False, [["Setup guide", "https://guide.example/"]]])
+
     def test_a_long_list_has_a_search_box_in_all_projects_and_in_the_picker(self):
         many = [{"id": f"example/r{i:02d}", "public": False, "factory": "none"} for i in range(20)]
         repos = {**self.REPOS, "repositories": [{"id": "example/shop", "public": True, "factory": "here", "project": "example/shop"}] + many}
@@ -602,7 +667,7 @@ console.log(JSON.stringify({shown, picked, rows: els.panel.all().filter(n => (n.
 
     # (0.145.1) The list never leaves the person guessing why it holds what it does.
     WHY = """showSection("home"); const card = els.panel.children[1];
-console.log(JSON.stringify({text: els.panel.text(), links: els.panel.all().filter(n => n.tag === "a" && n.className !== "s-add").map(n => [n.textContent, n.href]),
+console.log(JSON.stringify({text: els.panel.text(), links: els.panel.all().filter(n => n.tag === "a" && !String(n.attrs["aria-label"]).startsWith("Add factory")).map(n => [n.textContent, n.href]),
   again: (els.panel.all().find(n => n.tag === "button" && n.attrs["aria-label"] === "Look again") || {attrs: {}}).attrs["aria-disabled"] || null,
   press: (() => { const b = els.panel.all().find(n => n.tag === "button" && n.attrs["aria-label"] === "Look again"); if (b) b.onclick(); return lookAgainPressed.length; })()}));"""
 
@@ -623,7 +688,7 @@ console.log(JSON.stringify({text: els.panel.text(), links: els.panel.all().filte
     def test_the_button_to_add_repositories_is_under_the_list_and_last_in_the_picker_and_absent_where_all_are_given(self):
         # (0.145.1, the owner's word) "Add repositories not shown here", to that installation's own settings on GitHub, in a new tab
         drive = """showSection("home");
-const under = els.panel.all().filter(n => n.tag === "a" && n.className !== "s-add").map(n => [n.textContent, n.href, n.target || null]);
+const under = els.panel.all().filter(n => n.tag === "a" && !String(n.attrs["aria-label"]).startsWith("Add factory")).map(n => [n.textContent, n.href, n.target || null]);
 const foot = els["project-pick"].all().filter(n => n.tag === "a").map(n => [n.textContent, n.href, n.target || null]);
 const footName = (els["project-pick"].all().find(n => n.tag === "a") || {attrs: {}}).attrs["aria-label"] || null;
 console.log(JSON.stringify({under, foot, footName, again: els.panel.all().some(n => n.attrs["aria-label"] === "Look again")}));"""
@@ -707,9 +772,9 @@ for (const s of ["people", "billing"]) { goSection(s); const all = els.panel.all
   seen[s] = {head: all.find(n => n.className === "s-head").children.map(n => n.textContent), blocks: els.panel.children.length, controls: all.filter(n => ["a", "button", "input", "select"].includes(n.tag)).length,
     at: pushed[pushed.length - 1], here: els.sections.all().filter(n => n.attrs && n.attrs["aria-current"]).map(n => n.textContent), where: els.where.textContent}; }
 console.log(JSON.stringify({seen, asked}));""", **{**EVERY, "ready": ready})
-            self.assertEqual(out["seen"]["people"], {"head": ["example", "People and roles", "Access is managed on GitHub."],
+            self.assertEqual(out["seen"]["people"], {"head": ["People and roles", "Access is managed on GitHub."],
                                                      "blocks": 1, "controls": 0, "at": "#example/-/people", "here": ["People and roles"], "where": "example"})
-            self.assertEqual(out["seen"]["billing"], {"head": ["example", "Plan and billing", "No plan on this floor."],
+            self.assertEqual(out["seen"]["billing"], {"head": ["Plan and billing", "No plan on this floor."],
                                                       "blocks": 1, "controls": 0, "at": "#example/-/billing", "here": ["Plan and billing"], "where": "example"})
             self.assertEqual(out["asked"], [])
 
@@ -728,7 +793,7 @@ console.log(JSON.stringify([read("#example/-/people"), read("#example/-/billing"
 showSection("floor"); const seen = [go("#northgate/-/people"), go("#example/-/billing")];
 choose("project-pick", "example/blog"); goSection("people"); const bareToo = {section, bare, at: pushed[pushed.length - 1], menu: menu()};
 console.log(JSON.stringify({seen, bareToo, gone}));""", **EVERY, floors=[{"id": "example/shop"}, {"id": "northgate/storefront"}], repos=self.REPOS, me={"login": "someone", "sign_in": True, "signed_in": True})
-        self.assertEqual(out["seen"], [{"org": "northgate", "section": "people", "head": ["northgate", "People and roles"]}, {"org": "example", "section": "billing", "head": ["example", "Plan and billing"]}])
+        self.assertEqual(out["seen"], [{"org": "northgate", "section": "people", "head": ["People and roles", "Access is managed on GitHub."]}, {"org": "example", "section": "billing", "head": ["Plan and billing", "No plan on this floor."]}])
         self.assertEqual(out["bareToo"], {"section": "people", "bare": "example/blog", "at": "#example/-/people", "menu": ["example", "All projects 3", "People and roles", "Plan and billing", "blog", "Add factory"]})
         self.assertEqual(out["gone"], [])                                                     # nothing is reloaded for them
 
@@ -775,7 +840,10 @@ showSection("requests"); const q = els.panel.text();
 showSection("changes"); const c = els.panel.text();
 console.log(JSON.stringify({s, r, q, c}));""", project="example/shop", state={"open": []}, shape={"branch": "main", "merge_by_itself": "nothing"}, ready=True, askHidden=True)
         self.assertIn("No builder.", out["s"])
-        self.assertIn("No release lines yet.", out["r"])
+        self.assertIn("No release lines yet. Name one", out["r"])
+        self.assertNotIn("Recent releases", out["r"])
+        self.assertNotIn("Not set", out["s"])
+        self.assertNotIn("None named", out["s"])
         self.assertIn("Sign in, or press “Refresh”.", out["q"])
         self.assertIn("No open changes.", out["c"])
 
@@ -834,6 +902,16 @@ for (const how of [() => { throw new Error("lost"); }, () => ({ok: false, json: 
 }
 console.log(JSON.stringify(said));""", self.MAY)
         self.assertEqual(out, ["Not known No answer: it may or may not be done. Look on GitHub before trying again.", "Not known It may have been done.", "Not done It has changed."])
+
+    def test_what_to_do_on_github_is_said_only_to_somebody_who_can_do_it(self):
+        driver = """const said = []; openRequest({number: 30, title: "A thing", start: false}, "requests"); said.push(els.wins.text().includes("Add the label “go” on GitHub."));
+els.wins.replaceChildren(); openGate({id: "web"}, {gate: {holds_when: [], always_holds_when: []}}); said.push(els.wins.text().includes("Run its release workflow on GitHub and type “release”."));
+console.log(JSON.stringify(said));"""
+        self.assertEqual(self.run_page(driver, self.MAY), [False, False])                    # they have the button
+        for standing in ("write", "admin"):
+            self.assertEqual(self.run_page(driver, {"standing": standing, "may": ["look"]}), [True, True])
+        for access in ({"standing": "read", "may": ["look"]}, {"standing": "none", "may": ["look"]}, {"standing": "admin", "archived": True, "may": ["look"]}):
+            self.assertEqual(self.run_page(driver, access), [False, False], access)
 
     def test_merge_it_on_github_is_said_only_to_somebody_who_may(self):
         driver = """openChange(state.open.find(c => c.number === 13)); console.log(JSON.stringify([els.wins.text().includes("Merge it on GitHub."), !!press("Merge this change")]));"""

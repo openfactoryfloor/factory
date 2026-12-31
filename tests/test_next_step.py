@@ -138,14 +138,17 @@ class Shown(unittest.TestCase):
 
 
 class SignsInOnlyWhenAsked(unittest.TestCase):
-    """The shipped page never sends the browser to a sign-in address by itself: the one place it goes there is the
-    "Sign in with GitHub" button, pressed. Asked for in the review of 0.103.1 (the sign-in-off test compares the page
+    """The shipped page never sends the browser to a sign-in address by itself: the one place it goes to sign in is the
+    "Sign in with GitHub" button, pressed. One other press goes to an address beside it: "Connect an agent", to
+    /signin/agent, straight after the server took the press (`agents/start`). It signs nobody in, and does nothing
+    without that press. Allowed by the owner on 31 December 2026, for that one use in that one place. Asked for in the review of 0.103.1 (the sign-in-off test compares the page
     with the page the current code serves, so this holds the page's own part), and tightened in the review of 0.104.0.
 
     It is a check of the page's text, and a check of text cannot be complete: a script can always reach the same thing
     by a way written that no list foresees (a name built from pieces, a property looked up by a computed key). What it
     holds: every mention of `location` in the page is one of the exact uses listed here (reading the address, reloading
-    the page, and the one `location.assign("/signin/start")` inside the button's click handler), so no assignment to
+    the page, the one `location.assign("/signin/start")` inside the button's click handler, and the one
+    `location.assign("/signin/agent")` inside the Connect button's), so no assignment to
     `location` or to any part of it, and no `window.location` or `document.location`, can be added unseen; the page
     calls `.click(` nowhere and dispatches a synthetic click only in the two places it does today (opening a machine's
     window in the drawing); the button's id appears only in its markup, the line that shows it, its one listener and
@@ -158,6 +161,7 @@ class SignsInOnlyWhenAsked(unittest.TestCase):
         "location.pathname + location.search": 2,                    # read, to put the address back without its #name
         "location.reload()": 6,
         'location.assign("/signin/start")': 1,
+        'location.assign("/signin/agent")': 1,                       # "Connect an agent", pressed: CONNECT, below, to the letter
     }
     BUTTON = {
         '<button id="signin-go" type="button">': 1,
@@ -166,11 +170,25 @@ class SignsInOnlyWhenAsked(unittest.TestCase):
         'const go = document.getElementById("signin-go")': 1,
     }
 
+    CONNECT = ('  pressed(go, async () => { await send("agents/start", {label: name.value.trim() || name.placeholder, all: true}); '
+               'location.assign("/signin/agent"); }, said);\n')       # the whole of that button's press: the server's yes first, then there, and nothing between
+    PRESSED = ('function pressed(b, does, said) {\n  b.type = "button";\n'      # and what runs it: a click on the button, and nothing else
+               '  b.addEventListener("click", async () => { b.disabled = true; said.textContent = ""; try { await does(); } catch (e) { said.textContent = String(e.message || e); } b.disabled = false; });\n'
+               '  return b;\n}\n')
+
     def test_the_page_goes_to_sign_in_only_from_the_button(self):
-        self.assertEqual(len(re.findall(r"signin/", PAGE)), 1, re.findall(r".{60}signin/.{20}", PAGE))
+        self.assertEqual(len(re.findall(r"signin/", PAGE)), 2, re.findall(r".{60}signin/.{20}", PAGE))
         handler = PAGE[PAGE.index('document.getElementById("signin-go").addEventListener("click", async () => {'):]
         handler = handler[:handler.index("\n});\n")]
         self.assertIn('if (oneClick) { location.assign("/signin/start"); return; }', handler)
+
+    def test_the_one_other_address_beside_it_is_the_connect_buttons_after_the_servers_yes(self):
+        self.assertEqual((PAGE.count(self.CONNECT), PAGE.count(self.PRESSED), PAGE.count("function pressed(")), (1, 1, 1))
+        drawn = PAGE[PAGE.index("function drawAgents("):]
+        drawn = drawn[:drawn.index("\n}\n")]
+        self.assertIn(self.CONNECT, drawn)
+        self.assertIn(' go = el("button", "go", "Connect an agent");', drawn)
+        self.assertEqual(len(re.findall(r"\bgo\b(?!\")", drawn)), 3, "made, given its press, and put on the page: no more")
 
     def test_every_use_of_location_is_one_of_the_known_ones(self):
         rest = PAGE

@@ -1039,7 +1039,7 @@ Everything GitHub signed is answered 202, kept or dropped. The function answers 
 8. On the GitHub App's page: the webhook's address and secret, "Active" ticked, and these events: pull request, pull request review, issues, issue comment, push, status, check suite, workflow run, repository.
 9. `python3 hosting/aws_serverless.py update NAME --github-news on`. The floor's role is given leave to read the inbox and nothing more. `off` puts all of it back.
 10. For an open page that asks every few seconds in place of every half minute (from 0.147.0), on a floor at [an address of its own](#an-address-of-its-own), in this order:
-    1. Move the floor to 0.147.0 or later, **before** the route is made. An earlier version answers "There is nothing at that address" to whatever comes by it, and open pages stop updating by themselves. For the same reason, take the route away before going back to an earlier version.
+    1. Move the floor to 0.147.0 or later, **before** the route is made. An earlier version answers "There is nothing at that address" to whatever comes by it, and open pages stop updating by themselves. So the tool refuses to change a floor in any way that leaves it on an earlier version while its API has the route, and `list` says when one is.
     2. Give "has this project changed?" a route and a limit of its own on the floor's API. The route leads where `$default` leads. `RATE` and `BURST` are yours to choose: 20 a second and 40 at once is some sixty open pages.
        ```
        aws apigatewayv2 create-route --api-id API --route-key 'GET /api/v1/projects/{owner}/{repo}/version' --target integrations/INTEGRATION
@@ -1049,11 +1049,13 @@ Everything GitHub signed is answered 202, kept or dropped. The function answers 
        `--route-settings` is written with the limits of every route that has one, the deliveries' among them. That a route's own limit holds above the whole API's lower one has not been tried on AWS: try it first on an API that does not matter.
     3. `python3 hosting/aws_serverless.py update NAME --check-often on`. It is refused until the route and its limit are there, because pages asking so often would otherwise use up what the whole floor may be asked.
 
+    **To go back to an earlier version**, in this order: `update NAME --check-often off`; take the route off the API (`aws apigatewayv2 get-routes --api-id API` gives its `RouteId`, then `aws apigatewayv2 delete-route --api-id API --route-id ROUTE`); `update NAME --version VERSION`.
+
 **That is the only other route the floor answers**, and only to a GET of exactly that path, asking nothing more. The answer, the sign-in and who is let in are the same as by `$default`. Make no other route that leads to the floor's own function.
 
 **How soon a change shows.** With all of this on: GitHub's delivery, up to four seconds until the page asks, the time a reading of the project takes, and two or three seconds until the page takes it up. The reading is most of it on a busy project. Changes that follow close on one another wait longer: a reading is made again after a quarter of a minute at the soonest, and never beyond [the share of the allowance](APP.md#githubs-hourly-allowance) it may use. Without GitHub's deliveries it cannot be seconds, however often the page asks: GitHub is then read again only when the reading is a minute old at the least, and five or fifteen where little is happening.
 
-**What a page left open costs.** About a thousand small requests an hour, each some hundredth of a second of the function and five or six reads of the table: with all of it at list prices, around two cents for a working day. Asking costs GitHub nothing. While nothing happens GitHub is read again every five minutes, all of it "not modified", which is not charged to anybody's allowance.
+**What a page left open costs.** About a thousand small requests an hour, each some hundredth of a second of the function and five or six reads of the table: with all of it at list prices, around two cents for a working day. Asking costs GitHub nothing. While nothing happens GitHub is read again every five minutes, all of it "not modified", which is not charged to anybody's allowance. On a busy project, a page left open with nobody at it can use up to a fifth of its viewer's allowance an hour, for the eight hours until it stops.
 
 ## What comes next
 

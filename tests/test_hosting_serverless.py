@@ -2114,13 +2114,48 @@ class ToldByGitHub(unittest.TestCase):
             self.assertEqual((code, cloud.did), (2, []), said)
             self.assertIn("goes with --github-news on", said)
 
-    def test_a_floor_whose_pages_ask_often_is_not_taken_back_to_a_version_that_would_shut_them_out(self):
+    def refused(self, cloud, *argv, words="open pages would stop updating, whatever --check-often says"):
+        since, before = len(cloud.did), dict(env_of(cloud))
+        code, said = run(cloud, "update", *argv)
+        self.assertEqual((code, cloud.did[since:], env_of(cloud)), (2, [], before), (argv, said))
+        self.assertIn(words, said)
+        self.assertIn("Nothing was changed.", said)
+
+    def test_no_change_leaves_a_floor_on_a_version_that_shuts_out_its_own_apis_route(self):
+        """(the review of 0.147.0) It is the route that counts, not whether pages ask often: AWS sends the question by it."""
+        back = ("--version", "0.146.0")
         cloud = self.limited(self.cloud())
         self.assertEqual(run(cloud, "update", "shop", "--github-news", "on", "--check-often", "on")[0], 0)
-        since = len(cloud.did)
-        code, said = run(cloud, "update", "shop", "--version", "0.146.0")
-        self.assertEqual((code, cloud.did[since:]), (2, []))
-        self.assertIn("open pages would stop updating", said)
+        for argv in (("shop", *back), ("--all", *back), ("shop", *back, "--check-often", "off"), ("shop", *back, "--github-news", "off"), ("shop", *back, "--decide", "on")):
+            self.refused(cloud, *argv)
+        self.assertEqual(run(cloud, "update", "shop", "--check-often", "off")[0], 0)      # allowed by itself, and opens no way round
+        self.refused(cloud, "shop", *back)
+        self.assertEqual(run(cloud, "update", "shop", "--github-news", "off")[0], 0)
+        self.refused(cloud, "shop", *back)
+        for more in ({"target": "integrations/other"}, {"limits": None}, {"AuthorizationType": "AWS_IAM"}):      # however the route is made
+            self.refused(self.limited(self.cloud(), **more), "shop", *back)
+        cloud.apis["api0001"]["routes"].pop()                                            # the route gone: back it goes
+        self.assertEqual(run(cloud, "update", "shop", *back)[0], 0)
+        self.assertEqual(run(self.limited(self.cloud(), key="POST /api/v1/github/events"), "update", "shop", *back)[0], 0)      # (another route is no reason)
+
+    def test_a_floor_already_shut_out_is_said_by_list_and_only_moved_forward(self):
+        cloud = self.limited(self.cloud(version="0.146.0"))
+        self.assertIn("shop's open pages do not update", run(cloud, "list")[1])
+        self.refused(cloud, "shop", "--decide", "on")
+        self.refused(cloud, "shop", "--version", "0.145.1")
+        code, said = run(cloud, "update", "shop", "--version", "0.147.0")
+        self.assertEqual(code, 0, said)
+        self.assertNotIn("do not update", run(cloud, "list")[1])
+        self.assertNotIn("do not update", run(self.limited(self.cloud(version="0.146.0"), route=False), "list")[1])
+        odd = self.limited(self.cloud(version="0.146.0"))
+        odd.apis["api0001"]["DisableExecuteApiEndpoint"] = False                         # an API the tool cannot vouch for: `list` still lists
+        self.assertEqual(run(odd, "list")[0], 0)
+
+    def test_asking_often_is_turned_off_before_a_floor_goes_back_even_with_the_route_gone(self):
+        cloud = self.limited(self.cloud())
+        self.assertEqual(run(cloud, "update", "shop", "--github-news", "on", "--check-often", "on")[0], 0)
+        cloud.apis["api0001"]["routes"].pop()
+        self.refused(cloud, "shop", "--version", "0.146.0", words="Give --check-often off as well.")
         self.assertEqual(run(cloud, "update", "shop", "--version", "0.146.0", "--check-often", "off")[0], 0)
 
     def test_on_and_off(self):

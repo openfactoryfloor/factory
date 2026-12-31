@@ -177,7 +177,8 @@ MEASURE = "FACTORY_MEASURE_READINGS"             # its one value here is `1`: of
 # ASKING OFTEN (`--check-often on|off`, from 0.147.0): an open page asks the floor every few seconds, and goes with it. Only
 # where that one question has a route and a limit of its own on the floor's API: within the whole API's (RATE) a few open
 # pages would use it up for everybody. The route is made by hand (docs/SERVERLESS.md); `on` is refused until it is there. A
-# floor older than 0.147.0 answers 404 to what comes by that route, and its open pages would stop updating.
+# floor older than 0.147.0 answers 404 to what comes by that route, and its open pages stop updating, whether or not they
+# ask often: so no `update` leaves a floor on such a version while its API has the route (`route_fits`), and `list` says so.
 NEWS, OFTEN = "FACTORY_GITHUB_NEWS", "FACTORY_CHECK_OFTEN"
 NEWS_SINCE = "0.146.0"
 OFTEN_SINCE = "0.147.0"
@@ -409,6 +410,25 @@ def often_fits(aws: Aws, one: dict, version: str, told) -> None:
     if not route or not any(limited(s) for s in api["stages"]):
         raise Stop(f"\"Has this project changed?\" has no limit of its own on {name}. " + words
                    + f"First give its API ({api['id']}) the route `{VERSION_ROUTE}`, leading where $default leads, and give that route a limit: docs/SERVERLESS.md, \"Told by GitHub\", says how.")
+
+
+def shut_out(aws: Aws, one: dict, version: str) -> str | None:
+    """The API (its id) that sends "has this project changed?" by VERSION_ROUTE to a floor of this version, which would
+    answer it 404; None where the version takes it, or no such route is there. Told by the route itself, never by whether
+    pages ask often: AWS sends the question by it either way. A version that cannot be read is taken as too old."""
+    if not at_own_address(one["env"]) or (version_of(version) or (0,)) >= version_of(OFTEN_SINCE):
+        return None
+    api = api_there(aws, one["name"])
+    return api["id"] if api and any(r.get("RouteKey") == VERSION_ROUTE for r in api["routes"]) else None
+
+
+def route_fits(aws: Aws, one: dict, version: str) -> None:
+    """Would open pages go on updating with the floor on this version? Refused here, before anything is changed."""
+    api = shut_out(aws, one, version)
+    if api:
+        raise Stop(f"{one['name']} would run version {version} while its API ({api}) has the route `{VERSION_ROUTE}`, which a version before {OFTEN_SINCE} answers with \"nothing at that address\": "
+                   f"open pages would stop updating, whatever --check-often says. Nothing was changed. Give --version {OFTEN_SINCE} or later, or take that route off the API first: "
+                   "docs/SERVERLESS.md, \"Told by GitHub\", says in what order.")
 
 
 def serving(one: dict) -> str:
@@ -1399,9 +1419,9 @@ def update(aws: Aws, names: list[str], everything: bool, version: str | None, de
             news_fits(aws, one, version or one["version"], told, account)
         if often is True:
             often_fits(aws, one, version or one["version"], told)
-        elif one["often"] and often is KEEP and told is not False and version_of(version or one["version"]) is not None and version_of(version or one["version"]) < version_of(OFTEN_SINCE):
-            raise Stop(f"{one['name']}'s pages ask every few seconds, by a route that version {version or one['version']} answers with \"nothing at that address\": open pages would stop updating. "
-                       f"Nothing was changed. First take the route `{VERSION_ROUTE}` off its API, and give --check-often off.")
+        route_fits(aws, one, version or one["version"])
+        if one["often"] and often is KEEP and told is not False and version_of(version or one["version"]) is not None and version_of(version or one["version"]) < version_of(OFTEN_SINCE):
+            raise Stop(f"{one['name']}'s pages ask every few seconds, which goes with {OFTEN_SINCE} or later, and it would run version {version or one['version']}. Nothing was changed. Give --check-often off as well.")
     if secret is not KEEP and secret is not None:
         secret = floor.secret_there(aws, secret, account, region)
     # The key each floor is to have, asked for (and only asked for) before anything is touched: there already and
@@ -1540,7 +1560,7 @@ def show(aws: Aws) -> int:
     if not there:
         aws.say("No floors on Lambda here yet.")
     shared = alias_arn(aws, SHARED_ALIAS) if there else None
-    behind = []
+    behind, shut = [], []
     for f in there:
         fn, led = function_name(f["name"]), True
         if at_own_address(f["env"]):                     # reached through its API: public once the API may call it and the domain leads to the API; and led to once the name says so
@@ -1554,6 +1574,11 @@ def show(aws: Aws) -> int:
             led = bool(public and zone and floor.ZONE.fullmatch(zone) and any(is_alias_to(r, domain) for r in named_records(aws, zone, host)))
             if public and not led:
                 behind.append((f["name"], zone))
+            try:
+                if shut_out(aws, f, f["version"]):
+                    shut.append((f["name"], f["version"]))
+            except Stop:                                 # an API this tool cannot vouch for: `update` says what is wrong with it
+                pass
         else:
             public = f["address"] and aws("lambda", "get-policy", "--function-name", fn, missing=("ResourceNotFoundException",)) is not None \
                 and aws("lambda", "get-function-url-config", "--function-name", fn, missing=("ResourceNotFoundException",)) is not None
@@ -1567,6 +1592,8 @@ def show(aws: Aws) -> int:
         aws.say("A floor with no address yet was stopped part-way through being made: `create` with the same words carries on.")
     for name, zone in behind:
         aws.say(f"{name} is ready behind its address, which still leads elsewhere: `switch {name} --zone {zone or 'ZONE'}` takes the name to it (`--plan` first shows how).")
+    for name, version in shut:
+        aws.say(f"{name}'s open pages do not update: its API has the route `{VERSION_ROUTE}`, which version {version} does not take. Move it to {OFTEN_SINCE} or later, or take the route off its API.")
     sharers, alone = [f["name"] for f in there if shared and f["key"] == shared], [f["name"] for f in there if not (shared and f["key"] == shared)]
     if sharers:
         aws.say(f"{len(sharers)} floor{'' if len(sharers) == 1 else 's'} lock{'s' if len(sharers) == 1 else ''} with the one shared KMS key ({SHARED_ALIAS}): {', '.join(sharers)}. "

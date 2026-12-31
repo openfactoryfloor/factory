@@ -963,6 +963,12 @@ class AnAddressOfItsOwn(unittest.TestCase):
             twice = through_gateway("GET", path, cookies=(mine,), route=route)            # (AWS says the route twice, and the two must agree)
             twice["requestContext"]["routeKey"] = "$default"
             self.assertEqual(read(self.copy(twice))[:3], shut)
+            for beside in ("GET /api/v1/projects/{owner}/{repo}/state", "", None):       # (nor is the one inside enough alone)
+                twice = through_gateway("GET", path, cookies=(mine,), route=route)
+                twice["routeKey"] = beside
+                self.assertEqual(read(self.copy(twice))[:3], shut, beside)
+            del twice["routeKey"]
+            self.assertEqual(read(self.copy(twice))[:3], shut)
         self.assertEqual(len(self.world.table.asked), asked)
         elsewhere = read(self.copy(through_gateway("GET", path, cookies=(mine,), route=route, domain="other.example.com")))
         self.assertEqual(elsewhere[0], 403)                                              # and at the floor's own address only

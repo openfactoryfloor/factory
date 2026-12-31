@@ -532,10 +532,11 @@ def forget_leave(aws: Aws, role: str, name: str, account: str, region: str) -> N
     NOT dynamodb:DeleteItem: with that, one whose condition fails is answered with the item whole when that is asked for
     (ReturnValuesOnConditionCheckFailure), and AWS has no condition key to refuse it. BatchWriteItem takes no condition and
     answers with nothing it deleted. It could also put, so it may name no attribute but the item's own name: a put of
-    anything a floor could read is refused, and one of the name alone leaves nothing there."""
+    anything a floor could read is refused, and one of the name alone leaves nothing there. Nor may it ask what a request
+    used, which tells an item's size."""
     aws("iam", "put-role-policy", "--role-name", role, "--policy-name", FORGET_LEAVE, "--policy-document", json.dumps({"Version": "2012-10-17", "Statement": [
         {"Effect": "Allow", "Action": "dynamodb:BatchWriteItem", "Resource": f"arn:aws:dynamodb:{region}:{account}:table/{copy_name(name)}",
-         "Condition": {"ForAllValues:StringEquals": {"dynamodb:Attributes": ["name"]}, "Null": {"dynamodb:Attributes": "false"}}}]}))
+         "Condition": {"ForAllValues:StringEquals": {"dynamodb:Attributes": ["name"]}, "Null": {"dynamodb:Attributes": "false"}, "StringEqualsIfExists": {"dynamodb:ReturnConsumedCapacity": "NONE"}}}]}))
 
 
 def feed_receiver(aws: Aws, name: str, feed: Feeding, receiver: dict) -> None:

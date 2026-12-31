@@ -108,6 +108,11 @@ def leave(store, repository: int, now: float, moved: bool = False, about: dict |
         store.put(f"news/{repository}", {"at": now}, until=now + DAY)
 
 
+def taken(store, repository: int, now: float) -> None:
+    """Mark that who may see it may have changed, and no more: for one of very many."""
+    store.put(f"moved/{repository}", {"at": now}, until=now + DAY)
+
+
 def came_before(store, delivery: str) -> bool:
     """Has everything this delivery marks been marked already?"""
     return store.get(f"seen/{delivery}") is not None

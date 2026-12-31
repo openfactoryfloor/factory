@@ -132,6 +132,7 @@ class Table:
         self.gate, self.hung = threading.Event(), threading.Event()
         self.slow = None             # an Event: every request waits for it (a deliberately slow answer), at most `slow_for` seconds
         self.slow_for = 5
+        self.busy = 0                # how many of a batch it leaves undone
         self.before = None           # called with (operation, name) before each request is done: to make things happen in between
 
     def no(self, req, code, kind):
@@ -156,7 +157,8 @@ class Table:
         assert headers["authorization"].startswith("AWS4-HMAC-SHA256 Credential=") and f"/{self.region}/dynamodb/aws4_request" in headers["authorization"]
         target, body = headers["x-amz-target"].split(".", 1)[1], json.loads(req.data)
         assert headers["x-amz-target"].startswith("DynamoDB_20120810.")
-        name = (body.get("Key") or body.get("Item"))["name"]["S"]
+        many = [one["DeleteRequest"]["Key"]["name"]["S"] for one in (body.get("RequestItems") or {}).get(self.name, ())]      # BatchWriteItem: written down under the first
+        name = many[0] if many else (body.get("Key") or body.get("Item"))["name"]["S"]
         self.asked.append((target, name, body, timeout))
         if self.before is not None:
             self.before(target, name)
@@ -173,7 +175,7 @@ class Table:
                 self.gate.wait(timeout)
                 raise TimeoutError("timed out")
             raise self.no(req, 500 if self.how in ("InternalServerError", "ServiceUnavailable") else 400, self.how)
-        if body.get("TableName") != self.name:
+        if body.get("TableName", next(iter(body.get("RequestItems") or {}), None)) != self.name:
             raise self.no(req, 400, "ResourceNotFoundException")
         try:
             with self.lock:
@@ -218,6 +220,15 @@ class Table:
         self._check(name, body)
         self.items.pop(name, None)
         return {}
+
+    def _BatchWriteItem(self, name, body):
+        """For deleting alone. `busy`: how many of them are left undone, as AWS may."""
+        (names,) = body["RequestItems"].values()
+        if set(body) != {"RequestItems"} or not 0 < len(names) <= 25 or len({json.dumps(one) for one in names}) != len(names) or any(set(one) != {"DeleteRequest"} or set(one["DeleteRequest"]) != {"Key"} for one in names):
+            raise Invalid("not a batch this table knows")
+        for one in names[self.busy:]:
+            self.items.pop(one["DeleteRequest"]["Key"]["name"]["S"], None)
+        return {"UnprocessedItems": {self.name: names[:self.busy]} if self.busy else {}}
 
     def _UpdateItem(self, name, body):
         update = body["UpdateExpression"]

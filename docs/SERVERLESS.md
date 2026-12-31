@@ -1060,7 +1060,7 @@ Everything GitHub signed is answered 202, kept or dropped. The function answers 
 1. The table `factory-floor-NAME-inbox`, of [the same shape](#turning-it-on) as the floor's own: a partition key called `name`, and time-to-live on `until`.
 2. The webhook's secret: at least 32 random characters, made by whoever runs the floor and put in Secrets Manager. It is not typed after a command.
 3. A role for the function that may do four things and no more: read that secret (and the same name with `-next`), read (`GetItem`) the floor's own table under `FLOOR-HOST|project/` only, read and add by name (`GetItem`, `PutItem`) in the inbox, and write its own log.
-4. The function, from the floor's image with `factory.github_events.handler` as its command: arm64, 256 MB, 10 seconds, 2 copies at most, its log kept 30 days, and the settings above.
+4. The function, from the floor's image with `factory.github_events.handler` as its command: arm64, 256 MB, 10 seconds (60 with [the feed](#the-feed)), 2 copies at most, its log kept 30 days, and the settings above.
 5. A route `POST /api/v1/github/events` on the floor's API leading to it, with a limit of its own (20 a second, 100 at once), given as in step 10, with every other route's limits. `hosting/aws_serverless.py` does not make this route, or the one in step 10, yet: until it does, `create` and `switch` refuse to touch a floor whose API has either. `update` and `list` work.
 6. An alarm on the function's log, for the line "unlisted installation created": a metric filter on those words, and an alarm that e-mails whoever runs the floor when it counts one. It says that somebody not on the list has installed the App.
 7. **Look at who has the App installed** (the App's settings on GitHub, and its installations). From the next step the deliveries of every installation arrive here, and each is dropped unless its number is on the list. Check that the list holds yours, and decide whether anybody else should be able to install the App.
@@ -1145,11 +1145,11 @@ The list of fields is `FIELDS` in `factory/copied.py`; an answer not on it is no
 
 **Nothing is decided from it.** A deciding press reads GitHub at that moment, by a way the copy is never put in.
 
-**How long.** Fourteen days after it was last written, which only a look by somebody who may write to the project does. Twelve months for a project whose account is on [the feed's](#the-feed) list, on a floor that takes the feed, and for no other (`ALONE` and `DAYS` in `factory/fields.py`). Each copy ends as it was last written: when the account leaves the list, or the feed is turned off, the copy keeps its twelve months until it is next written, by a reading that finds something changed or asks GitHub everything. A project nobody opens again keeps them. When you take a project off, remove its copy in the same command: `.venv/bin/python -m factory.served --store ... --hosted ... --copy dynamodb://factory-floor-NAME-copy remove OWNER/REPO` ([the command](#the-command)). **Without that it is still kept**, shown to nobody, until that time is up. The same goes for a project whose lease lapsed, whose App was uninstalled, or whose repository was deleted: nothing removes its copy by itself yet. The table is encrypted as every DynamoDB table is and has no backups: leave it out of any backup plan for the whole account.
+**How long.** Fourteen days after it was last written, which only a look by somebody who may write to the project does. Twelve months for a project whose account is on [the feed's](#the-feed) list, on a floor that takes the feed, and for no other (`ALONE` and `DAYS` in `factory/fields.py`). Each copy ends as it was last written: when the account leaves the list, or the feed is turned off, the copy keeps its twelve months until it is next written, by a reading that finds something changed or asks GitHub everything. A project nobody opens again keeps them. When you take a project off, remove its copy in the same command: `.venv/bin/python -m factory.served --store ... --hosted ... --copy dynamodb://factory-floor-NAME-copy remove OWNER/REPO` ([the command](#the-command)). **Without that it is still kept**, shown to nobody, until that time is up. The same goes for a project whose lease lapsed. When the App is taken off a project, or its repository is deleted or moved, the function that takes GitHub's deliveries deletes the copy at once, where [it was given the table](#the-feed). The table is encrypted as every DynamoDB table is and has no backups: leave it out of any backup plan for the whole account.
 
 ## The feed
 
-From 0.159.2 (0.159.0 for the function that takes the deliveries), and off unless it is turned on. **`shadow` is all there is so far: nothing is shown from it.** For a floor [told by GitHub](#told-by-github) that keeps [the stored copy](#the-stored-copy). The function that takes GitHub's deliveries keeps, of each, the few fields the page is drawn from. Each reading then compares them with what GitHub answers, and writes one line in the floor's log. That shows whether a page could be drawn from them. **It has not been run against a real GitHub or a real AWS yet.**
+From 0.159.2 (0.159.3 for the function that takes the deliveries), and off unless it is turned on. **`shadow` is all there is so far: nothing is shown from it.** For a floor [told by GitHub](#told-by-github) that keeps [the stored copy](#the-stored-copy). The function that takes GitHub's deliveries keeps, of each, the few fields the page is drawn from. Each reading then compares them with what GitHub answers, and writes one line in the floor's log. That shows whether a page could be drawn from them. **It has not been run against a real GitHub or a real AWS yet.**
 
 **What the function may keep.** The part that hears from GitHub may now store titles, labels, states and usernames from GitHub's messages, and the page may show them without asking GitHub first; it still never stores descriptions, comments, code or e-mail addresses, and nothing is ever decided from what it stores. (In `shadow` the page does not show them.) It may store branch names and a fork's repository name as well. With them go what a row needs to be used: numbers, times, commit ids, links, account numbers, and the factory's own marks. The list is `FORMS` in `factory/feed.py`.
 
@@ -1157,7 +1157,7 @@ From 0.159.2 (0.159.0 for the function that takes the deliveries), and off unles
 
 - Each reading takes out what it has compared. A record edited or deleted is remembered until GitHub has been asked everything.
 - Nothing is kept for a project nobody has looked at in twelve months, and what is there is gone by then. [The stored copy](#the-stored-copy) of a project the feed is for is kept as long, in place of its fourteen days.
-- When the App is uninstalled or suspended, or the repository is taken off it, deleted or transferred, the function deletes both items at once, for every repository the delivery names. When one cannot be deleted it answers 503, and the delivery is not taken as having come: have GitHub send it again (the App's settings, Advanced).
+- When the App is uninstalled or suspended, or the repository is taken off it, deleted or transferred, the function deletes both items at once, for every repository the delivery names, **and the project's [stored copy](#the-stored-copy)** two seconds later (from 0.159.3), when no reading under way can write it again. Its leave there is for deleting alone, by a request that AWS answers with nothing of what was deleted: it cannot read or list a copy. When one cannot be deleted, or there were too many for its minute, it answers 503 or is cut off, and the delivery is not taken as having come: have GitHub send it again (the App's settings, Advanced).
 - What the project's record would not let be shown is not kept: under `show: public`, a repository that is not public has nothing here, and one made private loses what there was.
 - `factory.served remove`, given `--feed`, deletes them with the record.
 
@@ -1171,19 +1171,21 @@ From 0.159.2 (0.159.0 for the function that takes the deliveries), and off unles
 | `FACTORY_GITHUB_FEED` | both | `dynamodb://factory-floor-NAME-feed`. The function keeps it when the feed is off, so that what is taken away still goes from the table |
 | `FACTORY_FEED_ACCOUNTS` | both, the same | The accounts, by GitHub's numbers, with commas between |
 | `FACTORY_FEED_INSTALLATIONS` | the function | The installations, the same way |
+| `FACTORY_COPY` | both, the same | `dynamodb://factory-floor-NAME-copy`. The function only deletes there, with the feed on or off |
 
-**Turning it on.** `FUNCTION` is the function that takes the deliveries, and its first two steps are done by hand:
+**Turning it on.** `FUNCTION` is the function that takes the deliveries, and its first three steps are done by hand:
 
 ```
-aws lambda update-function-code --function-name FUNCTION --image-uri REPOSITORY:0.159.2-lambda
+aws lambda update-function-code --function-name FUNCTION --image-uri REPOSITORY:0.159.3-lambda
 aws lambda put-function-concurrency --function-name FUNCTION --reserved-concurrent-executions 2
-python3 hosting/aws_serverless.py update NAME --version 0.159.2 --feed shadow --receiver FUNCTION \
+aws lambda update-function-configuration --function-name FUNCTION --timeout 60
+python3 hosting/aws_serverless.py update NAME --version 0.159.3 --feed shadow --receiver FUNCTION \
     --feed-installations N,N --feed-accounts N,N
 ```
 
-The last makes the table, gives the floor's role and the function's leave to get, put and delete in it, and sets both. To change a list, give both again. It is refused, with nothing changed, unless both lists are given and the function is this floor's, is on 0.159.0 or later, and is held to two copies.
+The last makes the table, gives the floor's role and the function's leave to get, put and delete in it, and sets both. It gives the function leave to delete in the table of stored copies (`dynamodb:BatchWriteItem`, on no attribute but `name`), and no other leave there. To change a list, give both again. It is refused, with nothing changed, unless both lists are given and the function is this floor's, is on 0.159.3 or later, is held to two copies, and may run for a minute.
 
-**Turning it off:** `update NAME --feed off --receiver FUNCTION`. The table is left, with what is in it: the tool prints the command that deletes it. Once it is deleted, take `FACTORY_GITHUB_FEED` off the function, or a delivery that takes something away is answered 503.
+**Turning it off:** `update NAME --feed off --receiver FUNCTION`. The table is left, with what is in it: the tool prints the command that deletes it. Once it is deleted, take `FACTORY_GITHUB_FEED` off the function (and `FACTORY_COPY`, once the table of stored copies is), or a delivery that takes something away is answered 503.
 
 **The line in the floor's log**, found with the filter `"Feed of"`. It holds fixed words and numbers, the project by GitHub's number for it:
 
@@ -1196,7 +1198,7 @@ The last makes the table, gives the floor's role and the function's leave to get
 | `same`, `different` | What the feed says as GitHub does, and what it does not, or lost. **`different` should be 0**: each needs a cause |
 | `asked` | What would not have been shown until GitHub had answered |
 | `later` | What changed on GitHub again before the reading, after the last delivery about it |
-| `behind` | From 0.160.0: GitHub's answer was older than its own delivery, by GitHub's own times. What its answer does not list has no time, and is `different` |
+| `behind` | From 0.160.0: GitHub's answer was older than its own delivery, by GitHub's own times. What its answer does not list has no time, and is `different`. `behind 104, 107`, after `better`, gives GitHub's numbers for them. The same number in two readings more than a minute apart needs a cause: the script below lists those |
 | `untold` | What changed with no delivery to say so |
 | `better` | What would have looked better than GitHub says. **This must be 0** |
 | `saw` | From 0.160.0: what the reading shows to have happened, in the fixed words of `SAW` in `factory/feed.py`. Left out when there is nothing |

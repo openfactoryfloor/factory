@@ -752,7 +752,7 @@ def head_review_events(gh, cfg: dict, pr: dict, statuses: list[dict], comments: 
     """The review station's events on a pull request's present head commit, worked out exactly as `export` works
     them out, from the head commit's statuses and the pull request's comments as the caller read them (all of them:
     a list cut short gives other events). For a caller that must read little (sinks.own): no commit list, no
-    checks, one commit. `tests` (0.159.8): the checks stations' on that commit as well, asked of GitHub here.
+    checks, one commit. `tests` (0.160.3): the checks stations' on that commit as well, asked of GitHub here.
     `unsettled`: as `export`."""
     now = datetime.datetime.strptime(recorded, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.timezone.utc) if recorded \
         else datetime.datetime.now(datetime.timezone.utc)

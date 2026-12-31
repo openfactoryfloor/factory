@@ -786,7 +786,7 @@ class Door:
     def _change(self, gh, projects, pr: dict, merging: bool = False) -> dict:
         """An open pull request as the status report reads it (status.gather): its events, how often it was sent
         back, and where it stands, so that the bin's own rule (hoppers.in_the_bin) answers here as it does there.
-        `merging` (0.159.8): as a merge from the project's page reads it (decide.newest_now), its newest version alone."""
+        `merging` (0.160.3): as a merge from the project's page reads it (decide.newest_now), its newest version alone."""
         from . import decide, events, review_gate, status
         now = datetime.datetime.fromtimestamp(self.clock(), datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         try:

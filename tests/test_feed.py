@@ -796,7 +796,7 @@ class AtTheDoor(unittest.TestCase):
         with mock.patch.object(floor.fed, "get", side_effect=store.Unreachable(SECRET)):
             floor.comes(*change(self.busy, 104))
         for line in [line for line in floor.said if line not in github_events.WORDS]:
-            self.assertRegex(line, rf"^feed: ({'|'.join(feed.KINDS)}): ({'|'.join(feed.WORDS)})( \(\d+ rows, \d+ numbers\))?$")
+            self.assertRegex(line, rf"^feed: ({'|'.join(feed.KINDS)}): ({'|'.join(feed.WORDS)})( \(\d+ rows, \d+ numbers\))?( [0-9a-f]{{8}}-[0-9a-f]{{4}}-[0-9a-f]{{4}}-[0-9a-f]{{4}}-[0-9a-f]{{12}})?$")
         self.assertEqual(len(floor.said), 12)
         floor = Floor()                                  # and the floor's own line
         floor.reading()
@@ -805,6 +805,28 @@ class AtTheDoor(unittest.TestCase):
         self.assertEqual(len(floor.said), 1)
         words = {"Feed", "of", "whole", "part", "told", "rows", "missed", "better", *feed.KINDS, *feed.OUTCOMES, "other", *(name for _, name in feed.PLACES)}
         self.assertEqual(set("".join(c if c.isalpha() else " " for c in floor.said[0]).split()) - words, set())
+
+    def test_githubs_id_ends_the_line_of_a_delivery_that_was_kept_or_that_failed(self):
+        """[M7] So that a person can find it on the App's page. In no other line, and of no other shape."""
+        floor = Receiver()
+        floor.comes(*change(self.busy, 104))
+        self.assertRegex(floor.said[0], rf"^feed: change: kept \(1 rows, \d numbers\) {ev.guid(1)}$")
+        self.assertEqual(floor.said[1:], [github_events.KEPT])
+        with mock.patch.object(floor.fed, "get", side_effect=store.Unreachable(SECRET)):
+            floor.comes(*change(self.busy, 104))
+        self.assertEqual(floor.said[2:], [f"feed: change: {feed.DOWN}", github_events.KEPT])
+        with mock.patch.object(floor.marks, "get", side_effect=store.Unreachable(SECRET)):      # GitHub is answered 503, and shows it as one that failed
+            self.assertEqual(floor.comes(*change(self.busy, 104)), 503)
+        self.assertEqual(floor.said[4:], [f"{github_events.NOT_KEPT} {ev.guid(3)}"])
+        for other in (Receiver(accounts=(5,)), Receiver(keeping=False)):      # whose feed it is not
+            other.comes(*change(self.busy, 104))
+            with mock.patch.object(other.marks, "get", side_effect=store.Unreachable(SECRET)):
+                other.comes(*change(self.busy, 104))
+            self.assertFalse([line for line in other.said if re.search(feed.DELIVERY.pattern, line)], other.said)
+        whole = "0123abcd-4567-89ab-cdef-0123456789ab"
+        self.assertEqual([feed.Taking.named(one) for one in (whole, whole.upper())], [" " + whole] * 2)
+        for wrong in (None, 5, "", SECRET, whole[:-1], whole + "0", whole + "\n", " " + whole, whole.replace("-", ""), whole.replace("a", "g"), whole.replace("0", "\u0660"), f"{whole} {whole}", whole.replace("4567-89ab", "456789-ab")):
+            self.assertEqual(feed.Taking.named(wrong), "", wrong)
 
     def test_when_the_app_or_the_repository_is_taken_away_it_all_goes_at_once(self):
         """[R1] [R4] By the receiver itself, with the feed on or off."""

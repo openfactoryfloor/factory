@@ -1188,6 +1188,8 @@ The last makes the table, gives the floor's role and the function's leave to get
 
 **Turning it off:** `update NAME --feed off --receiver FUNCTION`. The table is left, with what is in it: the tool prints the command that deletes it. Once it is deleted, take `FACTORY_GITHUB_FEED` off the function (and `FACTORY_COPY`, once the table of stored copies is), or a delivery that takes something away is answered 503.
 
+**The receiver's log**, from 0.160.7: `feed: change: kept (1 rows, 1 numbers) 0123abcd-…` ends with GitHub's id for the delivery, all 36 characters of it. So does `could not be kept`, the line of one that GitHub shows as failed. GitHub's list of the App's deliveries has the same id. It is a random number: it opens nothing and names nobody.
+
 **The line in the floor's log**, found with the filter `"Feed of"`. It holds fixed words and numbers, the project by GitHub's number for it:
 
 `Feed of 1, part: told 3 (change 2, request 1), rows 3, missed 0; same 1 (changes 1), asked 0, later 0, behind 0, untold 1 (requests 1), different 0; better 0; saw labels 1.`

@@ -100,7 +100,7 @@ COPIED_SECONDS = 5               # the same, on a floor that keeps the stored co
 OFTEN_EVERY, OFTEN_READING = 0.9, 0.3      # app.VERSION_EVERY where a page may ask often (--check-often): just under the page's own second (AUTO_AT_IT) and its soonest ask again (AUTO_SOON)
 SETTLE = 2                       # a reading, or GitHub's yes, from less than this after a delivery's mark counts as from before it: GitHub's answers can run
                                  # a moment behind its deliveries, and two machines' clocks differ a little
-WORK = {"reading": "reading", "cost": "cost report"}      # what each job is called in the log
+WORK = {"reading": "reading", "cost": "cost report", "agents": "reading for an agent"}      # what each job is called in the log
 STAGES = ("changes", "lines", "hoppers")      # the stages of a reading that are said (status.gather)
 
 
@@ -1822,6 +1822,23 @@ class Projects(app.Projects):
         finally:
             held.give_back()
 
+    def _number(self, project: str) -> int | None:
+        """The number of a reading that is beginning, from the store, for every copy alike (`later_of`): above the kept
+        reading's, whatever the store counts from. None when it will not count (it is then ordered by its time)."""
+        room = self.room
+        try:
+            number, last = room.store.count("made/" + room.kept_as, 1), (room.history.reading or {}).get("serial")
+            if type(last) is int and number <= last:
+                # The store began counting again under a kept reading with a higher number: the floor moved to another
+                # address (every name in its table is under the address) or was given a new table, and its history, in
+                # the bucket, came along. It counts on from there. (0.155.1: until then that one stood as the newest
+                # until as many readings had been made again, and nothing said so.)
+                number = room.store.count("made/" + room.kept_as, last - number + 1)
+                room.tell(f"The numbers of {project}'s readings had begun again below the kept one's ({last}), so this one is number {number}.")
+            return number
+        except stores.StoreError:
+            return None
+
     def _read(self, project: str, progress=None) -> dict:
         """As app.Projects._read: read GitHub now, add what it says happened to the kept history, and when the
         reading is everybody's, say so in the store. `progress`: told how far the reading has got (status.gather)."""
@@ -1830,20 +1847,7 @@ class Projects(app.Projects):
         def work():
             if not room.history.looked:                  # (a copy that has not looked for what is kept yet: what is remembered of ended changes comes from it)
                 room.history.catch_up()
-            serial = None
-            try:                                         # numbered as it is begun, by the store, for every copy alike (`later_of`)
-                number = room.store.count("made/" + room.kept_as, 1)
-                last = (room.history.reading or {}).get("serial")
-                if type(last) is int and number <= last:
-                    # The store began counting again under a kept reading with a higher number: the floor moved to
-                    # another address (every name in its table is under the address) or was given a new table, and
-                    # its history, in the bucket, came along. It counts on from there. (0.155.1: until then that
-                    # one stood as the newest until as many readings had been made again, and nothing said so.)
-                    number = room.store.count("made/" + room.kept_as, last - number + 1)
-                    room.tell(f"The numbers of {project}'s readings had begun again below the kept one's ({last}), so this one is number {number}.")
-                serial = number
-            except stores.StoreError:                    # (no number: it is ordered by its time)
-                pass
+            serial = self._number(project)
             report = gather(self._config(project), 7, keep_events=True, remembered=self._settled(project),
                             **({"progress": progress} if progress is not None else {}))      # (asked for only where it is said to somebody: otherwise the reading is called exactly as it always was)
             if serial is not None:

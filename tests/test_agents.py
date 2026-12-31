@@ -822,6 +822,20 @@ class Readings(Case):
         code, said = self.state(key)
         self.assertEqual((code, said["error"]), (503, agents.UNREAD))
         self.assertEqual(self.jobs(tl.SHOP), [])   # and not tried again at once
+        said = self.world.log()
+        self.assertIn(f"The reading for an agent of {tl.SHOP} failed: RuntimeError.\n", said)
+        self.assertNotIn("somebody's allowance", said)
+
+    def test_its_number_goes_on_from_the_kept_readings_when_the_table_begins_afresh(self):
+        key = self.connect()
+        self.floor.about(self.mine, tl.SHOP, "state")
+        self.floor.copy(tl.named(tl.SHOP))               # a person's reading, number 1
+        history = self.floor.copy.signins.rooms[tl.SHOP].history
+        history.reading = {**history.reading, "serial": 10}
+        self.floor.copy.signins.store.delete("made/" + tl.kept_as(tl.SHOP))
+        self.look(f"projects/{tl.SHOP}/state?fresh=1", key)
+        self.floor.copy(tl.named(tl.SHOP))
+        self.assertEqual(self.look(f"projects/{tl.SHOP}/state", key)[1]["serial"], 11)
 
     def test_for_somebody_who_may_only_look_none_is_made(self):
         self.start(FACTORY_LET_IN="read")

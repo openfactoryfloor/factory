@@ -1029,8 +1029,6 @@ CHECK_SEEN = re.compile(r"<!-- factory-check (passed|failed|not run|none) -->") 
 CHECK_LINES = 3                  # of a failing check's last lines, at most this many on the Request page
 PICTURES_SEEN = re.compile(r"<!-- factory-pictures run=([1-9][0-9]{0,15}) name=(factory-pictures-[1-3]-[0-9a-f]{16}) files=((?:(?:before|after)-[1-6]\.png,?){0,12})"
                            r"( same)?(?: missing=((?:(?:before|after):(?:build|answer|taken|none),?){1,2}))? -->")      # (builder.PICTURES_SEEN)
-MISSING_WORDS = {"build": "its build failed", "answer": "the app did not answer at its address", "taken": "the pictures could not be taken",
-                 "none": "no picture could be taken"}      # (builder.MISSING_WORDS)
 
 
 FENCED_SEEN = re.compile(r"<!-- factory-fenced path=([A-Za-z0-9%._~/-]{1,600}) -->")      # (builder.FENCED_SEEN)
@@ -1060,10 +1058,9 @@ def built_words(body) -> dict:
     for line in lines:
         pics = PICTURES_SEEN.fullmatch(line)
         if pics:
-            # The pictures its own check took (builder.picture_words, 0.135.0): which run's artifact, by name.
-            out["pictures"] = {"run": int(pics.group(1)), "name": pics.group(2), "files": [f for f in pics.group(3).split(",") if f][:12],
-                               **({"same": True} if pics.group(4) else {}),
-                               **({"missing": dict(part.split(":") for part in pics.group(5).split(",") if part)} if pics.group(5) else {})}
+            # The description says there are pictures (builder.picture_words): enough to offer the button, and for nothing
+            # else. Whose they are, and what they show, is never read here: anybody who can edit it could say anything.
+            out["pictures"] = True
             at = None
             continue
         seen = CHECK_SEEN.fullmatch(line)
@@ -1107,6 +1104,7 @@ PICTURES_SAME = ("Made by the change's own app on a test machine. The pictures a
 
 
 NO_PICTURES = "No pictures for this version."
+UNSHOWN = "GitHub would not show this run's pictures to you."
 PUSHED_WITH = re.compile(r"Pushed by the builder, run ([1-9][0-9]{0,15}), (factory-pictures-[1-3]-[0-9a-f]{16})")      # (builder.PUSHED_WITH)
 
 
@@ -1122,22 +1120,33 @@ def factorys_run(gh, run: int, branch: str) -> bool:
         and bool(branch) and found.get("head_branch") == branch
 
 
-def of_this_commit(gh, head: str, pics: dict) -> bool:
-    """Are these pictures of exactly commit `head`? Only by the builder's own word, on that very commit, set with the
-    workflow's own token as it pushed it (builder.mark_pushed): the pull request's description can be edited, and a
-    commit pushed later by anybody has no such word."""
+def pictures_word(gh, head: str) -> tuple[int, str] | None:
+    """(run, name) of the pictures of exactly commit `head`, by the builder's own word on that very commit, set with
+    the workflow's own token as it pushed it (builder.mark_pushed), or None. Never by the pull request's description,
+    which a change's author can write; a commit pushed later by anybody has no such word."""
     from . import events
-    listed = gh.get(f"commits/{head}/statuses?per_page=100")
+    listed = gh.get(f"commits/{head}/statuses?per_page=100") if re.fullmatch(r"[0-9a-f]{40}", head) else None
     if not isinstance(listed, list) or not events.pushed_mark(listed):
-        return False
+        return None
     word = PUSHED_WITH.fullmatch(str(next(s for s in listed if isinstance(s, dict) and s.get("context") == events.PUSHED_CONTEXT).get("description") or ""))
-    return bool(word) and (int(word.group(1)), word.group(2)) == (pics.get("run"), pics.get("name"))
+    return (int(word.group(1)), word.group(2)) if word else None
 
 
-def open_pictures(data: bytes, allowed: list[str]) -> list[dict]:
+def pictures_from(gh, pr: dict, head: str) -> tuple[int, str] | None:
+    """(run, name) of the pictures of pull request `pr` at its commit `head`, or None: only for a change into the
+    repository's default branch, as GitHub names that branch now (a pull request's base is its author's choice), and
+    only from the factory's own run. Asked afresh every time, with the person's own access; nothing of it is kept."""
+    default = (gh.get("") or {}).get("default_branch")
+    if not isinstance(default, str) or not default or (pr.get("base") or {}).get("ref") != default:
+        return None
+    word = pictures_word(gh, head)
+    return word if word is not None and factorys_run(gh, word[0], default) else None
+
+
+def open_pictures(data: bytes) -> list[dict]:
     """The PNGs in an artifact's zip, read strictly and bounded: at most twelve entries, each named as the builder
-    names them and among those its pull request lists, each at most PICTURE_MOST unpacked (by the zip's word and by
-    what is read), each a PNG by its header. Anything else in it makes it none."""
+    names them and none twice, each at most PICTURE_MOST unpacked (by the zip's word and by what is read), each a PNG
+    by its header. Anything else in it makes it none."""
     import io
     import zipfile
     import zlib
@@ -1146,13 +1155,13 @@ def open_pictures(data: bytes, allowed: list[str]) -> list[dict]:
     try:
         with zipfile.ZipFile(io.BytesIO(data)) as found:
             entries = found.infolist()
-            if not entries or len(entries) > 12:
+            if not entries or len(entries) > 12 or len({e.filename for e in entries}) != len(entries):
                 return []
             out = []
             for entry in entries:
                 # What the zip says of an entry is its own word: each is held to it AND to what is read. Only stored
                 # or deflated, never encrypted, and neither its packed nor its unpacked size over the bound.
-                if not PICTURE_FILE.fullmatch(entry.filename) or entry.filename not in allowed or entry.file_size > PICTURE_MOST \
+                if not PICTURE_FILE.fullmatch(entry.filename) or entry.file_size > PICTURE_MOST \
                         or entry.compress_size > PICTURE_MOST or entry.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED) or entry.flag_bits & 0x1:
                     return []
                 with found.open(entry) as f:
@@ -1167,50 +1176,40 @@ def open_pictures(data: bytes, allowed: list[str]) -> list[dict]:
         return []
 
 
-def pictures_at(gh, cfg: dict, pr: dict, head: str, words: dict) -> dict:
-    """`pictures_of` a built pull request, only from the factory's own run; with `head` where they are of exactly that
-    commit. `words`: its description as `built_words` read it."""
-    pics = words["pictures"]
+def fetch_pictures(gh, run: int, name: str) -> list[dict] | str:
+    """The pictures in artifact `name` of run `run`, opened and checked, or why there are none in words. Which run and
+    name, `pictures_from` said. Its size is asked first, and its zip fetched through GitHub's redirect by this server
+    (never handed to the browser), bounded, and opened strictly."""
     try:
-        if not factorys_run(gh, pics["run"], str((pr.get("base") or {}).get("ref") or "")):
-            return {"why": NO_PICTURES}
-        exact = bool(re.fullmatch(r"[0-9a-f]{40}", head)) and of_this_commit(gh, head, pics)
+        listed = gh.get(f"actions/runs/{run}/artifacts?name={name}&per_page=5") or {}
     except urllib.error.HTTPError as e:
-        return {"why": "GitHub would not show this run's pictures to you." if e.code in (401, 403, 404, 410) else "GitHub could not be read just now."}
-    return {**pictures_of(gh, cfg, words), **({"head": head} if exact else {})}
-
-
-def pictures_of(gh, cfg: dict, built: dict) -> dict:
-    """The pictures of a built change, with the person's own GitHub access: {"pictures": [...], "words"} or
-    {"why"}. Each has its SHA-256, taken here from the bytes just opened.
-    Whose run it is, and which commit they are of, the caller asks first (factorys_run, of_this_commit). The artifact is found by the run and the name the pull request gives, its size asked first, and its zip
-    fetched through GitHub's redirect by this server (never handed to the browser), bounded, and opened strictly."""
-    import base64
-    pics = (built or {}).get("pictures")
-    if not pics:
-        return {"why": "No pictures were taken of this change."}
-    missing = [f"No pictures {w} the change: {MISSING_WORDS.get(why, MISSING_WORDS['taken'])}." for w, why in (pics.get("missing") or {}).items()]
-    if not pics.get("files"):
-        return {"why": " ".join(missing) or "No pictures were taken of this change."}
-    try:
-        listed = gh.get(f"actions/runs/{pics['run']}/artifacts?name={pics['name']}&per_page=5") or {}
-    except urllib.error.HTTPError as e:
-        return {"why": "GitHub would not show this run's pictures to you." if e.code in (401, 403, 404) else "GitHub could not be read just now."}
-    found = next((a for a in listed.get("artifacts") or [] if isinstance(a, dict) and a.get("name") == pics["name"] and not a.get("expired")), None)
+        return UNSHOWN if e.code in (401, 403, 404) else "GitHub could not be read just now."
+    found = next((a for a in listed.get("artifacts") or [] if isinstance(a, dict) and a.get("name") == name and not a.get("expired")), None)
     if found is None:
-        return {"why": "The pictures are no longer kept (an artifact is kept 14 days)."}
+        return "No pictures of this version are kept (they are kept 14 days)."
     if type(found.get("size_in_bytes")) is not int or found["size_in_bytes"] > PICTURES_ZIP_MOST or type(found.get("id")) is not int:
-        return {"why": "The pictures are larger than this page opens."}
+        return "The pictures are larger than this page opens."
     data = gh.redirected(f"actions/artifacts/{found['id']}/zip", PICTURES_ZIP_MOST) if hasattr(gh, "redirected") else None
     if data is None:
-        return {"why": "The pictures could not be fetched from GitHub just now."}
-    opened = open_pictures(data, pics["files"])
-    if not opened:
-        return {"why": "The pictures could not be read as the builder keeps them, so they are not shown."}
+        return "The pictures could not be fetched from GitHub just now."
+    return open_pictures(data) or "The pictures could not be read as the builder keeps them, so they are not shown."
+
+
+def pictures_said(cfg: dict, opened: list[dict]) -> dict:
+    """What the page is given of opened pictures: each with its SHA-256, taken here from its bytes; whether before and
+    after are the same, by those bytes; and which are missing, by which files are there. Nothing of it is anybody's word."""
+    import base64
     pages = ((((hoppers.settings(cfg) or {}).get("builder") or {}).get("show") or {}).get("pages")) or []
-    words = " ".join([PICTURES_SAME if pics.get("same") else PICTURES_WORDS, *missing])
-    return {"words": words, "same": bool(pics.get("same")), "pictures": [{"file": p["file"], "sha256": hashlib.sha256(p["png"]).hexdigest(), "when": p["when"], "page": pages[p["n"] - 1] if p["n"] <= len(pages) else None,
-                                                    "png": base64.b64encode(p["png"]).decode()} for p in opened]}
+    page = lambda n: pages[n - 1] if n <= len(pages) else None      # noqa: E731
+    marks = {(p["n"], p["when"]): hashlib.sha256(p["png"]).hexdigest() for p in opened}
+    numbers = sorted({n for n, _ in marks})
+    missing = []
+    for when in ("before", "after"):
+        gone = [n for n in numbers if (n, when) not in marks]
+        missing += [f"No pictures {when} the change."] if gone and gone == numbers else [f"No picture of {page(n) or f'page {n}'} {when} the change." for n in gone]
+    same = not missing and all(marks[n, "before"] == marks[n, "after"] for n in numbers)
+    return {"words": " ".join([PICTURES_SAME if same else PICTURES_WORDS, *missing]), "same": same,
+            "pictures": [{"file": p["file"], "sha256": marks[p["n"], p["when"]], "when": p["when"], "page": page(p["n"]), "png": base64.b64encode(p["png"]).decode()} for p in opened]}
 
 
 # ── the Request page: a person's own way through the door ─────────────────────────────────────────────────────────

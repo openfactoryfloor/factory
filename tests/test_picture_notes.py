@@ -37,12 +37,16 @@ class Shop(deciding.Hub):
         self.asked = []
         self.run = {"id": 9, "path": ".github/workflows/factory-builder.yml", "event": "workflow_dispatch", "head_branch": "main",
                     "repository": {"full_name": "example/shop"}, "head_repository": {"full_name": "example/shop"}}
+        self.files = {name: png(extra=name.encode()) for name in FILES}
+        self.default = "main"
         self.word = {"context": events.PUSHED_CONTEXT, "state": "success", "creator": BOT, "description": builder.PUSHED_WITH.format(run=9, name=NAME)}
         self.pr = {"number": 12, "state": "open", "body": SAID, "base": {"ref": "main"},
                    "head": {"sha": HEAD, "ref": "factory/item-5", "repo": {"full_name": "example/shop"}}}
 
     def get(self, path):
         self.asked.append(path)
+        if path == "":
+            return {**self.said, "default_branch": self.default}
         if path == "pulls/12":
             return self.pr
         if path == "actions/runs/9":
@@ -55,7 +59,7 @@ class Shop(deciding.Hub):
 
     def redirected(self, path, most, seconds=90):
         self.asked.append(path)
-        return zipped({name: png(extra=name.encode()) for name in FILES})
+        return zipped(self.files)
 
 
 class Floor(unittest.TestCase):
@@ -98,8 +102,8 @@ class OnlyTheFactorysOwn(Floor):
 
     def test_only_by_the_builders_word_on_that_very_commit(self):
         for name, wrong in {"none": None, "somebody else's": {"creator": {"login": "alice", "type": "User", "id": 7}}, "no pictures in it": {"description": builder.PUSHED_SAID},
-                            "another run's": {"description": builder.PUSHED_WITH.format(run=8, name=NAME)}, "a failure": {"state": "failure"},
-                            "another name": {"description": builder.PUSHED_WITH.format(run=9, name=NAME[:-1] + "c")}, "more after it": {"description": builder.PUSHED_WITH.format(run=9, name=NAME) + " x"}}.items():
+                            "no run": {"description": builder.PUSHED_WITH.format(run=0, name=NAME)}, "a failure": {"state": "failure"},
+                            "no such name": {"description": builder.PUSHED_WITH.format(run=9, name="shop")}, "more after it": {"description": builder.PUSHED_WITH.format(run=9, name=NAME) + " x"}}.items():
             self.shop = Shop()
             self.shop.word = {**self.shop.word, **wrong} if wrong else None
             self.assertEqual(self.look(self.made(1))[1], {"why": "No pictures for this version."}, name)
@@ -118,6 +122,64 @@ class OnlyTheFactorysOwn(Floor):
     def test_which_version_must_be_said_and_nothing_but_a_commit(self):
         for query in ("", "head=", "head=main", f"head={HEAD}&head={HEAD}", f"head={HEAD.upper()}", f"head={HEAD}%0a"):
             self.assertEqual(app.answer(self.floor, f"{PATH}?{query}", {})[0], 400, query)
+
+    def test_whose_they_are_is_asked_for_each_change_and_never_kept(self):
+        # 1. The same artifact, already opened for one change, is given for no other change that has not the builder's
+        # own word, and for this one no longer once GitHub says otherwise.
+        self.assertIn("pictures", self.look()[1])
+        for name, wrong in {"another base": lambda s: s.pr["base"].update(ref="release"), "not the factory's run now": lambda s: s.run.update(event="pull_request"),
+                            "no word on the commit now": lambda s: setattr(s, "word", None)}.items():
+            self.shop = Shop()
+            wrong(self.shop)
+            self.assertEqual(self.look(self.made(1))[1], {"why": "No pictures for this version."}, name)
+        self.shop = Shop()
+        self.assertIn("pictures", self.look(self.made(2))[1])
+        self.assertEqual([a.split("?")[0] for a in self.shop.asked], ["pulls/12", "", f"commits/{HEAD}/statuses", "actions/runs/9"])      # all asked again; the picture's bytes were held
+
+    def test_only_a_change_into_the_repositorys_own_default_branch(self):
+        # 2. The base is its author's choice: a branch of theirs, with a run of the builder's file on it, gives nothing.
+        self.shop.pr["base"]["ref"] = self.shop.run["head_branch"] = "somebodys"
+        self.assertEqual(self.look()[1], {"why": "No pictures for this version."})
+        for default in ("trunk", "", None):
+            self.shop = Shop()
+            self.shop.default = default
+            self.assertEqual(self.look(self.made(1))[1], {"why": "No pictures for this version."}, default)
+        self.shop = Shop()                                                                    # (a default branch by another name is as good)
+        self.shop.default = self.shop.pr["base"]["ref"] = self.shop.run["head_branch"] = "trunk"
+        self.assertIn("pictures", self.look(self.made(1))[1])
+
+    def test_nothing_of_the_description_is_believed(self):
+        # 3. Not that they are the same, not why one is missing, not whose they are: each from GitHub and the bytes.
+        lies = [builder.PICTURES_SAID.format(run=run, name=name, files=files, flags=flags) for run, name, files, flags in (
+            (9, NAME, ",".join(FILES), " same"), (9, NAME, "after-1.png", " missing=before:build"), (8, NAME[:-1] + "c", ",".join(FILES), " same missing=after:answer"))]
+        true = self.look()[1]
+        self.assertFalse(true["same"])
+        for body in (*lies, "", None):
+            self.shop = Shop()
+            self.shop.pr["body"] = body
+            with mock.patch.object(hoppers, "built_for", lambda pr, repo: 5):
+                self.assertEqual(self.look(self.made(1))[1], true, body)
+
+    def test_the_same_and_the_missing_are_worked_out_from_the_files(self):
+        def said(files):
+            return intake.pictures_said({}, intake.open_pictures(zipped(files)))
+        one, two = png(extra=b"1"), png(extra=b"2")
+        self.assertEqual([said(f)["same"] for f in ({"before-1.png": one, "after-1.png": one}, {"before-1.png": one, "after-1.png": two}, {"before-1.png": one},
+                                                    {"before-1.png": one, "after-1.png": one, "after-2.png": one}, {"before-1.png": one, "after-1.png": one, "before-2.png": one, "after-2.png": two})],
+                         [True, False, False, False, False])
+        self.assertTrue(said({"before-1.png": one, "after-1.png": one})["words"].startswith("Made by the change's own app on a test machine. The pictures are the same before and after"))
+        self.assertTrue(said({"after-1.png": one})["words"].endswith("not that it is right. No pictures before the change."))
+        self.assertTrue(said({"before-1.png": one, "after-1.png": one, "after-2.png": one})["words"].endswith("No picture of page 2 before the change."))
+
+    def test_a_zip_that_names_a_picture_twice_is_none(self):
+        import warnings
+        import zipfile
+        out = io.BytesIO()
+        with warnings.catch_warnings(), zipfile.ZipFile(out, "w") as z:
+            warnings.simplefilter("ignore")
+            z.writestr("after-1.png", png())
+            z.writestr("after-1.png", png(extra=b"2"))
+        self.assertEqual(intake.open_pictures(out.getvalue()), [])
 
     def test_the_builder_says_it_of_the_commit_it_pushes(self):
         said = []

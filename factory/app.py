@@ -1392,7 +1392,7 @@ class Projects:
                 raise decide.Refused("That is not one of your requests.")
             built = [p for p in page._built(gh, number) if isinstance(p, dict)]
             newest = max(built, key=lambda p: (p.get("state") == "open", p.get("number") or 0), default=None)
-            return self._pictures(project, gh, cfg, me, newest or {}, False)
+            return self._pictures(project, gh, cfg, me, newest or {})
         except (urllib.error.URLError, OSError, ValueError) as e:
             raise CannotAnswer("GitHub could not be read just now. Try again in a moment.") from e
 
@@ -1407,24 +1407,29 @@ class Projects:
             pr = gh.get(f"pulls/{number}")
             if not isinstance(pr, dict) or str((pr.get("head") or {}).get("sha") or "").lower() != head or hoppers.built_for(pr, gh.repo) is None:
                 return {"why": intake.NO_PICTURES}
-            return self._pictures(project, gh, self._config(project), self.login() or {}, pr, True)
+            return self._pictures(project, gh, self._config(project), self.login() or {}, pr)
         except (urllib.error.URLError, OSError, ValueError) as e:
             raise CannotAnswer("GitHub could not be read just now. Try again in a moment.") from e
 
-    def _pictures(self, project: str, gh, cfg: dict, me: dict, pr: dict, exact: bool) -> dict:
-        """The pictures a built change's description names, only from the factory's own run. `head` is in the answer when
-        they are of exactly the version the change stands at now, by the builder's own word on it; with `exact`, any
-        others are none. Their fingerprints are then written down for this person (`_pictures_seen`), and no picture is."""
+    def _pictures(self, project: str, gh, cfg: dict, me: dict, pr: dict) -> dict:
+        """The pictures of a built change at exactly the version it stands at now. Whose they are is asked of GitHub every
+        time, for this change and with this person's access (intake.pictures_from); only an artifact's opened bytes are
+        held a while, by its run and name. Their fingerprints are then written down for this person (`_pictures_seen`),
+        and no picture is."""
         from . import intake
-        words, who = intake.built_words(pr.get("body")), int(me.get("id") or 0)
-        pics, head = words.get("pictures") or {}, str((pr.get("head") or {}).get("sha") or "").lower()
-        now = time.monotonic()
+        who, head, now = int(me.get("id") or 0), str((pr.get("head") or {}).get("sha") or "").lower(), time.monotonic()
         with Projects.pictures_lock:
             # What has outlived its time is let go at every ask, whoever asks, so large answers do not linger.
             Projects.pictures_kept = {k: v for k, v in Projects.pictures_kept.items() if now - v[0] < Projects.PICTURES_KEPT_SECONDS}
-        if not pics:
-            return {"why": intake.NO_PICTURES} if exact else intake.pictures_of(gh, cfg, words)
-        key = (project, pics["run"], pics["name"], tuple(pics["files"]), head)
+        try:
+            of = intake.pictures_from(gh, pr, head) if head else None
+        except urllib.error.HTTPError as e:
+            if e.code not in (401, 403, 404, 410):
+                raise
+            return {"why": intake.UNSHOWN}
+        if of is None:
+            return {"why": intake.NO_PICTURES}
+        key = (project, *of)
         with Projects.pictures_lock:
             held = Projects.pictures_kept.get(key)
             if not held:
@@ -1434,27 +1439,26 @@ class Projects:
                     raise decide.Refused("Pictures are being fetched for other people just now. Try again in a moment.")
                 Projects.pictures_fetching.add(who)
         if held:
-            answer = held[1]                             # the same version's same pictures, asked again soon: GitHub is not asked for them
+            opened = held[1]                             # the same artifact, asked for again soon: not fetched again
         else:
             try:
-                answer = intake.pictures_at(gh, cfg, pr, head, words)
+                opened = intake.fetch_pictures(gh, *of)
             finally:
                 with Projects.pictures_lock:
                     Projects.pictures_fetching.discard(who)
                 Projects.PICTURES_AT_ONCE.release()
-            if "pictures" in answer:
-                with Projects.pictures_lock:
-                    if len(Projects.pictures_kept) >= Projects.PICTURES_KEPT_MOST:
-                        Projects.pictures_kept.pop(min(Projects.pictures_kept, key=lambda k: Projects.pictures_kept[k][0]))
-                    Projects.pictures_kept[key] = (now, answer)
-        if exact and "head" not in answer:
-            return {"why": intake.NO_PICTURES}
-        if "head" in answer and "pictures" in answer:
-            try:
-                self._shared_store().put(self._pictures_name(project, me, pr["number"], head),
-                                         {"run": pics["run"], "marks": [[p["file"], p["sha256"]] for p in answer["pictures"]]}, time.time() + PICTURES_NOTED_SECONDS)
-            except Exception:  # noqa: BLE001  the pictures are shown all the same: a decision's note then says nothing of them
-                pass
+            if isinstance(opened, str):
+                return {"why": opened}
+            with Projects.pictures_lock:
+                if len(Projects.pictures_kept) >= Projects.PICTURES_KEPT_MOST:
+                    Projects.pictures_kept.pop(min(Projects.pictures_kept, key=lambda k: Projects.pictures_kept[k][0]))
+                Projects.pictures_kept[key] = (now, opened)
+        answer = {**intake.pictures_said(cfg, opened), "head": head}
+        try:
+            self._shared_store().put(self._pictures_name(project, me, pr["number"], head),
+                                     {"run": of[0], "marks": [[p["file"], p["sha256"]] for p in answer["pictures"]]}, time.time() + PICTURES_NOTED_SECONDS)
+        except Exception:  # noqa: BLE001  the pictures are shown all the same: a decision's note then says nothing of them
+            pass
         return answer
 
     def talk_read(self, project: str, number: int, turn: int, at: int) -> dict:

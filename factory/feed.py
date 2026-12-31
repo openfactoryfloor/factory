@@ -60,7 +60,7 @@ from .fields import CHANGE, DAYS, OTHER, REQUEST, TITLE, change_bones, merges, p
 OFF, SHADOW, ON = MODES = ("off", "shadow", "on")        # (`on` is the floor's alone: the receiver writes the same under `shadow`)
 FOLD = 1                         # one more whenever `fold`, or what is kept of a delivery, changes: what was counted before then proves nothing of it
 # The least a shadow must have shown before `on`, on a floor whose accounts are all its owner's own: hosting/feed_count.py adds it up from the floor's log
-BAR = {"lines": 100, "whole": 5, "hours": 48, "change": 30, "request": 30, "push": 30, "comment": 30, "status": 30, "suite": 30, "run": 30}
+BAR = {"lines": 100, "whole": 5, "hours": 48, "same": 30, "samework": 10, "change": 30, "request": 30, "push": 30, "comment": 30, "status": 30, "suite": 30, "run": 30}
 # THE FIXED LIST of what a row may be, and what each may change. tests/test_feed.py holds it to the letter.
 PATCHES = {
     "change": ("pulls/N", "pulls?", "issues?"),          # a change, and its row in the lists

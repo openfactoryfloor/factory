@@ -565,13 +565,13 @@ class InSeconds(unittest.TestCase):
 
 class Proven(unittest.TestCase):
     """`on` is a setting, refused until the shadow's numbers are there."""
-    WHOLE = "fold=1 lines=100 whole=5 hours=48 better=0 late=0 betterlines=0 sameday=0 doubts=2 explained=2 change=30 review=0 request=30 push=30 comment=30 status=30 suite=30 run=30"
+    WHOLE = "fold=1 lines=100 whole=5 hours=48 same=30 samework=10 better=0 late=0 betterlines=0 sameday=0 doubts=2 explained=2 change=30 review=0 request=30 push=30 comment=30 status=30 suite=30 run=30"
     refused = tl.Settings.refused
 
     def test_each_number_that_is_short_refuses_it(self):
         self.assertEqual(feed.short_of(self.WHOLE), [])
-        for name, bad in (("fold", "fold=2"), ("better", "better=1"), ("explained", "explained=1"), ("explained", "explained=0"), ("lines", "lines=99"), ("whole", "whole=4"), ("hours", "hours=47"),
-                          *((kind, f"{kind}=29") for kind in feed.BAR if kind not in ("lines", "whole", "hours"))):
+        for name, bad in (("fold", "fold=2"), ("better", "better=1"), ("explained", "explained=1"), ("explained", "explained=0"), ("lines", "lines=99"), ("whole", "whole=4"), ("hours", "hours=47"), ("same", "same=29"), ("samework", "samework=9"),
+                          *((kind, f"{kind}=29") for kind in feed.BAR if kind not in ("lines", "whole", "hours", "same", "samework"))):
             for text in (re.sub(rf"\b{name}=\d+", bad, self.WHOLE), re.sub(rf"\b{name}=\d+ ?", "", self.WHOLE)):
                 self.assertEqual(feed.short_of(text), [name], text)
         self.assertEqual(len(feed.short_of("yes")), len(feed.BAR) + 3)
@@ -600,7 +600,7 @@ class Proven(unittest.TestCase):
         import feed_count
         self.assertEqual(feed_count.FOLD, feed.FOLD)
         fed = feed.Fed(OF, [], {}, dict.fromkeys(feed.KINDS, 1), None)
-        lines = [f"2026-03-{10 + n // 24:02}T{n % 24:02}:00:00 " + feed.line(1, fed, {}, 0, n < 5) for n in range(100)]
+        lines = [f"2026-03-{10 + n // 24:02}T{n % 24:02}:00:00 " + feed.line(1, fed, {"same": {"changes": 1}} if n < 10 else {"same": {"tip": 1}} if n < 30 else {}, 0, n < 5) for n in range(100)]
         short = lambda some: feed.short_of(feed_count.proof(feed_count.total(some)))      # noqa: E731
         self.assertEqual(short(lines), [])
         wrong = "2026-03-15T00:00:00 " + feed.line(1, fed, {"different": {"changes": 2}}, 0, False)
@@ -622,6 +622,10 @@ class Proven(unittest.TestCase):
             self.assertEqual((feed.short_of(said), feed.short_of(named)), (["better", "explained"], ["better"] if "sameday=1" in words else []))
         self.assertIn(" betterlines=1 sameday=0 ", feed_count.proof(feed_count.total([at("15T00:00:09"), wrong])))      # (one that was `different` alone is no second)
         self.assertEqual(short(lines[:99]), ["lines"])
+        for was, now, lacks in (("same 1 (tip 1)", "same 0", ["same"]), ("same 1 (changes 1)", "same 1 (tip 1)", ["samework"]), ("same 1 (changes 1)", "same 1 (requests 1)", []), ("same 1 (changes 1)", "same 1 (comments 1)", ["samework"])):
+            changed = [lines[0].replace(was, now), *lines[1:]] if was in lines[0] else [*lines[:29], lines[29].replace(was, now), *lines[30:]]
+            self.assertEqual(short(changed), lacks, (was, now))
+        self.assertEqual(feed_count.WORK, feed.WORK)
         self.assertIn("hours", short(lines[:40]))
         self.assertTrue(short([]))
 

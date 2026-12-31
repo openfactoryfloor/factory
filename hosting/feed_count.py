@@ -20,6 +20,7 @@ import sys
 KINDS = ("change", "review", "request", "comment", "push", "status", "suite", "run")
 OUTCOMES = ("same", "asked", "later", "behind", "untold", "different")
 PLACES = ("change", "changes", "request", "requests", "comments", "labels", "commits", "statuses", "checks", "jobs", "runs", "tip", "merged", "other")
+WORK = PLACES[:4]                # of a change or a request, or a list of them
 SAW = ("merged", "sent back", "new version", "released", "branch renamed", "record edited", "record deleted", "from a fork", "request deleted", "labels", "old", "after a quiet day")
 FOLD = 1                         # feed.FOLD of the version whose lines these are: raised with it, and lines from before are left out with --since
 WHEN = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}(?::[0-9]{2})?")
@@ -154,12 +155,14 @@ def proof(found: dict) -> str:
     """What FACTORY_FEED_PROOF is given (feed.short_of). `doubts`: what needs a cause written down and read, each `different`,
     each line with `missed`, each that could not be compared or read, and each number `behind` in two readings a minute apart. Whoever has read the causes writes as many after
     `explained`: this says 0, and never anything else. `better` is said as counted, with how many lines had any (`betterlines`) and
-    how many of those within a day of another of the same project (`sameday`); `late` is the same: 0 here."""
+    how many of those within a day of another of the same project (`sameday`); `late` is the same: 0 here. `same`: the answers the feed changed that were what GitHub says, and `samework`, those of a change or a request:
+    with none, nothing was shown wrong, and nothing would have been shown sooner."""
+    same = found["by"]["same"]
     doubts = found["by"]["different"]["all"] + found["missed"] + found["failed"] + found["not read"] + len(repeats(found))
     hours = 0
     if found["first"]:
         hours = int((datetime.datetime.fromisoformat(found["last"]) - datetime.datetime.fromisoformat(found["first"])).total_seconds() // 3600)
-    return " ".join([f"fold={FOLD}", f"lines={found['lines']}", f"whole={found['whole']}", f"hours={hours}", f"better={found['better']}", "late=0", f"betterlines={sum(bool(one[3]) for one in found['each'])}", f"sameday={same_day(found)}", f"doubts={doubts}", "explained=0", *(f"{kind}={found['told'][kind]}" for kind in KINDS)])
+    return " ".join([f"fold={FOLD}", f"lines={found['lines']}", f"whole={found['whole']}", f"hours={hours}", f"same={same['all']}", f"samework={sum(same[place] for place in WORK)}", f"better={found['better']}", "late=0", f"betterlines={sum(bool(one[3]) for one in found['each'])}", f"sameday={same_day(found)}", f"doubts={doubts}", "explained=0", *(f"{kind}={found['told'][kind]}" for kind in KINDS)])
 
 
 def main(argv=None) -> int:

@@ -65,8 +65,9 @@ import random
 import secrets
 import threading
 import time
+import urllib.error
 
-from . import app, decide, keep, kept, kms, signin, stay
+from . import app, config, decide, keep, kept, kms, signin, stay
 from . import history as kept_history
 from . import store as stores
 
@@ -99,6 +100,7 @@ COPIED_SECONDS = 5               # the same, on a floor that keeps the stored co
 OFTEN_EVERY, OFTEN_READING = 0.9, 0.3      # app.VERSION_EVERY where a page may ask often (--check-often): just under the page's own second (AUTO_AT_IT) and its soonest ask again (AUTO_SOON)
 SETTLE = 2                       # a reading, or GitHub's yes, from less than this after a delivery's mark counts as from before it: GitHub's answers can run
                                  # a moment behind its deliveries, and two machines' clocks differ a little
+WORK = {"reading": "reading", "cost": "cost report", "agents": "reading for an agent"}      # what each job is called in the log
 STAGES = ("changes", "lines", "hoppers")      # the stages of a reading that are said (status.gather)
 
 
@@ -119,6 +121,22 @@ def change(store, key: str, how, until=None, tries: int = TRIES):
             return new
         time.sleep(random.uniform(0, 0.01 * (attempt + 1)))      # two copies that clashed do not clash again in step
     raise stores.Unreachable("The store was too busy to take a change. Try again in a moment.")
+
+
+def kind_of(e: BaseException) -> str:
+    """What went wrong, for the server's log: one of these few, or the name of the exception's class. NEVER ITS WORDS:
+    they can be a repository's (a factory file's own names and keys, a branch's), and whoever writes those would be
+    writing in the log. The words go to whoever asked, and to nobody else (`Room.finish`, `failed`)."""
+    e = e.__cause__ if isinstance(e, app.CannotAnswer) and e.__cause__ is not None else e
+    if isinstance(e, kept.LowAllowance):
+        return "too little is left of the hourly allowance"
+    if isinstance(e, urllib.error.HTTPError):
+        return f"GitHub answered {e.code if type(e.code) is int else 'something else'}"
+    if isinstance(e, config.ConfigError):
+        return "the factory file cannot be used"
+    if isinstance(e, keep.KeepError):
+        return "it could not be kept"
+    return type(e).__name__
 
 
 def later_of(one, other):
@@ -1012,8 +1030,8 @@ class SignIns(app.SignIns):
                 try:
                     if kind in (room.look().get("jobs") or {}):
                         done += self._run_job(room, kind)
-                except Exception:  # noqa: BLE001  one job that cannot be done does not stop the others
-                    pass
+                except Exception as e:  # noqa: BLE001  one job that cannot be done does not stop the others
+                    room.tell(f"The {WORK[kind]} of {room.project} could not be begun ({type(e).__name__}).")
         return done
 
     def _run_job(self, room, kind: str) -> int:
@@ -1030,20 +1048,30 @@ class SignIns(app.SignIns):
                 mine = self._floors_of(job.get("by"), only=room.project) if isinstance(job.get("by"), str) else None
                 floor = mine.floor(room.project) if mine is not None else None
             except (_Unsure, app.CannotAnswer) if self.listed else ():
+                room.tell(f"The {WORK[kind]} of {room.project} waits: whether whoever asked for it may still see it cannot be told just now.")
                 return 0
             except Exception:  # noqa: BLE001  not let in any more, or it cannot be known
                 floor = None
             if getattr(getattr(floor, "room", None), "kept_as", room.kept_as) != room.kept_as:
-                return 0                                 # (listed) the record is for another repository now: this job was left for the one before, and is never done for this one
+                # (listed) The record is for another repository now: this job was left for the one before, and is never
+                # done for this one. One just left stays, as the record may be read afresh in a moment; one still
+                # passed over after JOB_START is dropped, or the page would say "being read" for ever (0.157.1).
+                if room.clock() - job["asked"] >= JOB_START:
+                    room.tell(f"The {WORK[kind]} of {room.project} was dropped: it was left for another repository than the project's record now names.")
+                    room.drop(kind)
+                return 0
             if floor is None or not hasattr(floor, "run"):
+                room.tell(f"The {WORK[kind]} of {room.project} was dropped: whoever asked for it is signed out, or is not let in.")
                 room.drop(kind)
                 return 0
             # Begun, and counted before it is: work that was begun JOB_TRIES times and never ended is not begun again.
             # (A copy cut off part-way leaves its lease to lapse and the job where it was; without this count a job
             # that can never end in the time a copy has would be begun for ever, each time as the person who asked.)
             begun = self.store.count(f"begun/{kind}/{room.kept_as}/{name_of(json.dumps(job, sort_keys=True))}", 1, until=self.clock() + 3600)
+            if begun > 1:
+                room.tell(f"The {WORK[kind]} of {room.project} was begun before and did not end: " + (f"begun again (time {begun} of {JOB_TRIES})." if begun <= JOB_TRIES else "given up."))
             if begun > JOB_TRIES:
-                room.finish(kind, "This was begun several times and could not be finished in the time this server may work for. Try again later.", by=job.get("by"))
+                room.finish(kind, "This was begun several times and could not be finished in the time this server may work for. Try again later.", by=job.get("by"), sort="begun too often")
                 return 0
             floor.run(kind, job) if room.later else floor.run(kind)      # (told which job it is, where how far it has got is said to those waiting)
             return 1
@@ -1521,12 +1549,20 @@ class Room(app.Room):
         # name on the fixed list; on a listed floor its name and its repository's number (app.kept_name).
         self.kept_as = kept_as or project
         self.key, self.kick, self.woke = "room/" + self.kept_as, (lambda: None), threading.Event()
+        self.say, self.told = say or (lambda text: None), None      # the server's log, and what was last said there (`tell`)
         self.copies = None           # copied.Copies, on a floor that keeps the stored copy (0.155.0)
         self.news = None             # news.News, on a floor that GitHub's deliveries are marked for (0.146.0)
         self.later = False           # True: nothing is read from GitHub inside a request. Every reading, the first and "Read again" too, is left as a job
         self.asked, self.acting, self.turns = Asked(self), Turn(self), Turns(self)
         self.cost_kept, self.cost_lock = (None, None), threading.Lock()      # (which version, the report): this copy's own copy of the cost report
         self.history.on_saved = lambda tag: self.alter(lambda said: {**said, "history": tag} if said.get("history") != tag else None)
+
+    def tell(self, text: str | None) -> None:
+        """Say in the server's log what went wrong with this project's readings (0.157.1: until then only whoever
+        asked was told, on the page). The same words are not said twice running; None: it goes well again."""
+        if text is not None and text != self.told:
+            self.say(text)
+        self.told = text
 
     def look(self) -> dict:
         found = self.store.get(self.key)
@@ -1551,9 +1587,10 @@ class Room(app.Room):
         except stores.StoreError:
             return False
 
-    def finish(self, kind: str, why: str | None = None, by=None, **more) -> None:
+    def finish(self, kind: str, why: str | None = None, by=None, sort: str = "why is said to whoever asked", **more) -> None:
         """The job is done, or could not be: it is no longer left to be done, and why it failed is kept a while.
-        A reading's failure is kept for the person whose reading it was (`by`), and said to nobody else."""
+        A reading's failure is kept for the person whose reading it was (`by`), and said to nobody else. `sort`: what
+        sort of failure, for the server's log (`kind_of`, or fixed words): the log is never given `why`."""
         now = self.clock()
 
         def done(said):
@@ -1568,7 +1605,12 @@ class Room(app.Room):
                     failed[kind] = {"why": str(why)[:500], "at": now}
             said.update(more)
             return said
-        quietly(lambda: self.alter(done))
+        try:
+            self.alter(done)
+        except Exception as e:  # noqa: BLE001  (it will be begun again, as nothing says it ended)
+            self.tell(f"That the {WORK[kind]} of {self.project} ended could not be written in the store ({type(e).__name__}).")
+        else:
+            self.tell(f"The {WORK[kind]} of {self.project} failed: {sort}." if why is not None else None)
         woke, self.woke = self.woke, threading.Event()
         woke.set()
 
@@ -1786,6 +1828,25 @@ class Projects(app.Projects):
         finally:
             held.give_back()
 
+    def _number(self, project: str) -> int | None:
+        """The number of a reading that is beginning, from the store, for every copy alike (`later_of`): above the kept
+        reading's, whatever the store counts from. None when it will not count (it is then ordered by its time)."""
+        room = self.room
+        try:
+            number, last = room.store.count("made/" + room.kept_as, 1), (room.history.reading or {}).get("serial")
+            if type(last) is int and number <= last:
+                # The store began counting again under a kept reading with a higher number. The floor moved from a list to
+                # the records (what is kept for a project then gains its repository's number, app.kept_name) and its
+                # history was copied; or to another address (every name in its table is under the address), or was given
+                # a new table, and its history, in the bucket, came along. It counts on from there. (0.157.1: until then that one stood as the newest
+                # until as many readings had been made again, and nothing said so.)
+                number = room.store.count("made/" + room.kept_as, last - number + 1)
+                room.tell(f"The numbers of {project}'s readings had begun again below the kept one's ({last}), so this one is number {number}.")
+            return number
+        except stores.StoreError as e:
+            room.tell(f"The store would not number a reading of {project} ({type(e).__name__}): it is ordered by its time.")
+            return None
+
     def _read(self, project: str, progress=None) -> dict:
         """As app.Projects._read: read GitHub now, add what it says happened to the kept history, and when the
         reading is everybody's, say so in the store. `progress`: told how far the reading has got (status.gather)."""
@@ -1794,11 +1855,7 @@ class Projects(app.Projects):
         def work():
             if not room.history.looked:                  # (a copy that has not looked for what is kept yet: what is remembered of ended changes comes from it)
                 room.history.catch_up()
-            serial = None
-            try:                                         # numbered as it is begun, by the store, for every copy alike (`later_of`)
-                serial = room.store.count("made/" + room.kept_as, 1)
-            except stores.StoreError:
-                pass
+            serial = self._number(project)
             report = gather(self._config(project), 7, keep_events=True, remembered=self._settled(project),
                             **({"progress": progress} if progress is not None else {}))      # (asked for only where it is said to somebody: otherwise the reading is called exactly as it always was)
             if serial is not None:
@@ -2027,7 +2084,7 @@ class Projects(app.Projects):
         # name follows the record's spelling, which may have changed since this floor was made (app.OnDemand).
         project, room = next(iter(self.tokens), self.room.project), self.room
         if kind == "reading":
-            why = report = None
+            why = report = sort = None
             progress = Progress(room, self.session, self.standing in ("admin", "write"), job) if room.later and isinstance(job, dict) else None
             # A reading left to be done is always a reading of GitHub: one this copy made for this person a moment
             # ago (before somebody decided something, or before they pressed "Read again" on another copy) is not
@@ -2036,13 +2093,13 @@ class Projects(app.Projects):
             try:
                 report = self._read(project, progress)
             except app.CannotAnswer as e:
-                why = str(e)
+                why, sort = str(e), kind_of(e)
             except Exception as e:  # noqa: BLE001  a reading left to be done must not take the server down
-                why = f"The factory could not work that out ({type(e).__name__})."
+                why, sort = f"The factory could not work that out ({type(e).__name__}).", kind_of(e)
             finally:
                 if progress is not None:
                     progress.close()
-            room.finish("reading", why, by=self.session)
+            room.finish("reading", why, by=self.session, **({"sort": sort} if sort else {}))
             return report
         why, report, asked = self._cost_now(project)
         more = {}

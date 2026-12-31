@@ -263,14 +263,14 @@ class Looking(shared.Projects):
         if kind != "agents":
             return super().run(kind, job)
         project, room = next(iter(self.tokens), self.room.project), self.room
-        why, more = None, {}
+        why, more, sort = None, {}, {}
         self.kept.pop((project, "report"), None)
 
         def work():
             room.history.catch_up(room.glance().get("history"))
-            serial = room.store.count("made/" + room.kept_as, 1)
+            serial = self._number(project)
             report = status.gather(kept.Reading(self.hubs[project]), self._config(project), 7, keep_events=True, remembered=self._settled(project))
-            return {**report, "serial": serial}
+            return {**report, **({"serial": serial} if serial is not None else {})}
         try:
             if self.standing not in ("admin", "write"):
                 raise app.CannotAnswer(UNREAD)
@@ -283,9 +283,9 @@ class Looking(shared.Projects):
                 tag = None
             tag = place.store(name, text, tag)
             room.agents_kept, more = (tag, report), {"agents": {"tag": tag}}
-        except Exception:  # noqa: BLE001  said in fixed words: it may speak of one person's allowance
-            why, report = UNREAD, None
-        room.finish("agents", why, **more)
+        except Exception as e:  # noqa: BLE001  said in fixed words: it may speak of one person's allowance
+            why, report, sort = UNREAD, None, {"sort": shared.kind_of(e)}
+        room.finish("agents", why, **sort, **more)
         return report
 
 

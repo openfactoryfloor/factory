@@ -2,6 +2,7 @@
 what GitHub answers. Everything here is made up. (S1a and the like, and [R1]: the rulings each test holds.)"""
 import ast
 import copy as copying
+import datetime
 import json
 import os
 import pathlib
@@ -1098,6 +1099,47 @@ class Compared(unittest.TestCase):
         self.assertEqual(said({**new, "title": "Other"}, new, new["updated_at"]), ({"different": {"request": 1}}, 0))      # as new as the delivery: no excuse
         self.assertEqual(said({**old, "state": "closed"}, new, new["updated_at"]), ({"behind": {"request": 1}}, 1))
 
+    def planted(self, wait, fault=None):
+        """A change closed, GitHub caught up with it, and the reading `wait` seconds after: the counts of the line."""
+        floor = Floor()
+        floor.reading()
+        floor.at[0] += 90
+        real, when = feed._View.place, floor.when()
+        with mock.patch.object(feed._View, "place", (lambda one, what, n, value: real(one, what, n, fault(value) if what == "pulls" else value)) if fault else real):
+            floor.busy.prs[104].update(state="closed", closed_at=when, updated_at=when)
+            floor.comes(*change(floor.busy, 104, "closed"))
+            floor.reading(wait)
+        return {word: int(n) for word, n in re.findall(r"(behind|later|untold|different|better) (\d+)", floor.said[-1])}
+
+    def test_a_fault_of_the_fold_is_different_however_soon_the_reading_is(self):
+        """A closed change kept in the open list, with a GitHub that knows. The rows are then taken out, so it is counted once."""
+        none = {"later": 0, "behind": 0, "untold": 0, "different": 0, "better": 0}
+        for wait in (0, 2, 9, 30, 120):
+            with self.subTest(wait):
+                self.assertEqual(self.planted(wait), none)
+                self.assertEqual(self.planted(wait, lambda value: {**value, "state": "open", "closed_at": None}), {**none, "different": 2, "better": 1})
+                self.assertGreaterEqual(self.planted(wait, lambda value: {**value, "title": "Wrong"})["different"], 1)
+
+    def test_what_githubs_answer_does_not_list_is_never_behind(self):
+        thing = lambda n, at, **more: {"number": n, "state": "open", "title": "T", "labels": [], "updated_at": f"2026-03-10T08:00:{at:02}Z", **more}      # noqa: E731
+        now = datetime.datetime(2026, 3, 10, 8, 0, 9, tzinfo=datetime.timezone.utc).timestamp()
+        path = "pulls?state=open"
+
+        def said(ours, theirs, heard=None, was=(), touched=True):
+            made = feed.Folded({path: ["", json.dumps(ours)]}, [], {what: set() for what in feed.NEEDS}, {path} if touched else set(), set(), False)
+            return feed.compare(made, {path: ["", json.dumps(theirs)]}, now, {5: f"2026-03-10T08:00:{heard:02}Z"} if heard else {}, {path: ["", json.dumps(list(was))]})
+        five = thing(5, 8)
+        self.assertEqual(said([five], [], 8), ({"different": {"changes": 1}}, 1))                       # shown, and GitHub does not list it: in doubt, better
+        self.assertEqual(said([thing(5, 8, state="closed")], [], 8), ({"different": {"changes": 1}}, 0))
+        self.assertEqual(said([thing(5, 8, state="closed", merged_at="x")], [], 8)[1], 1)
+        self.assertEqual(said([], [five], 8), ({"different": {"changes": 1}}, 0))                       # told of, listed as told, and lost
+        self.assertEqual(said([], [thing(5, 3)], 8), ({"behind": {"changes": 1}}, 0))                   # listed as it was before it was told of
+        self.assertEqual(said([], [thing(5, 3)], None, [thing(5, 3)]), ({"different": {"changes": 1}}, 0))      # nobody told of it, it was there, and it was lost
+        self.assertEqual(said([], [thing(5, 3)]), ({"later": {"changes": 1}}, 0))                       # new, and nobody told of it (yet)
+        self.assertEqual(said([thing(5, 1)], [five], 8), ({"different": {"changes": 1}}, 0))            # GitHub has just what was told: not `later`, however young
+        self.assertEqual(said([thing(5, 1)], [five], 4), ({"later": {"changes": 1}}, 0))
+        self.assertEqual(said([five], [], None, [five], False), ({"untold": {"changes": 1}}, 0))        # GitHub took it away, and nobody said so
+
     def test_what_happened_is_said_in_fixed_words(self):
         floor = Floor()
         floor.reading()
@@ -1194,8 +1236,57 @@ class AddedUp(unittest.TestCase):
         self.assertEqual(one["by"], {name: {"all": 3, "changes": 1, "tip": 2} for name in feed.OUTCOMES})
         self.assertTrue(feed_count.read(written + " It could not be taken out, and is folded again.")["again"])
 
+    def script(self):
+        sys.path.insert(0, str(ROOT / "hosting"))
+        self.addCleanup(sys.path.remove, str(ROOT / "hosting"))
+        import feed_count
+        return feed_count
+
+    GOOD = "2026-03-10T08:00:01 Feed of 1, part: told 3 (change 2, request 1), rows 3, missed 0; same 2 (changes 1, requests 1), asked 0, later 0, behind 0, untold 0, different 5 (changes 5); better 2."
+
+    def test_a_line_that_is_not_exactly_the_floors_is_never_read_as_nothing_wrong(self):
+        count, good = self.script(), self.GOOD
+        self.assertEqual(count.total([good])["by"]["different"]["all"], 5)
+        forged = "Feed of 1, whole: told 500 (change 500), rows 9, missed 0; same 9 (changes 9), asked 0, later 0, behind 0, untold 0, different 0; better 0."
+        self.assertEqual(count.total(["2026-03-10T08:00:02 " + forged])["lines"], 1)
+        bad = {
+            "inside other text": f"2026-03-10T08:00:02 A request path /x?q={forged}", "after a word": f"2026-03-10T08:00:02 x {forged}", "after other text in the stream's place": f"2026-03-10T08:00:02 2026/03/10/a b {forged}",
+            "two spaces": good.replace("different 5", "different  5"), "different twice": good.replace("different 5 (changes 5)", "different 5 (changes 5), different 0"),
+            "junk between": good.replace("untold 0, different 5 (changes 5)", "untold 0 | DIFFERENT 5"), "outcomes missing": good.replace(", asked 0, later 0, behind 0, untold 0, different 5 (changes 5)", ""),
+            "different missing": good.replace(", different 5 (changes 5)", ""), "another order": good.replace("asked 0, later 0", "later 0, asked 0"),
+            "not its parts": good.replace("different 5 (changes 5)", "different 0 (changes 5)"), "less than its parts": good.replace("different 5 (changes 5)", "different 4 (changes 5)"), "no parts": good.replace("different 5 (changes 5)", "different 5"),
+            "told not its parts": good.replace("told 3 (", "told 9 ("), "a part twice": good.replace("(changes 5)", "(changes 2, changes 5)"), "a part of none": good.replace("(changes 5)", "(changes 5, runs 0)"), "text after it": good + " trailing",
+            "a space after it": good + " ", "a huge number": good.replace("told 3 (change 2, request 1)", f"told {'9' * 400} (change {'9' * 400})"), "other digits": good.replace("rows 3", "rows \u0663"),
+            "no date": good[20:], "a day there is not": good.replace("2026-03-10", "2026-13-40"), "two dates": "2020-01-01T00:00 " + good, "a date with no seconds": good.replace("08:00:01", "08:00")}
+        for name, line in bad.items():
+            for dates in ({}, {"since": "2026-01-01T00:00"}, {"until": "2027-01-01T00:00"}):
+                with self.subTest(name, **dates):
+                    found = count.total([line], **dates)
+                    self.assertEqual((found["not read"], found["lines"], sum(found["told"].values())), (1, 0, 0))
+
+    def test_the_date_is_the_one_before_it_and_the_same_line_counts_once(self):
+        count, good = self.script(), self.GOOD
+        self.assertEqual(count.total([good, good + "\n", good.replace("08:00:01", "08:00:02")])["lines"], 2)
+        self.assertEqual(count.total([good, good])["twice"], 1)
+        long = good.replace("08:00:01 ", "08:00:01.123000+00:00 2026/03/10/floor[$LATEST]0123456789abcdef ")      # (as `aws logs tail` writes it without --format short)
+        self.assertEqual((count.total([long])["lines"], count.total([long])["first"]), (1, "2026-03-10T08:00:01"))
+        self.assertEqual(count.total([good], since="2026-03-11T00:00")["lines"], 0)
+
+    def test_a_line_of_before_is_left_out_and_said(self):
+        count, old = self.script(), self.GOOD.replace(" behind 0,", "")
+        found = count.total([self.GOOD, old])
+        self.assertEqual((found["lines"], found["old"], found["not read"], found["told"]["change"]), (1, 1, 0, 2))
+        self.assertIn("lines of before 0.160.0, left out: 1 ", count.words(found))
+        self.assertEqual(count.total([old.replace("better 2.", "better 2; saw old 1.")])["not read"], 1)      # (none was ever written so)
+
+    def test_long_lines_are_read_at_once(self):
+        count, began = self.script(), time.monotonic()
+        for more in ("Feed of 1, part: told 1 (" + "a, " * 20000 + ")", "Feed of 1, part: told 1 (" + "a 1, " * 20000, "Feed of 1, part: told 1 (" + "a " * 20000, "Feed of 1, part: told 1 (change 1), rows 1, missed 0; " + "same 1 (" * 5000):
+            self.assertEqual(count.total([self.GOOD[:20] + more])["not read"], 1)
+        self.assertLess(time.monotonic() - began, 2)
+
     def test_it_adds_them_up_and_says_nothing_else_of_what_is_there(self):
-        given = self.LINE.format(1, "part") + self.LINE.format(5, "whole") + f"Feed of 1: could not be compared (RuntimeError).\nFeed of {SECRET}\n{SECRET}\n" \
+        given = self.LINE.format(1, "part") + self.LINE.format(5, "whole") + f"2026-03-10T08:00:04 Feed of 1: could not be compared (RuntimeError).\nFeed of {SECRET}\n{SECRET}\n" \
             + self.LINE.format(6, "part").replace("merged 1", f"{SECRET} 1")
         said = self.counted(given)
         for words in ("2 lines (1 whole, 2 with deliveries), 1 projects, 2026-03-10T08:00:01 to 2026-03-10T08:00:05", "deliveries compared: 6", "  change: 4", "  behind: 2 (request 2)", "  merged: 2", "  old: 4",

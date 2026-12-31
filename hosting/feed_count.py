@@ -4,11 +4,16 @@
     aws logs tail /aws/lambda/factory-floor-NAME --since 7d --format short --filter-pattern '"Feed of"' | python3 hosting/feed_count.py
 
 It asks nobody anything. It prints numbers, dates and its own fixed words: whatever else a line holds is left out, and
-only how many such lines there were is said."""
+only how many such lines there were is said.
+
+WHAT IS PIPED IN IS TRUSTED WITH NOTHING. A line counts only when all of it is the date `aws logs tail` writes (with the
+stream's name after it, or not) and then exactly what the floor writes (feed.line): each outcome once, in order, each
+number the sum of its parts. Any other that holds "Feed of" is counted as one that could not be read, never as 0."""
 from __future__ import annotations
 
 import argparse
 import collections
+import datetime
 import re
 import sys
 
@@ -16,49 +21,76 @@ KINDS = ("change", "review", "request", "comment", "push", "status", "suite", "r
 OUTCOMES = ("same", "asked", "later", "behind", "untold", "different")
 PLACES = ("change", "changes", "request", "requests", "comments", "labels", "commits", "statuses", "checks", "jobs", "runs", "tip", "merged", "other")
 SAW = ("merged", "sent back", "new version", "released", "branch renamed", "record edited", "record deleted", "from a fork", "request deleted", "labels", "old", "after a quiet day")
-WHEN = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d)?")
-COUNTED = r"(\d+)(?: \(([a-z0-9, ]+)\))?"
-LINE = re.compile(rf"Feed of (\d+), (whole|part): told {COUNTED}, rows (\d+), missed ([01]); (.+?); better (\d+)(?:; saw ([a-z0-9, ]+))?\.( It could not be taken out, and is folded again\.)?\s*")
-FAILED = re.compile(r"Feed of \d+: could not be compared")
+WHEN = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}(?::[0-9]{2})?")
+BEFORE = re.compile(r"([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(?:\.[0-9]{1,6})?(?:Z|\+00:00)? (?:[0-9]{4}/[0-9]{2}/[0-9]{2}/[A-Za-z0-9_.$\[\]-]{1,200} )?(?=Feed of )")
+NUMBER = r"(?:0|[1-9][0-9]{0,8})"
+COUNTED = rf"({NUMBER})(?: \(([a-z ]+ [0-9]+(?:, [a-z ]+ [0-9]+)*)\))?"
+LINE = re.compile(rf"Feed of ([1-9][0-9]{{0,17}}), (whole|part): told {COUNTED}, rows ({NUMBER}), missed ([01]); " + ", ".join(f"{name} {COUNTED}" for name in OUTCOMES).replace(f"behind {COUNTED}, ", f"(?:(behind) {COUNTED}, )?")
+                  + rf"; better ({NUMBER})(?:; saw ([a-z0-9, ]+))?\.( It could not be taken out, and is folded again\.)?")
+FAILED = re.compile(r"Feed of [1-9][0-9]{0,17}: could not be compared \([A-Za-z_][A-Za-z0-9_]{0,99}\)\.")
 
 
-def pairs(text: str | None, known: tuple) -> dict | None:
-    """{word: number} of "word 3, other word 1", or None when it is not that, in words known here."""
+def pairs(text: str | None, known: tuple, of: str | None = None) -> dict | None:
+    """{word: number} of "word 3, other word 1", or None when it is not that: words known here, each once, none of them 0,
+    and together `of` when that is given."""
     out = {}
     for one in text.split(", ") if text else ():
         word, _, n = one.rpartition(" ")
-        if word not in known or not n.isdigit():
+        if word not in known or word in out or not re.fullmatch(r"[1-9][0-9]{0,8}", n):
             return None
-        out[word] = out.get(word, 0) + int(n)
-    return out
+        out[word] = int(n)
+    return out if of is None or sum(out.values()) == int(of) else None
 
 
 def read(line: str) -> dict | None:
-    """One "Feed of" line, or None when it is not exactly one."""
-    start = line.find("Feed of ")
-    found = LINE.fullmatch(line, start) if start >= 0 else None
+    """What the floor wrote, without the date before it; None when it is not exactly that. `old`: one of before 0.160.0."""
+    found = LINE.fullmatch(line)
     if found is None:
         return None
-    number, whole, _, told, rows, missed, outcomes, better, saw, again = found.groups()
-    told, saw, by = pairs(told, KINDS), pairs(saw, SAW), {}
-    for one in re.finditer(rf"([a-z]+) {COUNTED}(?:, |$)", outcomes):
-        if one.group(1) not in OUTCOMES or pairs(one.group(3), PLACES) is None:
-            return None
-        by[one.group(1)] = {"all": int(one.group(2)), **pairs(one.group(3), PLACES)}
-    return None if told is None or saw is None or not by else {"project": number, "whole": whole == "whole", "told": told, "rows": int(rows), "missed": int(missed), "by": by, "better": int(better), "saw": saw, "again": bool(again)}
+    number, whole, *told, rows, missed = found.groups()[:6]
+    *rest, better, saw, again = found.groups()[6:]
+    old = rest[6] is None                                # (`behind` is not there)
+    counts = {name: rest[2 * k + (k >= 3):][:2] for k, name in enumerate(OUTCOMES)}
+    told, saw, by = pairs(told[1], KINDS, told[0]), pairs(saw, SAW), {name: pairs(parts, PLACES, n) for name, (n, parts) in counts.items() if n is not None}
+    if told is None or saw is None or None in by.values() or old and saw:
+        return None
+    return {"project": number, "whole": whole == "whole", "told": told, "rows": int(rows), "missed": int(missed), "by": {name: {"all": sum(of.values()), **of} for name, of in by.items()},
+            "better": int(better), "saw": saw, "again": bool(again), "old": old}
+
+
+def dated(line: str) -> tuple[str, str]:
+    """(when, what the floor wrote) of a line as `aws logs tail` writes it; ("", "") when it is not one."""
+    found = BEFORE.match(line)
+    try:
+        return (found.group(1), line[found.end():]) if found and datetime.datetime.fromisoformat(found.group(1)) else ("", "")
+    except ValueError:
+        return "", ""
 
 
 def total(lines, since: str = "", until: str = "") -> dict:
-    out = {"lines": 0, "whole": 0, "with deliveries": 0, "missed": 0, "better": 0, "folded again": 0, "failed": 0, "not read": 0, "first": None, "last": None,
+    out = {"lines": 0, "whole": 0, "with deliveries": 0, "missed": 0, "better": 0, "folded again": 0, "failed": 0, "not read": 0, "twice": 0, "old": 0, "first": None, "last": None,
            "projects": set(), "told": collections.Counter(), "by": {name: collections.Counter() for name in OUTCOMES}, "saw": collections.Counter()}
+    before = set()
     for line in lines:
-        when = WHEN.search(line)
-        when = when.group() if when else ""
-        if (since or until) and (not when or since and when < since or until and when >= until):
+        line = line.rstrip("\r\n")
+        if "Feed of" not in line:
             continue
-        one = read(line.rstrip("\n"))
+        when, said = dated(line)
+        if not when:                                     # with or without dates asked for: it cannot be told when it was, or what stands before it
+            out["not read"] += 1
+            continue
+        if since and when < since or until and when >= until:
+            continue
+        if (when, said) in before:
+            out["twice"] += 1
+            continue
+        before.add((when, said))
+        one = read(said)
         if one is None:
-            out["failed" if FAILED.search(line) else "not read"] += bool(FAILED.search(line)) or "Feed of" in line
+            out["failed" if FAILED.fullmatch(said) else "not read"] += 1
+            continue
+        if one["old"]:
+            out["old"] += 1
             continue
         out["lines"] += 1
         out["whole"] += one["whole"]
@@ -71,8 +103,7 @@ def total(lines, since: str = "", until: str = "") -> dict:
         out["saw"].update(one["saw"])
         for name, found in one["by"].items():
             out["by"][name].update(found)
-        if when:
-            out["first"], out["last"] = min(out["first"] or when, when), max(out["last"] or when, when)
+        out["first"], out["last"] = min(out["first"] or when, when), max(out["last"] or when, when)
     return out
 
 
@@ -81,6 +112,7 @@ def words(found: dict) -> str:
            f"deliveries compared: {sum(found['told'].values())}", *(f"  {kind}: {found['told'][kind]}" for kind in KINDS), "outcomes, in answers:"]
     out += [f"  {name}: {by['all']}" + (f" ({', '.join(f'{place} {by[place]}' for place in PLACES if by[place])})" if by["all"] else "") for name, by in found["by"].items()]
     out += [f"better: {found['better']}", f"missed: {found['missed']}", f"folded again: {found['folded again']}", f"could not be compared: {found['failed']}", f"lines that could not be read: {found['not read']}",
+            f"lines given twice, counted once: {found['twice']}", f"lines of before 0.160.0, left out: {found['old']} (they count another way: what is `behind` was `different`, and less was found)",
             "seen:", *(f"  {word}: {found['saw'][word]}" for word in SAW),
             "not in these lines: a project renamed, made private, or taken away and put back; and a delivery sent again within a day (GitHub gives it the same number, and it is dropped before the feed: the receiver's log says so)"]
     return "\n".join(out)
@@ -95,6 +127,8 @@ def main(argv=None) -> int:
     for given in (args.since, args.until):
         if given and not WHEN.fullmatch(given):
             parser.error("a time is written 2026-01-31T09:00")
+    if hasattr(sys.stdin, "reconfigure"):
+        sys.stdin.reconfigure(errors="replace")
     if args.file:
         with open(args.file, encoding="utf-8", errors="replace") as lines:
             found = total(lines, args.since, args.until)

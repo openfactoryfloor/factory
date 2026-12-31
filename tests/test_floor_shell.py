@@ -511,7 +511,7 @@ const orgs = options("org-pick"), projects = options("project-pick"), foot = els
 choose("org-pick", "someone"); const own = {orgs: name("org-pick"), project: name("project-pick"), list: options("project-pick"), head: head(), menu: menu(), rows: els.panel.all().filter(n => (n.className || "").startsWith("s-row") && n.className !== "s-rows").map(r => r.text()), noProject: document.body.classList.contains("no-project")};
 console.log(JSON.stringify({orgs, projects, own, foot, footName}));""", **EVERY, floors=floors, repos=self.REPOS, me={"login": "someone", "sign_in": True, "signed_in": True})
         self.assertEqual(out["orgs"], ["EX example 3", "NO northgate", "SO someone (you)", "Connect another"])      # short enough not to wrap in the rail
-        self.assertEqual(out["foot"], ["https://github.com/apps/factory-floor/installations/new"])
+        self.assertEqual(out["foot"], ["https://github.com/apps/factory-floor/installations/new?state=floor.example"])
         self.assertEqual(out["footName"], "Connect another organisation")                     # the full words, as its accessible name     # a plain link, pressed by the person: never a jump made by the page      # their own account last, then the way to connect another
         self.assertEqual(out["projects"], ["shop 3", "blog · no factory"])                  # set up first; the rest say why
         self.assertEqual((out["own"]["orgs"], out["own"]["project"]), ("someone (you)", "Choose a project"))
@@ -596,7 +596,7 @@ console.log(JSON.stringify({cards, rows, rel: els.panel.all().find(n => n.classN
         out = run_node(self.PICK + """org = "someone"; showSection("home");
 console.log(JSON.stringify({text: els.panel.text(), links: els.panel.all().filter(n => n.tag === "a").map(n => [n.textContent, n.href]), orgs: options("org-pick")}));""",
                        **EVERY, floors=[{"id": "example/shop"}], repos=repos, me={"login": "someone", "sign_in": True, "signed_in": True})
-        self.assertIn(["Connect this account", "https://github.com/apps/factory-floor/installations/new"], out["links"])
+        self.assertIn(["Connect this account", "https://github.com/apps/factory-floor/installations/new?state=floor.someone"], out["links"])
         self.assertIn("SO someone (you)", out["orgs"])                                         # always there, even with nothing set up
 
     def test_all_projects_has_one_strong_button_the_thing_to_do_next(self):
@@ -675,7 +675,7 @@ console.log(JSON.stringify({text: els.panel.text(), links: els.panel.all().filte
         repos = {**self.REPOS, "as_of": 30, "installations": [{"account": "example", "selected": True, "count": 2, "settings": "https://github.com/organizations/example/settings/installations/7"},
                                                                {"account": "northgate", "selected": False, "count": 2}]}
         out = run_node(self.WHY, **EVERY, floors=[{"id": "example/shop"}], repos=repos, me={"login": "someone", "sign_in": True, "signed_in": True})
-        self.assertEqual(out["links"], [["Add repositories not shown here", "https://github.com/organizations/example/settings/installations/7"]])
+        self.assertEqual(out["links"], [["Add repositories not shown here", "https://github.com/organizations/example/settings/installations/7?state=floor.example"]])
         self.assertIn("Just now", out["text"])
         self.assertEqual((out["again"], out["press"]), (None, 1))                          # pressed by the person: it asks again
         # "all": nothing said; a settings page not of GitHub's own form is never linked
@@ -693,13 +693,49 @@ const foot = els["project-pick"].all().filter(n => n.tag === "a").map(n => [n.te
 const footName = (els["project-pick"].all().find(n => n.tag === "a") || {attrs: {}}).attrs["aria-label"] || null;
 console.log(JSON.stringify({under, foot, footName, again: els.panel.all().some(n => n.attrs["aria-label"] === "Look again")}));"""
         page = "https://github.com/settings/installations/9"
-        for seat, want in (({"account": "example", "selected": True, "count": 2, "settings": page}, [["Add repositories not shown here", page, "_blank"]]),
+        for seat, want in (({"account": "example", "selected": True, "count": 2, "settings": page}, [["Add repositories not shown here", page + "?state=floor.example", "_blank"]]),
                            ({"account": "example", "selected": False, "count": 2, "settings": page}, [])):
             out = run_node(drive, **EVERY, floors=[{"id": "example/shop"}], repos={**self.REPOS, "installations": [seat]}, me={"login": "someone", "sign_in": True, "signed_in": True})
             self.assertEqual(out["under"], want)
-            self.assertEqual(out["foot"], [["Add repositories", page, "_blank"]] if want else [])      # the picker's last entry: the same, in words that fit the rail
+            self.assertEqual(out["foot"], [["Add repositories", page + "?state=floor.example", "_blank"]] if want else [])      # the picker's last entry: the same, in words that fit the rail
             self.assertEqual(out["footName"], "Add repositories not shown here" if want else None)
             self.assertTrue(out["again"])                                      # beside it, either way
+
+    def test_the_links_to_github_say_the_trip_began_here_only_with_an_account_service_to_send_it_back(self):
+        # (0.153.0) [words, address, target] of each link to GitHub: under the list, and at the foot of the two pickers
+        drive = """showSection("home"); const links = n => n.all().filter(a => a.tag === "a" && String(a.href).startsWith("https://github.com/")).map(a => [a.attrs["aria-label"] || a.textContent, a.href, a.target || null]);
+console.log(JSON.stringify({under: links(els.panel), projects: links(els["project-pick"]), orgs: links(els["org-pick"])}));"""
+        new, page, me = "https://github.com/apps/factory-floor/installations/new", "https://github.com/settings/installations/9", {"login": "someone", "sign_in": True, "signed_in": True}
+        seat = {"account": "example", "selected": True, "count": 2, "settings": page}
+        for set_up, mark, tab in (("https://account.example.com/setup", "?state=floor.", None), (None, "", "_blank")):
+            repos = {**self.REPOS, "accounts": ["example"], "installations": [seat], "set_up": set_up}
+            said = lambda o: mark and mark + o                                   # noqa: E731
+            out = run_node(drive, **EVERY, floors=[{"id": "example/shop"}], repos=repos, me=me)
+            add = [["Add repositories not shown here", page + said("example"), "_blank"]]
+            self.assertEqual(out, {"under": add, "projects": add, "orgs": [["Connect another organisation", new + said("example"), None]]})
+            out = run_node('org = "someone";' + drive, **EVERY, floors=[{"id": "example/shop"}], repos=repos, me=me)
+            connect = [["Connect this account", new + said("someone"), tab]]
+            self.assertEqual(out, {"under": connect, "projects": connect, "orgs": [["Connect another organisation", new + said("someone"), None]]})
+        # an account name not in GitHub's characters is never put in the address
+        out = run_node('org = "some_one";' + drive, **EVERY, floors=[{"id": "example/shop"}], repos={**self.REPOS, "accounts": ["example"]}, me=me)
+        self.assertEqual([one[1] for one in out["under"]], [new])
+
+    def test_back_from_github_the_mark_is_taken_off_and_the_list_is_asked_for_afresh(self):
+        start = PAGE.index("const backAt = ")
+        shared = 'const SECTION_IDS = ["floor"], orgWide = s => s === "people"; ' + PAGE[PAGE.index("const OWNER = "):PAGE.index("\n", PAGE.index("const OWNER = "))] + "\n" + PAGE[PAGE.index("const FLOOR = "):PAGE.index("\n", PAGE.index("const FLOOR = "))] + "\n" + function("hashParts")
+        script = "const back = " + json.dumps(["#north-gate/-/connected", "#example", "#example/-/people", "#example/shop", "#a/b/-/connected", "#/-/connected", "#%2Fx/-/connected",
+                                              "#example/-/connected/x", "#example/x/connected", "#ex ample/-/connected"]) + """;
+const out = back.map(at => new Function("at", `const location = {hash: at}, put = [], asked = []; const history = {replaceState: (a, b, c) => { put.push(c); location.hash = c; }};
+let repos = null, reposWhy = "", reposAsked = null, lookedAgain = 0, section = "", me = {sign_in: true, signed_in: true}; const api = p => { asked.push(p); return new Promise(() => {}); };
+""" + (shared + "\n" + PAGE[start:PAGE.index("function named()", start)] + function("askRepositories")).replace("\\", "\\\\").replace("`", "\\`").replace("${", "\\${") + """
+askRepositories(); return [put, asked, location.hash];`)(at));
+console.log(JSON.stringify(out));"""
+        done = subprocess.run([NODE, "-e", script], capture_output=True, text=True, timeout=60)
+        self.assertEqual(done.returncode, 0, done.stderr[-2000:])
+        out = json.loads(done.stdout)
+        self.assertEqual(out[0], [["#north-gate"], ["repositories?back=1"], "#north-gate"])
+        for one in out[1:]:
+            self.assertEqual(one[:2], [[], ["repositories"]], one)
 
     def test_an_account_without_the_app_says_what_to_do_with_or_without_the_slug(self):
         repos = {**self.REPOS, "accounts": ["example"], "connect": None}

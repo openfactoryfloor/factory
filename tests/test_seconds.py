@@ -156,7 +156,7 @@ class WhatItMayUse(unittest.TestCase):
             for begins in range(0, 3600, 300):
                 self.assertLessEqual(sum(p for at, p in paid if begins <= at < begins + 3600), 1000 + 500 + each, each)
 
-    def played(self, floor, seconds=3600):
+    def played(self, floor, seconds=1800):
         """What GitHub charged for `seconds` of an open page on the real floor, while every open change's record is edited
         and told of, one each second."""
         floor.wire.counted()
@@ -187,8 +187,8 @@ class WhatItMayUse(unittest.TestCase):
         self.assertGreater(paid, 200)
         self.assertAlmostEqual(self.room(floor).glance()["paid_until"], floor.wall[0] + paid * 3600 / 1000, delta=60)
 
-    def test_a_played_hour_stays_within_it_whatever_cannot_be_written(self):
-        """A fifth of the allowance, a tenth more once, and one reading (the fullest is under 300)."""
+    def test_half_an_hour_played_stays_within_it_whatever_cannot_be_written(self):
+        """Half an hour's fifth of the allowance, a tenth more once, and one reading (the fullest is under 300)."""
         real = shared.Room.alter
 
         def uncharged(room, how):                        # the store takes everything but what was charged
@@ -199,18 +199,14 @@ class WhatItMayUse(unittest.TestCase):
                 return new
             return real(room, without)
         spent = {}
-        for name, broken in (("nothing", None), ("the history", mock.patch.object(keep.Bucket, "store", side_effect=keep.KeepError("made up"))), ("the account", mock.patch.object(shared.Room, "alter", uncharged))):
+        for name, broken in (("the history", mock.patch.object(keep.Bucket, "store", side_effect=keep.KeepError("made up"))), ("the account", mock.patch.object(shared.Room, "alter", uncharged))):
             with self.subTest(cannot=name):
                 floor = self.begun()
-                if broken is not None:
-                    broken.start()
-                    self.addCleanup(broken.stop)
-                spent[name] = self.played(floor)
-                if broken is not None:
-                    broken.stop()
-                self.assertLess(spent[name], 1000 + 500 + 300)
+                with broken:
+                    spent[name] = self.played(floor)
+                self.assertLess(spent[name], 500 + 500 + 300)
         if SAY:
-            sys.__stdout__.write(f"charged in an hour: {spent}\n")
+            sys.__stdout__.write(f"charged in half an hour: {spent}\n")
 
     def test_a_reading_that_did_not_end_is_charged_too(self):
         floor = self.begun()

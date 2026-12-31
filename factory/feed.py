@@ -640,8 +640,12 @@ def _things(said) -> dict:
 
 
 def _agree(ours, theirs) -> bool:
-    """Are they the same in all that GitHub said? (A list says less of a change than its own answer does.)"""
-    return isinstance(ours, dict) and all(name in ours and ours[name] == value for name, value in theirs.items()) if isinstance(theirs, dict) else ours == theirs
+    """Are they the same in all that GitHub said? (A list says less of a change than its own answer does.) Whether one that is
+    closed clashes is nothing to anybody, and a delivery is never taken to say it (ASKED): that it is not known is no difference."""
+    if not isinstance(theirs, dict) or not isinstance(ours, dict):
+        return ours == theirs
+    unsaid = ASKED if ours.get("state") == "closed" and ours.get("mergeable") is None else ()
+    return all(name in unsaid or name in ours and ours[name] == value for name, value in theirs.items())
 
 
 def better(ours, theirs) -> bool:

@@ -109,9 +109,10 @@ def _at(row, *names):
 
 def short_of(proof: str) -> list[str]:
     """What the shadow's proof (FACTORY_FEED_PROOF, as hosting/feed_count.py writes it: "fold=1 lines=120 ...") lacks of BAR;
-    [] when it is all there. It is the owner's word, held to numbers: what no count can say is a person's to have read."""
+    [] when it is all there. `better` must be 0, and nothing explains it. Each of the `doubts` (`different`, `missed`, and what could
+    not be compared or read) must be `explained`, by somebody who has written its cause down. It is the owner's word, held to numbers: what no count can say is a person's to have read."""
     said = dict(re.findall(r"([a-z]+)=([0-9]{1,9})(?= |$)", proof))
-    return (["fold"] if said.get("fold") != str(FOLD) else []) + (["better"] if said.get("better") != "0" else []) + [name for name, least in BAR.items() if int(said.get(name, 0)) < least]
+    return (["fold"] if said.get("fold") != str(FOLD) else []) + (["better"] if said.get("better") != "0" else []) + (["explained"] if "doubts" not in said or said.get("explained") != said["doubts"] else []) + [name for name, least in BAR.items() if int(said.get(name, 0)) < least]
 
 
 # ── the form of a row ─────────────────────────────────────────────────────────────────────────────────────────────
@@ -658,26 +659,30 @@ def _agree(ours, theirs) -> bool:
 
 def better(ours, theirs) -> bool:
     """Would what the feed made have looked better than what GitHub says, of a change or a request? In doubt, yes."""
-    if not isinstance(ours, dict) or not isinstance(theirs, dict):
-        return False
+    if not isinstance(ours, dict):
+        return False                                     # not shown at all
+    if not isinstance(theirs, dict):                     # shown, and GitHub does not list it: only one closed and not merged can look no better than that
+        return ours.get("state") != "closed" or bool(ours.get("merged_at"))
     return any((bool(ours.get("merged_at")) > bool(theirs.get("merged_at")), bool(theirs.get("draft")) > bool(ours.get("draft")), (ours.get("mergeable") is True) > (theirs.get("mergeable") is True),
                 ours.get("state") == "open" and theirs.get("state") == "closed", labelled(ours) != labelled(theirs), ours.get("body") != theirs.get("body"), ours.get("auto_merge") != theirs.get("auto_merge"),
                 _at(ours, "head", "sha") != _at(theirs, "head", "sha")))
 
 
-def compare(folded: Folded, asked: dict, read_at: float, said_at: dict | None = None) -> tuple[dict, int]:
+def compare(folded: Folded, asked: dict, read_at: float, said_at: dict | None = None, held: dict | None = None) -> tuple[dict, int]:
     """({outcome: {what of: how many answers}}, how many things would have looked better than GitHub says). `asked`: the
     answers GitHub gave after the feed was read, {question: [tag, text]}. An answer the feed did not change, and GitHub
     did not either, is not counted. `said_at`: the newest time a row gives for each change and request, by its number.
+    `held`: the copy's answers before the fold.
     Each of the others is one of:
 
         same         what the feed made is what GitHub says
         asked        it is not, and GitHub would have been asked before it was shown
-        later        GitHub's own time for it is after the feed was read: its delivery had not come yet
-        behind       GitHub's own time for it is before the row's: its answer had not caught up with its delivery
+        later        GitHub's own time for it is after the feed was read, and after every row about it: its delivery had not come yet
+        behind       GitHub's own time for it is before the row's: its answer had not caught up with its delivery. Never said of
+                     what GitHub's answer does not list: that has no time to go by
         untold       GitHub says something new that no delivery told of
-        different    the feed made something that GitHub does not say"""
-    out, looked, late, just, said_at = {}, 0, _stamp(read_at - 10), _stamp(read_at - SETTLING), said_at or {}
+        different    the feed made something that GitHub does not say, or lost something that was there or that a row told of"""
+    out, looked, late, said_at = {}, 0, _stamp(read_at - 10), said_at or {}
     numbers = folded.needs["changes"] | folded.needs["requests"] | folded.needs["comments"]
 
     def told(path, n) -> bool:                           # would GitHub be asked about this very thing?
@@ -697,15 +702,22 @@ def compare(folded: Folded, asked: dict, read_at: float, said_at: dict | None = 
             continue                                     # the copy had no answer to it, or it is as it was
         else:
             said, theirs, verdicts = json.loads(folded.answers[path][1]), json.loads(text), [SAME]
-            ours, real = _things(said), _things(theirs)
+            ours, real, was = _things(said), _things(theirs), _things(json.loads(held[path][1])) if held and path in held else {}
             for n in ours.keys() | real.keys():
                 mine, row = ours.get(n), real.get(n)
                 if n in ours and n in real and _agree(mine, row):
                     continue
-                newer = n in real and at(row) > at(mine) or n not in real and path not in folded.patched
-                heard = said_at.get(n or _at(mine, "number"), "") if place_of(path) in WORK else ""      # (one that is not there at all has no time: only one told of a moment ago can be behind)
-                behind = bool(heard) and (at(row) < heard if n in real else heard >= just)
-                verdicts.append(TO_ASK if told(path, n) else LATER if n in real and at(row) >= late and not behind else BEHIND if behind else UNTOLD if newer else WRONG)
+                heard = said_at.get(n or _at(mine, "number"), "") if place_of(path) in WORK else ""
+                if told(path, n):
+                    verdicts.append(TO_ASK)
+                elif n not in real:
+                    verdicts.append(WRONG if heard or path in folded.patched else UNTOLD)
+                elif at(row) <= heard:                   # GitHub's answer has nothing in it later than what was told: whatever is not the same is its lag, or our fault
+                    verdicts.append(BEHIND if at(row) < heard else WRONG)
+                elif n not in ours and n in was and at(was[n]) >= at(row):
+                    verdicts.append(WRONG)               # it was there, GitHub has it as it was, and the feed lost it
+                else:
+                    verdicts.append(LATER if at(row) >= late else UNTOLD if at(row) > at(mine) else WRONG)
                 looked += verdicts[-1] in (WRONG, BEHIND) and place_of(path) in WORK and better(mine, row)
             if verdicts == [SAME] and path.partition("?")[0] in ("pulls", "issues"):      # the same rows: in the same order too?
                 order = Listed(path).order
@@ -914,7 +926,7 @@ class Feed:
         for row in seen.fed.rows:
             if "value" in row:
                 said_at[row["value"]["number"]] = max(said_at.get(row["value"]["number"], ""), row["value"]["updated_at"])
-        found, looked = compare(folded, asked, seen.at, said_at)
+        found, looked = compare(folded, asked, seen.at, said_at, held)
         rows_, needs = open_still(seen, held, asked, whole) if seen.on else ([], set())      # (only held against GitHub: every reading takes out all it has compared, as it always did)
         done = self.taken(seen, [*rows_, *([] if whole else folded.gone)], needs, frozenset() if whole or not seen.on else seen.dropped or frozenset())
         return line(seen.number, seen.fed, found, looked, whole, saw(seen.fed, held, at, asked, seen.at)) + ("" if done else " It could not be taken out, and is folded again.")

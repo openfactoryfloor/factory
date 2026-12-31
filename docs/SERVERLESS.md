@@ -1194,10 +1194,10 @@ The last makes the table, gives the floor's role and the function's leave to get
 |---|---|
 | `whole`, `part` | Whether that reading asked GitHub everything |
 | `told`, `rows`, `missed` | The deliveries since the last reading, how many rows they left, and whether any may be missing: past a limit, or (from 0.160.0) the feed was made anew |
-| `same`, `different` | What the feed says as GitHub does, and what it does not. **`different` should be 0** |
+| `same`, `different` | What the feed says as GitHub does, and what it does not, or lost. **`different` should be 0**: each needs a cause |
 | `asked` | What would not have been shown until GitHub had answered |
-| `later` | What changed on GitHub again before the reading |
-| `behind` | From 0.160.0: GitHub's answer was older than its own delivery |
+| `later` | What changed on GitHub again before the reading, after the last delivery about it |
+| `behind` | From 0.160.0: GitHub's answer was older than its own delivery, by GitHub's own times. What its answer does not list has no time, and is `different` |
 | `untold` | What changed with no delivery to say so |
 | `better` | What would have looked better than GitHub says. **This must be 0** |
 | `saw` | From 0.160.0: what the reading shows to have happened, in the fixed words of `SAW` in `factory/feed.py`. Left out when there is nothing |
@@ -1208,7 +1208,7 @@ The last makes the table, gives the floor's role and the function's leave to get
 aws logs tail /aws/lambda/factory-floor-NAME --since 7d --format short --filter-pattern '"Feed of"' | python3 hosting/feed_count.py
 ```
 
-`--since` and `--until` (`2026-01-31T09:00`) count part of it: deliveries made on purpose are then told apart from ordinary work by when they were made.
+`--since` and `--until` (`2026-01-31T09:00`) count part of it: deliveries made on purpose are then told apart from ordinary work by when they were made. A line is counted only when it is exactly the date and what the floor writes, and once however often it is given. Any other that holds the words `Feed of` is among those that "could not be read". Lines written before 0.160.0 are left out, and it says how many: they were compared in a way that found less.
 
 ### On
 
@@ -1226,7 +1226,7 @@ From 0.160.2. **Refused until a shadow has shown enough**, and only for a floor 
 
 **Nothing is decided from it.** A deciding press reads GitHub at that moment. A merge reads the change, its review status, its records and its tests, at the version the page showed, and is sent only when all of them pass then. (Without `on` a merge is sent at that exact version, and GitHub's own rules for the branch decide.)
 
-**The proof.** The last line of `hosting/feed_count.py` is what `FACTORY_FEED_PROOF` takes. The floor refuses `on` unless it says, of this version's way of reading deliveries (`fold`): 100 lines, 5 of them `whole`; 48 hours; 30 deliveries each of changes, requests, pushes, comments, statuses, check suites and runs; and `better` 0. (`BAR` in `factory/feed.py`.) It is your word: the floor cannot see the log. What no number says, have somebody read: what each `different`, `behind` and `missed` came of, that each kind of happening was seen, and that no other account is on the list.
+**The proof.** The last line of `hosting/feed_count.py` is what `FACTORY_FEED_PROOF` takes. The floor refuses `on` unless it says, of this version's way of reading deliveries (`fold`): 100 lines, 5 of them `whole`; 48 hours; 30 deliveries each of changes, requests, pushes, comments, statuses, check suites and runs; and `better` 0. (`BAR` in `factory/feed.py`.) It also refuses while `explained` is not the number of `doubts`: every `different`, every line with `missed`, and every line that could not be compared or read. The script always writes `explained=0`; whoever has read a written cause for each puts the number there. It is your word: the floor cannot see the log. What no number says, have somebody read: that no change was `behind` in two readings more than a minute apart without a cause, that each kind of happening was seen, and that no other account is on the list.
 
 **Turning it on**, by hand, on the floor's function: `FACTORY_FEED=on` and `FACTORY_FEED_PROOF`. The function that takes the deliveries stays at `shadow`. **Back:** `FACTORY_FEED=shadow`. Do that at once if `better` is ever above 0, or a wrong thing is seen.
 

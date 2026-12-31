@@ -529,16 +529,16 @@ class InSeconds(unittest.TestCase):
 
 class Proven(unittest.TestCase):
     """`on` is a setting, refused until the shadow's numbers are there."""
-    WHOLE = "fold=1 lines=100 whole=5 hours=48 better=0 change=30 review=0 request=30 push=30 comment=30 status=30 suite=30 run=30"
+    WHOLE = "fold=1 lines=100 whole=5 hours=48 better=0 doubts=2 explained=2 change=30 review=0 request=30 push=30 comment=30 status=30 suite=30 run=30"
     refused = tl.Settings.refused
 
     def test_each_number_that_is_short_refuses_it(self):
         self.assertEqual(feed.short_of(self.WHOLE), [])
-        for name, bad in (("fold", "fold=2"), ("better", "better=1"), ("lines", "lines=99"), ("whole", "whole=4"), ("hours", "hours=47"),
+        for name, bad in (("fold", "fold=2"), ("better", "better=1"), ("explained", "explained=1"), ("explained", "explained=0"), ("lines", "lines=99"), ("whole", "whole=4"), ("hours", "hours=47"),
                           *((kind, f"{kind}=29") for kind in feed.BAR if kind not in ("lines", "whole", "hours"))):
             for text in (re.sub(rf"\b{name}=\d+", bad, self.WHOLE), re.sub(rf"\b{name}=\d+ ?", "", self.WHOLE)):
                 self.assertEqual(feed.short_of(text), [name], text)
-        self.assertEqual(len(feed.short_of("yes")), len(feed.BAR) + 2)
+        self.assertEqual(len(feed.short_of("yes")), len(feed.BAR) + 3)
 
     def test_the_floor_starts_with_it_and_not_without(self):
         settings = {**tf.Settings.COPY, **tf.Settings.ON, "FACTORY_FEED": "on"}
@@ -557,6 +557,13 @@ class Proven(unittest.TestCase):
         lines = [f"2026-03-{10 + n // 24:02}T{n % 24:02}:00:00 " + feed.line(1, fed, {}, 0, n < 5) for n in range(100)]
         short = lambda some: feed.short_of(feed_count.proof(feed_count.total(some)))      # noqa: E731
         self.assertEqual(short(lines), [])
+        wrong = "2026-03-15T00:00:00 " + feed.line(1, fed, {"different": {"changes": 2}}, 0, False)
+        for more, doubts in (([wrong], 2), ([wrong.replace("different 2", "different  2")], 1), (["2026-03-15T00:00:00 Feed of 1: could not be compared (OSError)."], 1), ([wrong.replace("missed 0", "missed 1")], 3)):
+            said = feed_count.proof(feed_count.total(lines + more))
+            self.assertIn(f" doubts={doubts} explained=0 ", said)
+            self.assertEqual(feed.short_of(said), ["explained"])
+            self.assertEqual(feed.short_of(said.replace("explained=0", f"explained={doubts}")), [])
+        self.assertEqual(short(lines + [wrong.replace("better 0", "better 1").replace("different 2 (changes 2)", "different 0")]), ["better"])
         self.assertEqual(short(lines[:99]), ["lines"])
         self.assertIn("hours", short(lines[:40]))
         self.assertTrue(short([]))

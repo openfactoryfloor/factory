@@ -19,7 +19,7 @@ import made_up_busy as mb  # noqa: E402
 import test_github_news as told  # noqa: E402
 import test_listed as tl  # noqa: E402
 import test_read_what_changed as slice_one  # noqa: E402
-from factory import app, copied, hoppers, kept, news, served, shared, store  # noqa: E402
+from factory import app, copied, events, hoppers, kept, news, served, shared, store  # noqa: E402
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 ENTRY = served.Entry(mb.SHOP, 1, "always", True, None)
@@ -137,16 +137,51 @@ class WhatItCosts(unittest.TestCase):
         path, jobs = "actions/runs/5/jobs?per_page=100&filter=all", json.dumps({"jobs": [{"status": "completed", "run_attempt": 1}]})
         run = lambda status, attempt: ["t", json.dumps({"workflow_runs": [{"id": 5, "status": status, "run_attempt": attempt}]})]      # noqa: E731
         for lists, ended in (([("completed", 1)], True), ([("completed", 1), ("completed", 1)], True), ([], False), ([("completed", 1), ("in_progress", 2)], False), ([("completed", 2)], False), ([("in_progress", 1)], False)):
-            reading = copied.Reading(types.SimpleNamespace(conditional=print), {path: ["t", jobs]})
+            reading = copied.Reading(types.SimpleNamespace(conditional=print), {path: ["t", jobs], "actions/runs?before": run("completed", 1)})
             reading.got.update({f"actions/workflows/{k}.yml/runs?x": run(*one) for k, one in enumerate(lists)})
             self.assertIs(reading.ended(path), ended, lists)
         reading.held["actions/runs?x"] = reading.got["actions/runs?x"] = run("completed", 1)      # (a list not asked in this reading says nothing of now)
         reading.got.pop("actions/workflows/0.yml/runs?x")
         self.assertIs(reading.ended(path), False)
         for more in ({"jobs": []}, {"jobs": [{"status": "completed", "run_attempt": 1}, {"status": "queued", "run_attempt": 1}]}, {}):
-            reading = copied.Reading(types.SimpleNamespace(conditional=print), {path: ["t", json.dumps(more)]})
+            reading = copied.Reading(types.SimpleNamespace(conditional=print), {path: ["t", json.dumps(more)], "actions/runs?before": run("completed", 1)})
             reading.got["actions/runs?x"] = run("completed", 1)
             self.assertIs(reading.ended(path), False, more)
+
+    def test_the_jobs_held_are_of_the_newest_attempt_among_them(self):
+        """With `filter=all` the jobs of every attempt are there, the ones before as well."""
+        path, jobs = "actions/runs/5/jobs?per_page=100&filter=all", json.dumps({"jobs": [{"status": "completed", "run_attempt": n} for n in (1, 2, 1)]})
+        for attempt, ended in ((1, False), (2, True), (3, False)):
+            run = ["t", json.dumps({"workflow_runs": [{"id": 5, "status": "completed", "run_attempt": attempt}]})]
+            reading = copied.Reading(types.SimpleNamespace(conditional=print), {path: ["t", jobs], "actions/runs?before": run})
+            reading.got["actions/runs?x"] = run
+            self.assertEqual((reading.ended(path), reading.had_ended(path)), (ended, ended), attempt)
+
+    def test_jobs_held_from_while_the_run_was_going_are_asked_once_more_when_it_has_ended(self):
+        """One job had ended and the next was not there yet: what was held looked like all there was, for good."""
+        for path in ("actions/runs/5/jobs?per_page=100&filter=all", "actions/runs/5/jobs?per_page=100"):
+            lists, jobs, asked = {"status": "in_progress"}, [{"id": 1, "name": "a", "status": "completed", "run_attempt": 1}], []
+
+            def conditional(where, accept):
+                asked.append(where)
+                said = {"jobs": jobs} if "/jobs" in where else {"workflow_runs": [{"id": 5, "run_attempt": 1, "status": lists["status"]}]}
+                return json.dumps(said).encode(), True, "t"
+            hub, held, seen = types.SimpleNamespace(conditional=conditional, store=kept.Store(), repo=mb.SHOP), {}, []
+
+            def look():
+                nonlocal held
+                asked.clear()
+                reading = copied.Reading(hub, held)
+                run = reading.get("actions/workflows/deploy.yml/runs?branch=main&per_page=100")["workflow_runs"][0]
+                found = reading.get(path) if "filter" in path else events.run_jobs(reading, run)
+                held = reading.next_copy()
+                seen.append((len(found["jobs"]), path in asked))
+            look()
+            jobs.append({"id": 2, "name": "b", "status": "completed", "run_attempt": 1})
+            lists["status"] = "completed"
+            for _ in range(3):
+                look()
+            self.assertEqual(seen, [(1, True), (2, True), (2, False), (2, False)], path)
 
     def test_what_is_named_by_whole_commit_ids_is_asked_once_by_a_server(self):
         asked = []

@@ -74,6 +74,8 @@ AT_ONCE = 8                      # questions asked side by side
 UNPACKED = 12_000_000            # bytes of a copy unpacked, at most
 PACKED = stores.LARGEST - 2_000  # characters of one packed: what does not fit is left out, the largest answers first
 JSON = "application/vnd.github+json"
+JOBS = re.compile(r"actions/runs/(\d+)/jobs\?.*")
+BY_IDS = re.compile(rf"compare/{SHA}\.\.\.{SHA}|contents/[^?]+\?ref={SHA}")      # what two commits, or a file at one, are: named by whole ids, it cannot change
 
 
 def due(now: float, whole: float, at: float, told: bool = False) -> tuple[bool, bool]:
@@ -164,11 +166,11 @@ class Reading(kept.Reading):
     for is handed on cut to them, whether GitHub gave it just now or before, so that a page is the same either way.
     `held`: the copy's answers. `touched`: what is asked again; None while everything is, as in a whole reading."""
 
-    OWN = (*kept.Reading.OWN, "held", "touched", "got", "used")
+    OWN = (*kept.Reading.OWN, "held", "touched", "got", "used", "listed")
 
     def __init__(self, hub, held: dict):
         super().__init__(hub)
-        self.held, self.touched, self.got, self.used = held, None, {}, set()
+        self.held, self.touched, self.got, self.used, self.listed = held, None, {}, set(), ((), {})
 
     def ask_again(self, pool) -> None:
         """Ask what was held and is to be asked again, side by side, so that the reading finds it answered."""
@@ -227,8 +229,28 @@ class Reading(kept.Reading):
     def _request(self, method: str, path: str, body: dict | None = None, accept: str = JSON) -> bytes:
         fields = fields_of(path) if method == "GET" and accept == JSON else None
         if fields is None:
+            if method == "GET" and BY_IDS.fullmatch(path):      # (never in the copy, which has no fields for it: what this hub itself was told, in this server's memory)
+                have = self.hub.store.get(accept + " " + path)
+                if have is not None:
+                    return self._once((accept, path), lambda: (have[1].encode(), False, have[0]))
             return super()._request(method, path, body, accept)
-        return self._once((accept, path), lambda: self._asked(path, path, fields, self.touched is None or self.touched.asks(path)))
+        return self._once((accept, path), lambda: self._asked(path, path, fields, (self.touched is None or self.touched.asks(path)) and not self.ended(path)))
+
+    def ended(self, path: str) -> bool:
+        """Are these the jobs held of a run that has ended, in the attempt GitHub's own list says, in THIS reading, that it is
+        in? An attempt that has ended never changes (events.run_jobs). A line's last release is looked for in the jobs of
+        up to a hundred such runs (release.last_release_and_since), and a whole reading asked for each one again."""
+        named = JOBS.fullmatch(path)
+        if named is None or path not in self.held:
+            return False
+        lists = tuple(name for name, said in list(self.got.items()) if name.partition("?")[0].endswith("/runs") and said is not self.held.get(name))      # (GitHub's answers of now, new or "not modified")
+        if self.listed[0] != lists:
+            found = {}
+            for one in [one for name in lists for one in json.loads(self.got[name][1]).get("workflow_runs") or []]:
+                found.setdefault(one.get("id"), set()).add((one.get("status"), one.get("run_attempt")))
+            self.listed = (lists, found)
+        said, jobs = self.listed[1].get(int(named.group(1)), ()), json.loads(self.held[path][1]).get("jobs")
+        return isinstance(jobs, list) and bool(jobs) and all(job.get("status") == "completed" for job in jobs) and said == {("completed", max(job.get("run_attempt") or 0 for job in jobs))}
 
     def final(self, path: str, still=None):
         """As kept.Reading.final: what cannot change is not asked again once it is held, in a whole reading either."""

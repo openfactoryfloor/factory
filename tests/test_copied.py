@@ -8,6 +8,7 @@ import pathlib
 import subprocess
 import sys
 import time
+import types
 import unittest
 from unittest import mock
 
@@ -106,6 +107,61 @@ class WhatItCosts(unittest.TestCase):
         floor.projects.forget(mb.SHOP)
         self.assertGreater(len(floor.reading()[3]), 2 * few)
         self.assertLessEqual(len(floor.reading()[3]), few)
+
+    def test_a_whole_reading_does_not_ask_again_for_the_jobs_of_a_run_that_has_ended(self):
+        """A line's last release is looked for in the jobs of all its runs (`filter=all`), and each was asked for again."""
+        def look(floor, whole=True):
+            floor.at[0] += 30
+            floor.wire.asked.clear()
+            reading = copied.Reading(floor.projects.hubs[mb.SHOP], floor.held_)
+            if not whole:
+                reading.touched = copied.Touched(frozenset(), frozenset(), frozenset())
+            runs = reading.get("actions/workflows/deploy.yml/runs?branch=main&per_page=100")["workflow_runs"]
+            said = [reading.get(f"actions/runs/{run['id']}/jobs?per_page=100&filter=all") for run in runs]
+            floor.held_ = reading.next_copy()
+            return said, [int(p.split("/")[2]) for p in floor.wire.asked if "/jobs?" in p]
+        floor = Floor()
+        floor.held_, every = {}, {run["id"] for run in floor.busy.runs}
+        first, asked = look(floor)
+        self.assertEqual(set(asked), every)
+        self.assertEqual(look(floor), (first, []))
+        floor.busy.runs[3].update(run_attempt=2, updated_at=mb.at(1))      # run again, and ended: its jobs are others
+        again, asked = look(floor)
+        self.assertEqual(asked, [floor.busy.runs[3]["id"]])
+        self.assertNotEqual(again, first)
+        floor.busy.runs[4].update(run_attempt=2, status="in_progress", conclusion=None, updated_at=mb.at(1))      # going again
+        for _ in range(2):
+            self.assertEqual(look(floor)[1], [floor.busy.runs[4]["id"]])
+
+    def test_two_lists_that_do_not_agree_about_a_run_leave_it_asked_for(self):
+        path, jobs = "actions/runs/5/jobs?per_page=100&filter=all", json.dumps({"jobs": [{"status": "completed", "run_attempt": 1}]})
+        run = lambda status, attempt: ["t", json.dumps({"workflow_runs": [{"id": 5, "status": status, "run_attempt": attempt}]})]      # noqa: E731
+        for lists, ended in (([("completed", 1)], True), ([("completed", 1), ("completed", 1)], True), ([], False), ([("completed", 1), ("in_progress", 2)], False), ([("completed", 2)], False), ([("in_progress", 1)], False)):
+            reading = copied.Reading(types.SimpleNamespace(conditional=print), {path: ["t", jobs]})
+            reading.got.update({f"actions/workflows/{k}.yml/runs?x": run(*one) for k, one in enumerate(lists)})
+            self.assertIs(reading.ended(path), ended, lists)
+        reading.held["actions/runs?x"] = reading.got["actions/runs?x"] = run("completed", 1)      # (a list not asked in this reading says nothing of now)
+        reading.got.pop("actions/workflows/0.yml/runs?x")
+        self.assertIs(reading.ended(path), False)
+        for more in ({"jobs": []}, {"jobs": [{"status": "completed", "run_attempt": 1}, {"status": "queued", "run_attempt": 1}]}, {}):
+            reading = copied.Reading(types.SimpleNamespace(conditional=print), {path: ["t", json.dumps(more)]})
+            reading.got["actions/runs?x"] = run("completed", 1)
+            self.assertIs(reading.ended(path), False, more)
+
+    def test_what_is_named_by_whole_commit_ids_is_asked_once_by_a_server(self):
+        asked = []
+
+        def opener(req, timeout=None):
+            asked.append(req.full_url.partition("/repos/" + mb.SHOP + "/")[2])
+            return kept._Answer(b'{"files": []}', {"ETag": "t"})
+        hub, a, b = kept.KeptHub(mb.SHOP, "made-up", kept.Store(), opener=opener), "a" * 40, "b" * 40
+        paths = [f"compare/{a}...{b}", f"contents/factory.yml?ref={a}", f"compare/{a}...main", "contents/factory.yml", "contents/factory.yml?ref=main"]
+        for n in range(2):
+            reading = copied.Reading(hub, {})
+            for path in paths:
+                self.assertEqual(reading.get(path), {"files": []})
+            self.assertEqual(asked, paths if n == 0 else paths + paths[2:])      # (a branch's name may mean another commit now)
+            self.assertEqual(reading.next_copy(), {})                            # and never kept in the copy
 
     def test_a_change_github_told_nobody_of_and_no_list_shows_is_seen_at_the_next_whole_reading(self):
         floor = Floor()

@@ -1190,17 +1190,36 @@ The last makes the table, gives the floor's role and the function's leave to get
 
 **The line in the floor's log**, found with the filter `"Feed of"`. It holds fixed words and numbers, the project by GitHub's number for it:
 
-`Feed of 1, part: told 3 (change 2, request 1), rows 3, missed 0; same 1 (changes 1), asked 0, later 0, untold 1 (requests 1), different 0; better 0.`
+`Feed of 1, part: told 3 (change 2, request 1), rows 3, missed 0; same 1 (changes 1), asked 0, later 0, behind 0, untold 1 (requests 1), different 0; better 0; saw labels 1.`
 
 | Word | Says |
 |---|---|
 | `whole`, `part` | Whether that reading asked GitHub everything |
-| `told`, `rows`, `missed` | The deliveries since the last reading, how many rows they left, and whether any was past a limit |
-| `same`, `different` | What the feed says as GitHub does, and what it does not. **`different` should be 0** |
+| `told`, `rows`, `missed` | The deliveries since the last reading, how many rows they left, and whether any may be missing: past a limit, or (from 0.160.0) the feed was made anew |
+| `same`, `different` | What the feed says as GitHub does, and what it does not, or lost. **`different` should be 0**: each needs a cause |
 | `asked` | What would not have been shown until GitHub had answered |
-| `later` | What changed on GitHub again before the reading |
+| `later` | What changed on GitHub again before the reading, after the last delivery about it |
+| `behind` | From 0.160.0: GitHub's answer was older than its own delivery, by GitHub's own times. What its answer does not list has no time, and is `different`. `behind 104, 107`, after `better`, gives GitHub's numbers for them. The same number in two readings more than a minute apart needs a cause: the script below lists those |
 | `untold` | What changed with no delivery to say so |
 | `better` | What would have looked better than GitHub says. **This must be 0** |
+| `saw` | From 0.160.0: what the reading shows to have happened, in the fixed words of `SAW` in `factory/feed.py`. Left out when there is nothing |
+
+**Adding the lines up.** `hosting/feed_count.py` reads log lines and prints totals: numbers, fixed words and dates. It asks nobody anything, and needs no access of its own:
+
+```
+aws logs tail /aws/lambda/factory-floor-NAME --since 7d --format short --filter-pattern '"Feed of"' | python3 hosting/feed_count.py
+```
+
+`--since` and `--until` (`2026-01-31T09:00`) count part of it: deliveries made on purpose are then told apart from ordinary work by when they were made. A line is counted only when it is exactly the date and what the floor writes, and once however often it is given. Any other that holds the words `Feed of` is among those that "could not be read". Lines written before 0.160.0 are left out, and it says how many: they were compared in a way that found less.
+
+**When a delivery was only late.** A change closed on GitHub whose delivery has not come yet can read `different` and `better`, if another delivery has just changed the same list. A fault of the feed reads the same. The script lists each such line with the project's next line that told of a delivery. **A clean next line proves nothing by itself**: it is as clean after a fault, because each reading takes out what it has compared. Such a line is explained only when all of this is written down:
+
+1. **What it was:** the one change or request, by its number, and what happened to it, with GitHub's time for that. It is before the line's date.
+2. **That its delivery came after the line:** GitHub's list of the App's deliveries (the App's settings, "Advanced") shows the delivery that said so, delivered after the line's date. If it came before, or cannot be found, this is a fault of the feed.
+3. **That the next line took it:** that line is dated after the delivery, within five minutes of the first, counts a delivery of its kind, and reads `different 0`, `better 0` and `missed 0`.
+4. **That nothing is left over:** that one thing accounts for every `different` and `better` in the line.
+
+One that fails any of these is a fault until its cause is found. `better` must still be 0 for the proof: a line explained so does not change that by itself.
 
 ## Roles
 

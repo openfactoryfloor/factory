@@ -2195,6 +2195,53 @@ class ToldByGitHub(unittest.TestCase):
         self.assertEqual(set(tool.LEAVES) & {tool.NEWS_LEAVE}, set())                     # `create` never gives it
 
 
+
+class TheStoredCopy(unittest.TestCase):
+    """`update NAME --stored-copy on|off` (FACTORY_COPY, from 0.153.0): its table made, then one leave more, then the setting."""
+
+    COPY = "factory-floor-shop-copy"
+
+    def cloud(self, version="0.153.0"):
+        return stored(Cloud(images=("0.151.0-lambda", "0.153.0-lambda")), version=version)
+
+    def test_on_makes_the_table_and_off_leaves_it(self):
+        cloud = self.cloud()
+        before, had = dict(env_of(cloud)), set(cloud.roles[FN + "-lambda"]["inline"])
+        code, said = run(cloud, "update", "shop", "--stored-copy", "on")
+        self.assertEqual((code, did(cloud)), (0, ["dynamodb create-table", "dynamodb update-time-to-live", "iam put-role-policy", "lambda update-function-configuration"]), said)
+        self.assertEqual(env_of(cloud), {**before, "FACTORY_COPY": "dynamodb://" + self.COPY})
+        self.assertEqual(cloud.roles[FN + "-lambda"]["inline"][tool.COPY_LEAVE]["Statement"],
+                         [{"Effect": "Allow", "Action": ["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:DeleteItem"], "Resource": f"arn:aws:dynamodb:{REGION}:{ACCOUNT}:table/{self.COPY}"}])
+        self.assertIn("stored copy", run(cloud, "list")[1])
+        since = len(cloud.did)
+        self.assertEqual((run(cloud, "update", "shop", "--stored-copy", "on")[0], did(cloud, since)), (0, ["iam put-role-policy"]))      # again: nothing made twice
+        self.assertEqual(run(cloud, "update", "shop", "--decide", "on")[0], 0)            # every other change keeps it, and is not refused for the leave
+        self.assertEqual(run(cloud, "update", "shop", "--decide", "off")[0], 0)
+        since = len(cloud.did)
+        code, said = run(cloud, "update", "shop", "--stored-copy", "off")
+        self.assertEqual((code, did(cloud, since)), (0, ["lambda update-function-configuration", "iam delete-role-policy"]), said)
+        self.assertEqual((env_of(cloud), set(cloud.roles[FN + "-lambda"]["inline"])), (before, had))
+        self.assertIn(self.COPY, cloud.tables)
+
+    def test_what_would_not_work_is_refused_before_anything_is_changed(self):
+        on, theirs = ("--stored-copy", "on"), self.cloud()
+        theirs.tables[self.COPY] = {"status": ["ACTIVE"], "keys": [{"AttributeName": "name", "KeyType": "HASH"}], "lapses": "until", "tags": []}
+        for cloud, argv, words in ((self.cloud("0.151.0"), ("shop", *on), "that came with 0.153.0"), (theirs, ("shop", *on), "this tool did not make"),
+                                   (Cloud(images=("0.153.0-lambda",)).function(version="0.153.0"), ("shop", *on), "only for a floor that serves"),
+                                   (self.cloud(), ("--all", *on), "for floors you name, never for --all.")):
+            code, said = run(cloud, "update", *argv)
+            self.assertEqual((code, cloud.did), (2, []), (argv, said))
+            self.assertIn(words, said)
+        self.assertNotIn(tool.COPY_LEAVE, tool.LEAVES)   # `create` never gives it
+
+    def test_back_on_a_list_it_goes(self):
+        cloud = self.cloud()
+        self.assertEqual(run(cloud, "update", "shop", "--stored-copy", "on")[0], 0)
+        code, said = run(cloud, "update", "shop", "--projects", "list", "--repo", "example/shop")
+        self.assertEqual(code, 0, said)
+        self.assertNotIn("FACTORY_COPY", env_of(cloud))
+        self.assertNotIn(tool.COPY_LEAVE, cloud.roles[FN + "-lambda"]["inline"])
+
 class TheListingsLinks(unittest.TestCase):
     """`update NAME --app-slug SLUG | --no-app-slug` and `--account ADDRESS | --no-account` (FACTORY_APP_SLUG,
     FACTORY_ACCOUNT, from 0.144.0): for floors named, never at create or for --all; each held to the app's own form;

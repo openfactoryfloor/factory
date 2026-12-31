@@ -89,6 +89,66 @@ class WhatIsMarked(unittest.TestCase):
             floor = Endpoint()
             self.assertEqual((floor.send(name, what), floor.said, floor.kept()), (202, [ge.NO_USE], {}), (name, what["action"]))
 
+    def test_the_numbers_a_delivery_was_about_are_kept_and_nothing_else_of_it(self):
+        sha, private = "c" * 40, {"title": "A private title", "user": {"login": "somebody"}, "head": {"ref": "a-private-branch"}}
+        for name, what, wanted in (("pull_request", event(pull_request={"number": 7, **private}), {"changes": [7]}), ("pull_request_review", event(pull_request={"number": 7, **private}), {"changes": [7]}),
+                                   ("issues", event(issue={"number": 8, **private}), {"changes": [8]}), ("status", event(sha=sha, description="A private title"), {"commits": [sha]}),
+                                   ("check_suite", event(action="completed", check_suite={"head_sha": sha, **private}), {"commits": [sha]}),
+                                   ("workflow_run", event(action="completed", workflow_run={"id": 9, "head_sha": sha, "display_title": "A private title"}), {"commits": [sha], "runs": [9]})):
+            floor = Endpoint()
+            floor.send(name, what)
+            now = floor.at[0]
+            self.assertEqual(floor.kept()[f"what/{NUMBER}"], {"from": now, **{kind: [[one, now] for one in wanted.get(kind, [])] for kind in ("changes", "commits", "runs")}}, name)
+            self.assertFalse([word for word in ("private", "somebody", "shop") if word in json.dumps(floor.kept())], name)
+
+    def test_what_is_not_such_a_number_is_dropped_whole_and_only_that_it_came_is_marked(self):
+        bad = ("7", "A private title", 7.0, True, -1, 0, 10 ** 18, None, [7], {"n": 7}, "C" * 40, "c" * 39, "c" * 40 + "\n")
+        for value in bad:
+            for name, what in (("pull_request", event(pull_request={"number": value})), ("issues", event(issue={"number": value})), ("status", event(sha=value)),
+                               ("workflow_run", event(action="completed", workflow_run={"id": 9, "head_sha": value})), ("workflow_run", event(action="completed", workflow_run={"id": value, "head_sha": "c" * 40}))):
+                floor = Endpoint()
+                self.assertEqual(floor.send(name, what), 202)
+                self.assertEqual(set(floor.kept()), {f"seen/{guid()}", f"news/{NUMBER}"}, (name, value))
+        for about in ({"titles": ["A private title"]}, {"changes": 7}, {"changes": [7], "note": []}, ["changes"], {"commits": ["c" * 40, "somebody"]}):      # (whoever calls it)
+            self.assertEqual(ge.news.numbers_of(about), {}, about)
+
+    def test_what_cannot_be_said_in_numbers_begins_it_afresh(self):
+        floor, main = Endpoint(), {"id": NUMBER, "full_name": SHOP, "default_branch": "main"}
+        for n, (name, what, changes) in enumerate((("issues", event(issue={"number": 8}), 1), ("push", event(repository=None, ref="refs/heads/change-7", after="c" * 40), 1),
+                                                   ("push", event(repository=None, ref="refs/heads/main", after="c" * 40), 0), ("issues", event(issue={"number": 9}), 1)), 1):
+            floor.at[0] += 5
+            floor.send(name, {**what, "repository": what.get("repository") or main}, n=n)
+            kept = floor.kept()[f"what/{NUMBER}"]
+            self.assertEqual(len(kept.get("changes", [])), changes, name)
+        self.assertEqual(kept["from"], floor.at[0] - 5)
+
+    def test_the_numbers_are_kept_a_short_while_and_not_many_and_two_at_once_are_both_kept(self):
+        marks, news = store.Memory(lambda: 5000.0), ge.news
+        read = news.News(marks, clock=lambda: 5000.0)
+        for n in range(1, news.MOST + 51):
+            news.leave(marks, 1, 1000.0 + n, about={"changes": [n]})
+        self.assertEqual(len(marks.get("what/1").value["changes"]), news.MOST)
+        self.assertIsNone(read.numbers_since(1, 1049.0))                          # not all that came since then is there
+        self.assertEqual(len(read.numbers_since(1, 1051.0)["changes"]), news.MOST)
+        news.leave(marks, 1, 4000.0, about={"changes": [7]})
+        self.assertEqual(marks.get("what/1").value, {"from": 4000.0 - news.WHILE, "changes": [[7, 4000.0]], "commits": [], "runs": []})
+        real, once = marks.put_if, [True]
+
+        def beaten(*a, **k):
+            if once:
+                once.clear()
+                news.leave(marks, 1, 4001.0, about={"changes": [8]})
+            return real(*a, **k)
+        with mock.patch.object(marks, "put_if", beaten):
+            news.leave(marks, 1, 4002.0, about={"changes": [9]})
+        self.assertEqual(read.numbers_since(1, 3999.0)["changes"], {7, 8, 9})
+        with mock.patch.object(marks, "put_if", lambda *a, **k: None):            # always beaten: nothing is told, rather than something left out
+            news.leave(marks, 1, 4003.0, about={"changes": [10]})
+        self.assertEqual(marks.get("what/1").value, {"from": 4003.0})
+        for wrong in ({"from": 1.0, "changes": [["A title", 2.0]]}, {"from": 1.0, "changes": "7"}, {"from": "1"}, {}):
+            marks.put("what/1", wrong)
+            self.assertIsNone(read.numbers_since(1, 5.0))
+
     def test_a_record_edited_into_an_ordinary_comment_is_marked(self):
         floor = Endpoint()
         floor.send("issue_comment", event(comment={"body": "Never mind."}, changes={"body": {"from": "<!-- independent-review sha=1 verdict=pass -->"}}))

@@ -1019,12 +1019,13 @@ From 0.146.0, and off unless it is turned on. A floor [serving the records in it
 
 **How it goes.** GitHub sends a delivery to `https://FLOOR/api/v1/github/events`. A small function of its own (`factory.github_events.handler`, in the floor's own image) checks it and leaves a mark in a table of its own: "something happened at this repository, at this time". The floor reads the mark when somebody's page asks whether their project has changed, and has GitHub read again, with that person's own access. With no mark, no table or no answer from it, the floor does what it does without any of this.
 
-**What is kept is three kinds of mark**, each for a day, and nothing of the delivery itself: no title, no name, no words, no address.
+**What is kept is four kinds of mark**, each for a day at most. Of the delivery itself, only numbers: never a title, a name, a login or any other words.
 
 | Name | What it holds |
 |---|---|
 | `news/NUMBER` | Under GitHub's number for the repository: when something last happened there |
 | `moved/NUMBER` | When something last happened that may change who can see it: the repository made private, moved or deleted, or the App taken off it. GitHub's yes to each person from before that no longer stands, and GitHub is asked again at their next request |
+| `what/NUMBER` | From 0.153.0: the numbers of the changes and requests, the commit ids and the workflow runs' numbers that the last ten minutes' deliveries were about, each with its time. Anything that is not such a number is not kept. Only a page's reading uses them, through [the stored copy](#the-stored-copy), to know what to ask GitHub about again |
 | `seen/ID` | That this delivery has come and its marks were left, so that the same one sent again does nothing. One cut short is not remembered, and is taken whole when it is sent again |
 
 **What is refused and dropped**, in this order. Nothing is written before the last step.
@@ -1076,9 +1077,46 @@ Everything GitHub signed is answered 202, kept or dropped. The function answers 
 
 **That is the only other route the floor answers**, and only to a GET of exactly that path, asking nothing more. The answer, the sign-in and who is let in are the same as by `$default`. Make no other route that leads to the floor's own function.
 
-**How soon a change shows.** With all of this on: GitHub's delivery, up to four seconds until the page asks, the time a reading of the project takes, and two or three seconds until the page takes it up. The reading is most of it on a busy project. Changes that follow close on one another wait longer: a reading is made again after a quarter of a minute at the soonest, and never beyond [the share of the allowance](APP.md#githubs-hourly-allowance) it may use. Without GitHub's deliveries it cannot be seconds, however often the page asks: GitHub is then read again only when the reading is a minute old at the least, and five or fifteen where little is happening.
+**How soon a change shows.** With all of this on: GitHub's delivery, up to four seconds until the page asks, the time a reading of the project takes, and two or three seconds until the page takes it up. The reading is most of it on a busy project. Changes that follow close on one another wait longer: a reading is made again after a quarter of a minute at the soonest (five seconds with [the stored copy](#the-stored-copy)), and never beyond [the share of the allowance](APP.md#githubs-hourly-allowance) it may use. Without GitHub's deliveries it cannot be seconds, however often the page asks: GitHub is then read again only when the reading is a minute old at the least, and five or fifteen where little is happening.
 
 **What a page left open costs.** About a thousand small requests an hour, each some hundredth of a second of the function and five or six reads of the table: with all of it at list prices, around two cents for a working day. Asking costs GitHub nothing. While nothing happens GitHub is read again every five minutes, all of it "not modified", which is not charged to anybody's allowance. On a busy project, a page left open with nobody at it can use up to a fifth of its viewer's allowance an hour, for the eight hours until it stops.
+
+## The stored copy
+
+From 0.153.0, and off unless it is turned on. For a floor [serving the records in its store](#serving-the-records-factory_projectsstore). The floor keeps what GitHub last said of each project, so that a reading asks GitHub only about what moved, and a server that has just started does not begin from nothing. **It has not been run against a real GitHub or a real AWS yet.**
+
+```
+python3 hosting/aws_serverless.py update NAME --version 0.153.0 --stored-copy on
+```
+
+That makes the table `factory-floor-NAME-copy`, gives the floor's role leave to get, put and delete in it, and sets `FACTORY_COPY`. `off` takes the setting and the leave away; what is in the table lapses.
+
+**What a reading asks.** GitHub's own lists first: the open and closed changes, the requests, the workflow runs. Whatever is not as it was, or moved in the last minute, is asked about again. No list shows a status, a check, or whether a passed change still clashes: with [GitHub's deliveries](#told-by-github) on, only those they named are asked about; without, or when a delivery cannot say what it touched (a push to the main branch), those of every open change are. Once five minutes have gone by, and whenever somebody presses "Refresh", everything is asked: a lost delivery, or a change no list shows, is made up for then. The first reading after five minutes is still a quick one, since somebody may be waiting for it, and the next asks everything.
+
+On a made-up busy project (twelve open changes, four commits each, a week of merges), with GitHub taking 0.15 of a second over each answer:
+
+| | Without | With |
+|---|---|---|
+| After one comment: charged, and "not modified" | 3 and 137 | 3 and 12 (3 and 49 without GitHub's deliveries) |
+| How long that reading takes | 5.8 s | 0.5 s (1.3 s) |
+| A server just started: charged, and "not modified" | 227 and 1 | 2 and 8 |
+| How long that reading takes | 7.8 s | 0.6 s |
+| The first look after a night away: charged, and "not modified" | 227 and 1 | 4 and 50 |
+| How long that reading takes | 7.8 s | 1.5 s |
+
+The deliveries' numbers need the function that takes them on 0.153.0 or later as well; until then the page is drawn by the lists alone.
+
+The times are GitHub's answers alone, not the floor's own work or AWS's. "Not modified" is not charged; that it is said to one person for what another was told relies on GitHub's tags being the same for both, which only a real GitHub can show.
+
+**From GitHub's delivery to the page**, on that project: about a second for the mark, up to four until the page asks, half a second for the reading, two or three until the page takes it up. Some four to nine seconds, against nine to fourteen without the copy.
+
+**What is kept** is one item for each project, `copy/NUMBER`, under GitHub's number for the repository (about 10 KB for the project above, 300 KB at most): numbers, titles, logins, labels, times, states, commit ids, branch names, the names of jobs and checks, links to GitHub, and the "In short" lines of each review. **Never** a description or a comment (only the factory's own marks in them, and the numbers of the requests a change closes), and no code, diff, file name, commit message, e-mail address or token. The list of fields is `FIELDS` in `factory/copied.py`; an answer not on it is not kept.
+
+**Who is shown it.** GitHub is asked first whether the person is still let in, as for everything on the floor, and the copy is looked for under the number GitHub gives them. Only people who may write to the project read it or add to it. One made while the repository had another name, or could be seen by other people, is not used.
+
+**Nothing is decided from it.** A deciding press reads GitHub at that moment, by a way the copy is never put in.
+
+**How long.** Fourteen days after it was last written. When you take a project off, remove its copy too, by giving its table: `.venv/bin/python -m factory.served --store ... --hosted ... --copy dynamodb://factory-floor-NAME-copy remove OWNER/REPO`. Without that nobody can reach it, and it lapses. The table is encrypted as every DynamoDB table is and has no backups: leave it out of any backup plan for the whole account.
 
 ## Roles
 
@@ -1107,4 +1145,4 @@ From 0.151.0, and off unless `FACTORY_ROLES` is set. For a floor [serving the re
 3. **The page sent compressed**, and a lighter answer for the asks made while a reading is being made.
 4. **An address of its own, on AWS itself**: one floor that does not matter, made with `--address` in a zone of its own, looked at with `curl --connect-to`, then an always-on floor's address taken over with `switch` and put back, with the list above in hand.
 5. **Sharing what is still each copy's own**, where it is worth it: the door's last yes (so that the grace is the same on every copy, and a new copy asks GitHub less), and GitHub's "has this changed?" answers for the shared reading.
-6. **[Told by GitHub](#told-by-github), the rest of it**: the hosting tool making the function, its table and its route; and the page drawn from what GitHub said, so that the first look after a while away waits for no reading.
+6. **[Told by GitHub](#told-by-github), the rest of it**: the hosting tool making the function, its table and its route.

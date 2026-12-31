@@ -350,6 +350,7 @@ class OnlyWhereItSays(unittest.TestCase):
             ("shared.py", "_marks", "news"),                                            # read, for these two:
             ("shared.py", "_kept_for", "_marks"), ("shared.py", "_ask_again", "_marks"),
             ("shared.py", "_still_let_in", "_ask_again"),
+            ("shared.py", "page_reading", "news"),                                      # which numbers to ask GitHub about again: the page's reading, and nothing else
             ("shared.py", "version", "news"), ("shared.py", "share", "news")})         # whether there are any, not what they say
         for name in ("decide.py", "intake.py"):
             self.assertNotIn("news", (ROOT / "factory" / name).read_text(encoding="utf-8").replace("newest", ""))

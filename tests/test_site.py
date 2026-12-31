@@ -542,20 +542,37 @@ class Documents(unittest.TestCase):
             self.assertNotEqual(risk.classify([{"filename": path}], cfg)["review"], risk.NONE, f"a change to {path} is reviewed")
         self.assertEqual(risk.classify([{"filename": "LICENSE"}], cfg)["review"], risk.NONE, "what the list still names is still skipped")
 
+    def test_the_starter_reviews_every_change_and_shows_how_to_skip_markdown(self):
+        from factory import config, risk
+        text = (ROOT / "starter" / "factory.yml").read_text()
+        level = lambda rules, path: risk.classify([{"filename": path}], config.parse(rules))["review"]
+        for path in ("README.md", "AGENTS.md", ".claude/commands/ship.md", "docs/guide.md"):
+            self.assertEqual(level(text, path), risk.CODE, path)
+        lines = ('    # skip_when_only: ["**/*.md"]\n', '    # never_skip: ["**/AGENTS.md", "**/CLAUDE.md"]\n')
+        skipping = text
+        for line in lines:                               # uncommented, as its comment says: they work as they are
+            self.assertEqual(text.count(line), 1)
+            skipping = skipping.replace(line, line.replace("# ", "", 1))
+        self.assertEqual([level(skipping, path) for path in ("README.md", "AGENTS.md", "app/CLAUDE.md", "app.py")], [risk.NONE, risk.CODE, risk.CODE, risk.CODE])
+        setup = (ROOT / "docs" / "SETUP.md").read_text()
+        self.assertIn("The starter names none, so every change is reviewed, Markdown too.", setup)
+        self.assertNotIn("skips review for a change", (ROOT / "docs" / "DOCUMENTS.md").read_text())
+
     def test_the_skip_list_the_guide_quotes_is_the_starters(self):
+        """The line the guide quotes, as an older starter's live line, is the one this starter keeps commented out."""
         quoted = re.findall(r"^ *skip_when_only: .*$", (ROOT / "docs" / "DOCUMENTS.md").read_text(), flags=re.M)
-        starter = re.findall(r"^ *skip_when_only: .*$", (ROOT / "starter" / "factory.yml").read_text(), flags=re.M)
+        starter = re.findall(r"^ *# (skip_when_only: .*)$", (ROOT / "starter" / "factory.yml").read_text(), flags=re.M)
         self.assertEqual(len(starter), 1)
         self.assertTrue(quoted)
         for line in quoted:
-            self.assertEqual(line.strip(), starter[0].strip(), "the guide quotes the starter's skip list as it is")
+            self.assertEqual(line.strip(), starter[0].strip(), "the guide quotes the starter's line as it is")
         self.assertIn(f"(`{starter[0].strip()}`)", (ROOT / "docs" / "DOCUMENTS.md").read_text())
 
     def test_the_org_home_has_a_section_on_documents_that_links_to_the_guide(self):
         home = self.org["index.html"].decode()
         section = re.search(r'<section class="ruled-section" id="documents".*?</section>', home, flags=re.S).group(0)
         self.assertIn('href="/guides/documents/"', section)
-        self.assertIn("never_skip", section)
+        self.assertIn("keep Markdown reviewed, as the starter rules do", section)
         self.assertEqual(len(re.findall(r'<li class="entry">', section)), 2, "the two kinds run down a full line: policies and articles")
         self.assertIn('class="entries cols pair"', section)
         self.assertIn("Not yet tried", section)

@@ -28,13 +28,13 @@ class TheBlock(unittest.TestCase):
             self.assertIn(words, block)
 
     def test_it_is_true_of_every_change(self):
-        """A change the rules need no review for gets no review comment (the starter skips Markdown-only changes), so the
+        """A change the rules need no review for gets no review comment (a project's rules may skip some: the starter shows how), so the
         agent is told when to stop waiting; and a change a person must merge (a risky one at `ordinary`, or any change
         before changes are held) is never promised a merge by itself."""
         block = agent_notes.block()
         self.assertIn("wait for the factory's review, which is posted on the pull request as a comment; a change the rules need no "
                       "review for passes its checks without one.", block)
-        self.assertIn("**/*.md", (ROOT / "starter" / "factory.yml").read_text(encoding="utf-8"))      # (such changes are real)
+        self.assertIn('# skip_when_only: ["**/*.md"]', (ROOT / "starter" / "factory.yml").read_text(encoding="utf-8"))      # (such changes are real)
         sentences = [s.strip() for s in re.split(r"(?<=[.;])\s+", block) if "merges" in s]
         self.assertEqual(sentences, ["Where the project is set to merge by itself, the factory merges it once the review and the checks have "
                                      "passed, unless it is a change a person must merge."])

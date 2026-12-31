@@ -96,6 +96,7 @@ PROGRESS_BEAT = 15               # and no less often than this while the reading
 PROGRESS_STALE = 40              # progress written longer ago than this is said to nobody: the copy that was writing it has died, or been cut off
 PROGRESS_MOST = 30               # writes of it at most, for one reading
 MARKED_SECONDS = 15              # a reading that a delivery has come since is still handed out this long after it was made: a burst of deliveries is one reading, not one each
+SECOND_LOOK = 21                 # a delivery a reading has been made since is asked about once more this long after it came, where the page is drawn from deliveries (feed.SECOND_LOOK, and a little)
 COPIED_SECONDS = 5               # the same, on a floor that keeps the stored copy (copied.py), where a reading asks only what moved
 PAID_AHEAD = 1800                # seconds of the readings' share of the allowance that may be used ahead of time through the stored copy (`Projects._kept_for`): a tenth of an hour's allowance
 OFTEN_EVERY, OFTEN_READING = 0.9, 0.3      # app.VERSION_EVERY where a page may ask often (--check-often): just under the page's own second (AUTO_AT_IT) and its soonest ask again (AUTO_SOON)
@@ -1492,6 +1493,14 @@ class History(kept_history.History):
                     self.reading = was
         self._do(work)
 
+    def show(self, report: dict) -> None:
+        """A reading to be shown and no more: nothing of it is added to what happened. A later one stands."""
+        def work():
+            with self.lock:
+                if later_of(report, self.reading) is report:
+                    self.reading = report
+        self._do(work)
+
     def note(self, step: dict) -> None:
         self._do(lambda: kept_history.History.note(self, step))
 
@@ -1763,6 +1772,7 @@ class Projects(app.Projects):
     session = None                   # a hash of the session these floors belong to: who asked, when a job is left (SignIns._attach)
     often = False                    # whether this server lets a page ask often (a setting, noted by `version`)
     reading_hub = None               # what its readings through the stored copy ask GitHub with (`_through_the_copy`)
+    numbered, unsaid = None, False   # of the reading being made (`_read`): its number, and whether something on it is only a delivery's word yet
     yes_at = let_in_at = None        # when GitHub last said yes to this person, and when that was last used (app.Projects._still_let_in)
 
     def renew(self, token: str) -> None:
@@ -1808,7 +1818,9 @@ class Projects(app.Projects):
             begun = calendar.timegm(time.strptime(str(report.get("as_of")), "%Y-%m-%dT%H:%M:%SZ"))      # (when its reading of GitHub began: status.gather)
         except ValueError:
             return usual
-        if begun >= came + SETTLE:
+        looked = begun >= came + SETTLE
+        partial = report.get("partial") is True          # there was more to ask than a minute's share: the rest is asked soon, and again until there is none
+        if looked and not partial and not (report.get("again") is True and begun < came + SECOND_LOOK):
             return max(app.KEPT_SECONDS, usual)
         # What the last reading cost: this person's own, or else what everybody's newest cost whoever made it (a copy that
         # has just started holds none of GitHub's earlier answers, and pays for a whole reading). Never slower than untold.
@@ -1825,7 +1837,7 @@ class Projects(app.Projects):
         # what the last one cost counts as well, as it does without the stored copy.
         if self.standing in ("admin", "write") and type(until) in (int, float):
             wait = max(until - PAID_AHEAD - begun, wait if self.room.owed else 0.0)
-        return min(usual, max(COPIED_SECONDS, wait))
+        return min(usual, max(SECOND_LOOK if looked and partial else came + SECOND_LOOK - begun if looked else COPIED_SECONDS, wait))
 
     def version(self, project: str) -> dict:
         said = super().version(project)
@@ -1879,14 +1891,17 @@ class Projects(app.Projects):
             made.append(True)
             if not room.history.looked:                  # (a copy that has not looked for what is kept yet: what is remembered of ended changes comes from it)
                 room.history.catch_up()
-            serial = self._number(project)
+            self.numbered, self.unsaid = self._number(project), False
             report = gather(self._config(project), 7, keep_events=True, remembered=self._settled(project),
                             **({"progress": progress} if progress is not None else {}))      # (asked for only where it is said to somebody: otherwise the reading is called exactly as it always was)
-            if serial is not None:
-                report = {**report, "serial": serial}
+            if self.numbered is not None:                # (another than it began with, when a page was shown first: `_show_first`)
+                report = {**report, "serial": self.numbered}
             found = app.history(report)
             room.history.catch_up(room.glance().get("history"))
-            room.history.add(report, found["steps"], found["changes"], shown=everybodys)
+            if self.unsaid:                              # something on it is a delivery's word that GitHub's answer did not have yet: shown, and written down by the reading in which it has
+                room.history.show(report)
+            else:
+                room.history.add(report, found["steps"], found["changes"], shown=everybodys)
             return report
         everybodys = self.standing in ("admin", "write")
         began = room.clock()
@@ -1963,14 +1978,36 @@ class Projects(app.Projects):
                 trouble = type(e).__name__
             reading = copied.Reading(hub, held)
             came = room.news.of(self.repository[0])[0] if room.news is not None else None
+            shows = seen is not None and seen.on        # (is the page drawn from what deliveries say, before GitHub is asked?)
+            last = max([row["i"] for row in seen.fed.rows], default=0) / 1_000_000 if shows else 0
+            if held and last > at:                       # (else what there is was there for the last reading, which was drawn with it)
+                try:
+                    began, before = time.perf_counter(), room.history.reading
+                    first = copied.draw(hub, held, seen.shown(held, at), lambda drawn: app.status.gather(
+                        drawn, cfg, *a, **{**{n: v for n, v in k.items() if n != "progress"}, "remembered": {n: v for n, v in (k.get("remembered") or {}).items() if n != "open"}}), before)
+                    if first is not None:
+                        self._show_first(project, first, before, at, now)
+                        room.say(f"Shown first, project {seen.number}: drawn in {time.perf_counter() - began:.2f} s, {room.clock() - last:.1f} s after the last row came.")
+                except Exception as e:  # noqa: BLE001  (the reading goes on without)
+                    room.say(f"Shown first, project {seen.number}: could not be drawn ({type(e).__name__}).")
             part, late = copied.due(now, whole, at, came is not None and came > at - SETTLE)
             part = bool(held) and part and (room.glance().get("whole_asked") or 0) < at
             try:
                 if part:
                     told = [room.news.numbers_since(self.repository[0], at - ago) if room.news is not None and not late else None for ago in (copied.LATE, copied.SETTLING)]
-                    reading.look(now, *told)
+                    if shows and told[0] is not None:
+                        room.history.catch_up(room.glance().get("history"))      # (what everybody is shown now, whichever copy made it)
+                        told[0] = seen.asks(told[0], room.history.reading)
+                        part = told[0] is not None
+                if part:
+                    reading.look(now, *told, only=shows)
                 else:
                     reading.look_whole()
+                over = {path: said for path, said in seen.shown({**held, **reading.got}, at).items() if not path.startswith("final ")} if shows else {}
+                if over:                                 # GitHub's answers are from before these: they stand, and nothing worked out from them is remembered
+                    self.unsaid = True
+                    reading.put(over)
+                    k = {**k, "remembered": {n: v for n, v in (k.get("remembered") or {}).items() if n != "open"}}
                 report = app.status.gather(self._to_draw(project, reading, (cfg, *a), k, lambda: (reading.next_copy(), copied)), cfg, *a, **k)
             finally:                                     # what it cost is this reading's, beside the factory file's own question
                 with main.tally:
@@ -1980,8 +2017,14 @@ class Projects(app.Projects):
                         was[0], was[1] = was[0] + paid, was[1] + free
                     for kind, more in (hub.spent or {}).items() if main.spent is not None else ():
                         main.spent[kind] = [x + y for x, y in zip(main.spent.get(kind, (0, 0.0, 0)), more)]
+            if shows or trouble is not None:             # whether or not anything came, or could be read (`fed`: a merge is judged by none of it, but by GitHub's own account of the change at the press: `_decide`)
+                report = {**report, "fed": True}
+            if shows and part and seen.dropped:          # not everything there was to ask has been asked: said as it is, with the word for "a newer one is coming", by which nothing is merged
+                report = {**report, "partial": True, "reading": True}
+            if shows and seen.young():                   # what GitHub said of these may be from before them: asked once more, SECOND_LOOK after they came
+                report = {**report, "again": True}
             answers, written = reading.next_copy(), True
-            if not part or late or answers != held:
+            if not part or late or answers != held or shows and (seen.fed.rows or seen.fed.needs):      # (then also to say when: what was there by then has been drawn)
                 try:
                     room.copies.write(self, project, answers, whole if part else now, now)
                     room.unwritten = False
@@ -2005,6 +2048,28 @@ class Projects(app.Projects):
                 room.say(f"Feed: could not be read ({trouble}).")
             return report
         return page_reading
+
+    def _show_first(self, project: str, report: dict, before, at: float, began: float) -> None:
+        """Make a page drawn before GitHub was asked (copied.draw) everybody's, while the reading that asks goes on. It is dated
+        when the copy was made (`at`), says that a newer one is being made, and adds nothing to the kept history: what
+        happened is written down when GitHub has said it. It has the number the reading began with; the reading takes the next,
+        before it asks anything, so that it is the later of the two."""
+        room, serial = self.room, self.numbered
+        self.numbered = self._number(project)
+        report = {**report, "fed": True, "as_of": max(time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(at)), str((before or {}).get("as_of") or "")), "reading": True}
+        numbered = {**report, "serial": serial} if serial is not None else report
+        room.history.catch_up(room.glance().get("history"))
+        room.history.show(numbered)
+        tag = room.history.save()
+
+        def share(said):
+            was = said.get("newest")
+            if said.get("decided") is not None and began < said["decided"] or isinstance(was, dict) and later_of(numbered, was) is not numbered:
+                return None                              # somebody decided something since it was begun (after that only GitHub's word is shown), or a later one is there
+            return {**said, "history": tag, "newest": {"began": began, "at": room.clock(), "as_of": report["as_of"], "tag": tag, **({"serial": serial} if serial is not None else {}),
+                                                       **({"cost": was["cost"]} if isinstance(was, dict) and "cost" in was else {})}}
+        if tag:
+            quietly(lambda: room.alter(share))
 
     def _newest(self, said: dict, held) -> dict | None:
         """Everybody's newest reading, when it is young and newer than this person's own."""
@@ -2255,6 +2320,13 @@ class Projects(app.Projects):
         held = self.kept.get((project, "report"))
         if held and not mine[1]:
             self.kept[(project, "report")] = (float("-inf"), held[1])
+
+    def _decide(self, project: str, what: str, asked: dict, report: dict, cfg: dict, gh) -> dict:
+        """As app.Projects._decide. A page drawn from what deliveries say (`fed`) decides no merge: the change is read from
+        GitHub here and now, at the version the page showed, and that alone is judged (decide.merge)."""
+        if what == "merge" and report.get("fed") and not (report.get("reading") or report.get("reading_failed")):      # (with those it is refused as it is)
+            report = {**report, "open": [decide.change_now(gh, cfg, report, asked.get("change"))]}
+        return super()._decide(project, what, asked, report, cfg, gh)
 
     def act(self, project: str, what: str, asked: dict) -> dict:
         """As app.Projects.act, with what was asked already and whose turn it is known to every copy."""

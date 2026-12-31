@@ -37,7 +37,8 @@ either cannot be done the answer is 503.
 THE STORED COPY IS ONLY EVER DELETED HERE, never read, written or listed (`forgetting_from`, on the owner's word of 31
 December 2026), and by a request that can say nothing of what it deletes (store.wipe_items), which is all this function's
 role is given leave for. It is deleted by GitHub's number for the repository, which the delivery names, and for no other reason than
-that delivery: not for a person who lost access, nor for a repository made private or renamed, whose copy is not used (`of`).
+that delivery: it was taken away, or is no longer public and its record lets it be shown only while it is. Not for a person who
+lost access, nor for a repository renamed, whose copy is not used (`of`).
 
 THE ANSWER says nothing about why: 400 to whatever fails 1 or 2, always the same; 202 to everything GitHub signed,
 kept or dropped; 503 when it could not be checked or kept just now. GitHub does not send a delivery again by itself:
@@ -95,6 +96,8 @@ SIGNED = re.compile(r"sha256=([0-9a-f]{64})")
 NAME = re.compile(r"[a-z_]{1,64}")
 NUMBER = re.compile(r"[1-9][0-9]{0,18}")
 UNDER_WAY = news.REMEMBERED + 1  # seconds after the marks are left that a floor may still write a copy: it goes by what it read of them until then
+CUT = 30                         # repositories named as removed: with so many, or none, the list may not be all of them, and everything of that account goes
+TIDY = 60                        # seconds between two runs of `tidy` on one copy
 SECRET_LEAST = 32                # characters: a shorter secret is refused, not used
 
 # What the App is subscribed to. Each says only that the floor may have changed, and only for the actions named (None: any).
@@ -110,6 +113,8 @@ HOLDS = {"repository": {"repository", "changes"}, "installation": {"repositories
 ANY = {"action", "installation", "sender", "organization", "enterprise"}
 
 FORGOTTEN = "copies: removed"    # the log's words when stored copies were deleted, with how many repositories
+WHOSE = "feed: a delivery took something away and does not say whose it was"
+NOT_TIDY = "feed: what is left to remove was not removed just now"
 KEPT, REFUSED, UNLISTED, STRANGER, NOT_APP, NO_USE, UNSERVED, AGAIN, NOT_READY, NOT_KEPT = WORDS = (
     "kept", "refused: not signed by GitHub, or not in its form", "dropped: not on the list", "unlisted installation created", "dropped: not this app's",
     "dropped: nothing the floor shows", "dropped: not a project served here", "dropped: it came before", "not ready", "could not be kept")
@@ -149,6 +154,7 @@ class Door:
     def __init__(self, secrets, installations, app: int, serving, store, say, clock=time.time, feeding=None, forget=None, sleep=None):
         self.feeding = feeding                           # feed.Taking, where there is a feed
         self.forget, self.sleep = forget, sleep or time.sleep          # `forget(numbers)`: delete repositories' stored copies. All there is here of that table
+        self.tidied = 0.0                                # when this copy last did (`tidy`)
         self.secrets, self.installations, self.app = tuple(s.encode() for s in secrets), frozenset(installations), app
         self.serving, self.store, self.say, self.clock = serving, store, say, clock
 
@@ -184,16 +190,23 @@ class Door:
         only = not about and self.feeding is not None and self.feeding.wants(event) and name == "issue_comment" and event.get("action") in ("edited", "deleted")
         if only:
             about = self.repositories([event.get("repository")])
-        gone = self.gone(name, event)
-        if not about and not gone:
+        gone, account = self.gone(name, event), self.account(name, event)
+        every = self.feeding is not None and gone is not None and (name == "installation" or name in INSTALLED and not 0 < len(gone) < CUT)      # everything of the account's, whatever is named
+        gone = gone or []
+        if not about and not gone and not every:
             return NO_USE, 202
+        unwritten = None
+        if self.feeding is not None and (gone or every):
+            gone, unwritten = self.written(self.feeding, account, gone, every)
         try:
             found = [(number, next((entry for entry in map(self.serving.has, names) if served.matches(entry, number)), None)) for names, number in about]
             ids = [number for number, entry in found if entry is not None]
             looked = {number for _, number in about}
             rest = [number for number in gone if number not in looked]      # past REPOSITORIES
             if not ids and not rest:
-                self.away(gone, self.feeding)                          # (a record already removed: nothing of it stays here all the same)
+                self.away(gone, account, self.feeding)                               # (a record already removed: nothing of it stays here all the same)
+                if unwritten is not None:
+                    raise unwritten
                 return UNSERVED, 202
             # The feed keeps only what the record lets be shown, as the door does (served.serves_as): one that may be shown
             # only while it is public, and is not, has nothing here.
@@ -208,46 +221,85 @@ class Door:
             if rest:                                                # before anything of theirs is deleted: a reading under way may write it again
                 with concurrent.futures.ThreadPoolExecutor(8) as several:
                     list(several.map(lambda number: news.taken(self.store, number, now), rest))
-            if hidden and self.feeding is not None:                 # (these after them: that who may see it has changed is said whatever becomes of this)
-                self.feeding.drop(hidden)
-            self.away(gone, self.feeding, UNDER_WAY)
+            if hidden:                                              # (these after them: that who may see it has changed is said whatever becomes of this)
+                if self.feeding is not None:
+                    _, unwritten = self.written(self.feeding, account, hidden)
+                self.away(hidden, account, self.feeding, UNDER_WAY if moved else 0)      # (no wait at each delivery of a private repository: the next takes what a reading wrote late)
+            self.away(gone, account, self.feeding, UNDER_WAY)
+            if unwritten is not None:
+                raise unwritten
             news.done(self.store, delivery.lower(), now)      # last: a delivery cut short before here is taken whole when it is sent again
         except (stores.StoreError, served.Unavailable):
             return NOT_KEPT, 503
+        self.tidy(self.feeding, now)
         return KEPT, 202
 
-    def away(self, gone: list, feeding, wait: float = 0) -> None:
+    def written(self, feeding, account, numbers: list, every: bool = False) -> tuple:
+        """Write down that these are going (`every`: all the account has), in one write, before anything is deleted: what this run
+        does not come to, a later one does (`tidy`). -> (these and all others that go, the error if it could not be written): what
+        a delivery names goes all the same, and it is then not taken as having come."""
+        if account is None:
+            self.say(WHOSE)
+        try:
+            return list(dict.fromkeys([*numbers, *feeding.going(account, None if every else numbers, self.clock())])), None
+        except stores.StoreError as e:
+            return numbers, e
+
+    def tidy(self, feeding, now: float) -> None:
+        """After a delivery that was kept, once a minute at most: delete some of what is still here and should not be, because a
+        delivery that said so was cut off, named only some, or never came (removal.due). A failure is the next run's to mend."""
+        if feeding is None or 0 <= now - self.tidied < TIDY:
+            return
+        self.tidied = now
+
+        def is_served(project, number):
+            return served.matches(self.serving.has(project), number)
+        try:
+            found = feeding.due(is_served, now)
+            if found is not None:
+                self.away(found[1], found[0], feeding)
+        except (stores.StoreError, served.Unavailable):
+            self.say(NOT_TIDY)
+
+    def away(self, gone: list, account, feeding, wait: float = 0) -> None:
         """Delete all that is kept of these repositories, which were taken away: the feed's, and the stored copy. Both are
         tried whatever becomes of the other; it raises when any could not be. `wait`: a floor's
         reading under way may write the copy until then, and nobody is shown it meanwhile (the marks)."""
+        def copies():
+            self.sleep(wait)
+            self.forget(gone)
+            self.say(f"{FORGOTTEN} ({len(gone)} repositories)")
         if not gone:
             return
-        wrong = []
-
-        def one(work, *given):
-            try:
-                work(*given)
-            except stores.StoreError as e:
-                wrong.append(e)
-        if self.forget is not None:                      # (first: it holds the most, and goes the quickest)
-            self.sleep(wait)
-            one(self.forget, gone)
-            if not wrong:
-                self.say(f"{FORGOTTEN} ({len(gone)} repositories)")
         if feeding is not None:
-            one(feeding.drop, gone)
-        if wrong:
-            raise wrong[0]
+            feeding.drop(gone, copies if self.forget is not None else None)
+            feeding.went(account, gone, self.clock())      # last: until then they are written down as still to go
+        elif self.forget is not None:
+            copies()
 
     @staticmethod
-    def gone(name: str, event: dict) -> list:
+    def gone(name: str, event: dict) -> list | None:
         """GitHub's numbers for the repositories this delivery says were taken away: every one it names, however many (its
-        size is the bound), and whatever is served. [] for any other delivery, and for a body of another kind (`HOLDS`)."""
+        size is the bound), and whatever is served. None for any other delivery, and for a body of another kind (`HOLDS`)."""
         action = event.get("action")
         if action not in GONE.get(name, ()) or "starred_at" in event or any(isinstance(event[k], (dict, list)) for k in set(event) - ANY - HOLDS[name]):
-            return []
+            return None
         given = event.get(INSTALLED[name]) if name in INSTALLED else [event.get("repository")]
         return list(dict.fromkeys(r["id"] for r in given if isinstance(r, dict) and type(r.get("id")) is int and r["id"] > 0)) if isinstance(given, list) else []
+
+    @staticmethod
+    def account(name: str, event: dict) -> int | None:
+        """GitHub's number for the account that had what this delivery takes away; None when it does not say. An event of one
+        repository says only the installation's own number, so there it is by the repository's owner: of one that was
+        transferred, the owner before."""
+        if name in INSTALLED:
+            return _number(event["installation"], "account")
+        if event.get("action") != "transferred":
+            return _number(event.get("repository"), "owner")
+        before = event.get("changes")
+        for step in ("owner", "from"):
+            before = before.get(step) if isinstance(before, dict) else None
+        return _number(before, "user") or _number(before, "organization")
 
     @staticmethod
     def about(name: str, event: dict) -> tuple[list, bool]:

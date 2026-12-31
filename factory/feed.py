@@ -18,6 +18,7 @@ WHAT IS KEPT, in the feed's own table. N is GitHub's number for the repository.
                  minute, hour    [when it began, how many were kept since]
                  missed  when one could not be kept, or null
     counted/I    {"taken": [[minute, how many]]}: what the receiver has taken of installation I's share of any hour (FOR_ONE)
+    account/A, accounts    which projects of each account have anything here: removal.py
     watched/N    {"at": seconds}: when somebody GitHub lets in, who may write, last had the project read here, to the day
 
 A row holds titles, labels, states, usernames, numbers, times, commit ids, branch names, a fork's name and links, and the factory's own
@@ -50,6 +51,7 @@ import time
 import urllib.parse
 
 from . import review_gate
+from . import removal
 from . import store as stores
 from .fields import CHANGE, DAYS, OTHER, REQUEST, TITLE, change_bones, merges, pick, request_bones
 
@@ -427,17 +429,39 @@ class Taking:
         self.say(f"feed: {kind}: {word}" + (f" ({len(said.rows)} rows, {sum(map(len, said.needs.values()))} numbers)" if word == KEPT else ""))
         return word == KEPT
 
-    def drop(self, numbers) -> None:
+    def drop(self, numbers, copies=None) -> None:
         """The App, or these repositories, were taken away: nothing of them is kept here any longer. It may raise, and
-        the delivery is then taken whole when it is sent again. Several at a time: an account may have thousands."""
-        if len(numbers) < 2:
-            for number in numbers:
-                remove(self.store, number)
-        else:
-            with concurrent.futures.ThreadPoolExecutor(8) as several:
-                for _ in several.map(lambda number: remove(self.store, number), numbers):
-                    pass
+        the delivery is then taken whole when it is sent again. Several at a time: an account may have thousands.
+        `copies()`: delete their stored copies, once `watched/N` is gone and before the rest (Copies.write looks there)."""
+        wrong = []
+
+        def each(name):
+            with concurrent.futures.ThreadPoolExecutor(min(8, len(numbers) or 1)) as several:
+                for one in [several.submit(self.store.delete, name(number)) for number in numbers]:
+                    if one.exception() is not None:
+                        wrong.append(one.exception())
+        each(watched)
+        if copies is not None:
+            try:
+                copies()
+            except stores.StoreError as e:
+                wrong.append(e)
+        each(key)
+        if wrong:
+            raise wrong[0]
         self.say(f"feed: {REMOVED} ({len(numbers)} repositories)")
+
+    # What an account has here (removal.py), so that taking it away does not rest on this delivery naming it all, or on this run ending.
+
+    def going(self, account, numbers, now: float) -> list:
+        return removal.take(self.store, account, numbers, now) if _number(account) else []
+
+    def went(self, account, numbers, now: float) -> None:
+        if _number(account):
+            removal.gone(self.store, account, numbers, now)
+
+    def due(self, served, now: float):
+        return removal.due(self.store, served, self.accounts if self.keeping else None, now)
 
 
 # ── folding it ────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -757,12 +781,27 @@ class Feed:
         if any(_get(self.store, name) is not None for name in (watched(number), key(number))):
             remove(self.store, number)
 
-    def look(self, number: int) -> None:
-        """Somebody let in, who may write, is having the project read: written down at most once a day."""
+    def stands(self, number: int) -> bool:
+        """Is there still somebody's look written down here? Not once the project was taken away; and no when it cannot be told: the
+        copy is then not kept long, or not at all, and the next reading asks GitHub more."""
+        try:
+            return bool(_get(self.store, watched(number)))
+        except Exception:  # noqa: BLE001  (whatever it was: no reading fails for it)
+            return False
+
+    def look(self, number: int, account: int, project: str) -> None:
+        """Somebody let in, who may write, is having the project read: written down at most once a day, and before it that this
+        account has something here (removal.begin). An account of too many projects has no feed for one more."""
         now = self.clock()
         at = _at((_get(self.store, watched(number)) or stores.Item({}, None, None)).value, "at")
-        if not _time(at, now) or now - at >= DAY:
+        if (not _time(at, now) or now - at >= DAY) and removal.begin(self.store, account, number, project, now):
             self.store.put(watched(number), {"at": now}, until=now + DAYS * DAY)
+            try:                                         # looked at again once it is written, as in `leave`: it may have been taken away in between,
+                stays = removal.stands(self.store, account, number)      # and what is not written down there would never be found again
+            except stores.StoreError:
+                stays = False
+            if not stays:
+                self.store.delete(watched(number))
 
     def read(self, number: int, of: list, who: str | None = None) -> Seen | None:
         """What is there, when it is of this very repository as GitHub names it to this person; None for no feed. `who`: their

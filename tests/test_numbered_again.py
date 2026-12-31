@@ -80,6 +80,7 @@ class TheTableBeginsAfresh(unittest.TestCase):
         said = self.state(self.other)
         self.assertGreater(said["as_of"], self.old["as_of"])
         self.assertNotIn("serial", said)
+        self.assertEqual(self.floor.world.log().count(f"The store would not number a reading of {SHOP} (Unreachable): it is ordered by its time.\n"), 1)
 
 
 class WhatTheLogSays(unittest.TestCase):
@@ -154,6 +155,24 @@ class WhatTheLogSays(unittest.TestCase):
         self.floor.copy.signins.out(self.mine.partition("=")[2])
         self.floor.copy(tl.named(SHOP))
         self.assertIn(f"The reading of {SHOP} was dropped: whoever asked for it is signed out, or is not let in.", self.floor.world.log())
+
+    def test_one_left_for_another_repository_than_the_record_now_names_is_dropped_and_said(self):
+        floor = self.floor
+        floor.about(self.mine, SHOP, "state")            # left for the shop's repository, 101
+        jobs = floor.new_copy()
+        real, room = jobs.signins.rooms.get, jobs.signins.rooms.get(SHOP)
+        floor.gh.repos[SHOP]["id"] = 999                 # the name is another repository's now, and its record is put again
+        floor.put(SHOP, number=999)
+        jobs.signins.serving.held = {}
+        first = []                                       # the run finds the room the job was left in; the person's floor is then the new repository's
+        jobs.signins.rooms.get = lambda project, default=None: first.pop() if first else real(project, default)
+        room.clock = lambda: floor.wall[0]
+        words = f"The reading of {SHOP} was dropped: it was left for another repository than the project's record now names.\n"
+        first.append(room), jobs(tl.named(SHOP))
+        self.assertEqual((floor.jobs(SHOP, 101), words in floor.world.log()), (["reading"], False))      # (just left: it may be told better in a moment)
+        floor.later(shared.JOB_START + 1)
+        first.append(room), jobs(tl.named(SHOP))
+        self.assertEqual((floor.jobs(SHOP, 101), floor.world.log().count(words), floor.world.read), ([], 1, []))      # and never done
 
 
 if __name__ == "__main__":

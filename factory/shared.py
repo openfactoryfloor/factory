@@ -1053,7 +1053,13 @@ class SignIns(app.SignIns):
             except Exception:  # noqa: BLE001  not let in any more, or it cannot be known
                 floor = None
             if getattr(getattr(floor, "room", None), "kept_as", room.kept_as) != room.kept_as:
-                return 0                                 # (listed) the record is for another repository now: this job was left for the one before, and is never done for this one
+                # (listed) The record is for another repository now: this job was left for the one before, and is never
+                # done for this one. One just left stays, as the record may be read afresh in a moment; one still
+                # passed over after JOB_START is dropped, or the page would say "being read" for ever (0.157.1).
+                if room.clock() - job["asked"] >= JOB_START:
+                    room.tell(f"The {WORK[kind]} of {room.project} was dropped: it was left for another repository than the project's record now names.")
+                    room.drop(kind)
+                return 0
             if floor is None or not hasattr(floor, "run"):
                 room.tell(f"The {WORK[kind]} of {room.project} was dropped: whoever asked for it is signed out, or is not let in.")
                 room.drop(kind)
@@ -1552,7 +1558,7 @@ class Room(app.Room):
         self.history.on_saved = lambda tag: self.alter(lambda said: {**said, "history": tag} if said.get("history") != tag else None)
 
     def tell(self, text: str | None) -> None:
-        """Say in the server's log what went wrong with this project's readings (0.156.1: until then only whoever
+        """Say in the server's log what went wrong with this project's readings (0.157.1: until then only whoever
         asked was told, on the page). The same words are not said twice running; None: it goes well again."""
         if text is not None and text != self.told:
             self.say(text)
@@ -1829,14 +1835,16 @@ class Projects(app.Projects):
         try:
             number, last = room.store.count("made/" + room.kept_as, 1), (room.history.reading or {}).get("serial")
             if type(last) is int and number <= last:
-                # The store began counting again under a kept reading with a higher number: the floor moved to another
-                # address (every name in its table is under the address) or was given a new table, and its history, in
-                # the bucket, came along. It counts on from there. (0.156.1: until then that one stood as the newest
+                # The store began counting again under a kept reading with a higher number. The floor moved from a list to
+                # the records (what is kept for a project then gains its repository's number, app.kept_name) and its
+                # history was copied; or to another address (every name in its table is under the address), or was given
+                # a new table, and its history, in the bucket, came along. It counts on from there. (0.157.1: until then that one stood as the newest
                 # until as many readings had been made again, and nothing said so.)
                 number = room.store.count("made/" + room.kept_as, last - number + 1)
                 room.tell(f"The numbers of {project}'s readings had begun again below the kept one's ({last}), so this one is number {number}.")
             return number
-        except stores.StoreError:
+        except stores.StoreError as e:
+            room.tell(f"The store would not number a reading of {project} ({type(e).__name__}): it is ordered by its time.")
             return None
 
     def _read(self, project: str, progress=None) -> dict:

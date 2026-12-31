@@ -177,6 +177,7 @@ MEASURE = "FACTORY_MEASURE_READINGS"             # its one value here is `1`: of
 # and goes with it. Neither at create nor for --all; `list` says which floors have them.
 NEWS, OFTEN = "FACTORY_GITHUB_NEWS", "FACTORY_CHECK_OFTEN"
 NEWS_SINCE = "0.146.0"
+VERSION_ROUTE = "GET /api/v1/projects/{owner}/{repo}/version"      # "has this project changed?": asked often, it needs a limit apart from the whole API's (RATE)
 NEWS_LEAVE = "read-github-news"                  # the one leave a floor's role may carry that `create` does not give (LEAVES)
 # THE REPOSITORIES LISTING'S TWO LINKS (`update NAME --app-slug SLUG` / `--account ADDRESS`, from 0.144.0: docs/APP.md,
 # "Every repository you can reach"). The GitHub App's slug, for GitHub's page to install it on another account; and an
@@ -382,8 +383,26 @@ def news_fits(aws: Aws, one: dict, version: str, told, often, account: str) -> N
         raise Stop(f"{name} would run version {version}, which cannot be told what GitHub says: that came with {NEWS_SINCE}. Nothing was changed. Give --version {NEWS_SINCE} or later as well.")
     if told is False or (told is KEEP and not one["news"]):
         raise Stop("--check-often on goes with --github-news on: without it there is nothing sooner to see. Nothing was changed.")
+    if often is True:
+        often_fits(aws, one)
     if told is True and aws("dynamodb", "describe-table", "--table-name", news_name(name), missing=("ResourceNotFoundException",)) is None:
         raise Stop(f"There is no table {news_name(name)} yet, where GitHub's deliveries are marked. Nothing was changed: docs/SERVERLESS.md, \"Told by GitHub\", says what is made first.")
+
+
+def often_fits(aws: Aws, one: dict) -> None:
+    """Pages may ask often only where that one question has a limit of its own: within the whole API's (RATE a second)
+    a few open pages would use it up, and everybody's floor would be refused with them. It only asks."""
+    name, words = one["name"], ("Pages asking every few seconds would use up what the whole floor may be asked, and everybody would be turned away. Nothing was changed. ")
+    api = api_there(aws, name) if at_own_address(one["env"]) else None
+    if api is None:
+        raise Stop(f"{name} has no API in front of it, so \"has this project changed?\" cannot have a limit of its own. " + words
+                   + "Only a floor at an address of its own (`create --address`) can have one.")
+    def limited(stage: dict) -> bool:
+        limits = (stage.get("RouteSettings") or {}).get(VERSION_ROUTE) or {}
+        return stage.get("StageName") == DEFAULT and all(isinstance(limits.get(k), (int, float)) and limits[k] > 0 for k in ("ThrottlingRateLimit", "ThrottlingBurstLimit"))
+    if not any(r.get("RouteKey") == VERSION_ROUTE for r in api["routes"]) or not any(limited(s) for s in api["stages"]):
+        raise Stop(f"\"Has this project changed?\" has no limit of its own on {name}. " + words
+                   + f"First give its API ({api['id']}) the route `{VERSION_ROUTE}`, leading where $default leads, and give that route a limit: docs/SERVERLESS.md, \"Told by GitHub\", says how.")
 
 
 def serving(one: dict) -> str:

@@ -1012,6 +1012,8 @@ From 0.146.0, and off unless it is turned on. A floor [serving the records in it
 
 Everything GitHub signed is answered 202, kept or dropped. The function answers 503 when a setting is missing or its table cannot be reached. GitHub does not send a delivery again by itself, so a lost one is made up for by the floor's own reading, five minutes later (up to fifteen for a project where nothing has happened for a day).
 
+**What waits its ordinary time.** A plain comment, a check still running and a workflow run starting are not marked: they show at the ordinary five minutes.
+
 **It decides nothing.** Every deciding press reads GitHub at that moment ([what is decided on](APP.md#what-is-decided-on)), and a mark never lets anybody in or keeps anybody out: it only has GitHub asked.
 
 **The function's settings.** The same `FACTORY_HOSTED` and `FACTORY_STORE` as the floor, and:
@@ -1031,10 +1033,18 @@ Everything GitHub signed is answered 202, kept or dropped. The function answers 
 2. The webhook's secret: at least 32 random characters, made by whoever runs the floor and put in Secrets Manager. It is not typed after a command.
 3. A role for the function that may do four things and no more: read that secret (and the same name with `-next`), read (`GetItem`) the floor's own table under `FLOOR-HOST|project/` only, read and add by name (`GetItem`, `PutItem`) in the inbox, and write its own log.
 4. The function, from the floor's image with `factory.github_events.handler` as its command: arm64, 256 MB, 10 seconds, 2 copies at most, its log kept 30 days, and the settings above.
-5. A route `POST /api/v1/github/events` on the floor's API leading to it, with a limit of its own (20 a second, 100 at once). `hosting/aws_serverless.py` does not know this route yet: until it does, `create` and `switch` refuse to touch a floor whose API has one. `update` and `list` work.
-6. On the GitHub App's page: the webhook's address and secret, "Active" ticked, and these events: pull request, pull request review, issues, issue comment, push, status, check suite, workflow run, repository.
-7. `python3 hosting/aws_serverless.py update NAME --github-news on`. The floor's role is given leave to read the inbox and nothing more. `off` puts all of it back.
-8. Once the route that answers "has this project changed?" has a limit of its own, `update NAME --check-often on`: a page in use then asks every few seconds in place of every half minute, which is what makes it seconds. Without it, up to half a minute.
+5. A route `POST /api/v1/github/events` on the floor's API leading to it, with a limit of its own (20 a second, 100 at once). `hosting/aws_serverless.py` does not make this route, or the one in step 10, yet: until it does, `create` and `switch` refuse to touch a floor whose API has either. `update` and `list` work.
+6. An alarm on the function's log, for the line "unlisted installation created": a metric filter on those words, and an alarm that e-mails whoever runs the floor when it counts one. It says that somebody not on the list has installed the App.
+7. **Look at who has the App installed** (the App's settings on GitHub, and its installations). From the next step the deliveries of every installation arrive here, and each is dropped unless its number is on the list. Check that the list holds yours, and decide whether anybody else should be able to install the App.
+8. On the GitHub App's page: the webhook's address and secret, "Active" ticked, and these events: pull request, pull request review, issues, issue comment, push, status, check suite, workflow run, repository.
+9. `python3 hosting/aws_serverless.py update NAME --github-news on`. The floor's role is given leave to read the inbox and nothing more. `off` puts all of it back.
+10. For seconds in place of up to half a minute: give "has this project changed?" a limit of its own on the floor's API, then `update NAME --check-often on`, and a page in use asks every few seconds. The tool refuses it until that limit is there, because pages asking so often would otherwise use up what the whole floor may be asked. Only a floor at [an address of its own](#an-address-of-its-own) has an API. The route leads where `$default` leads, and `RATE` and `BURST` are yours to choose (20 a second and 40 at once is some sixty pages in use):
+    ```
+    aws apigatewayv2 create-route --api-id API --route-key 'GET /api/v1/projects/{owner}/{repo}/version' --target integrations/INTEGRATION
+    aws apigatewayv2 update-stage --api-id API --stage-name '$default' \
+        --route-settings '{"GET /api/v1/projects/{owner}/{repo}/version": {"ThrottlingRateLimit": RATE, "ThrottlingBurstLimit": BURST}}'
+    ```
+    `--route-settings` is written with the limits of every route that has one, the deliveries' among them. That a route's own limit holds above the whole API's lower one has not been tried on AWS: try it on an API that does not matter first. If it does not hold, leave `--check-often` off.
 
 ## What comes next
 

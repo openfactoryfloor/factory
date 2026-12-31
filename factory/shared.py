@@ -1690,6 +1690,7 @@ class Projects(app.Projects):
     the people let in share is the Room's (above), and what app.Projects did behind the scenes is left as a job."""
 
     session = None                   # a hash of the session these floors belong to: who asked, when a job is left (SignIns._attach)
+    yes_at = let_in_at = None        # when GitHub last said yes to this person, and when that was last used (app.Projects._still_let_in)
 
     def _wall(self, when: float) -> float:
         """A time by this copy's own clock, as the time by everybody's clock."""
@@ -1698,6 +1699,8 @@ class Projects(app.Projects):
     def _still_let_in(self, project: str) -> None:
         self._ask_again(project)
         super()._still_let_in(project)
+        if (held := self.kept.get((project, "access"))):      # when GitHub itself said so. (`let_in_at` is when its kept answer was last used)
+            self.yes_at = held[0]
 
     def _marks(self) -> tuple:
         """What GitHub's deliveries have marked for this very repository (news.News.of), by the number GitHub gave this
@@ -1707,9 +1710,11 @@ class Projects(app.Projects):
     def _ask_again(self, project: str) -> None:
         """A delivery said that who can see this repository may have changed: GitHub's yes to this person from before
         it no longer stands, and neither does the while a yes is good for when GitHub cannot answer. GitHub is asked
-        again now, with their own access, and its answer decides. The mark itself never says yes or no."""
+        again now, with their own access, and its answer decides. The mark itself never says yes or no. (0.146.1) The
+        while ends whether or not the answer itself is still kept: "Read again" lets go of it."""
         moved, held = self._marks()[1], self.kept.get((project, "access"))
-        if moved is not None and held and self._wall(held[0]) < moved + SETTLE:
+        last = held[0] if held else self.yes_at if self.yes_at is not None else self.let_in_at
+        if moved is not None and last is not None and self._wall(last) < moved + SETTLE:
             self.kept.pop((project, "access"), None)
             self.let_in_at = None
 

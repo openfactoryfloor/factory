@@ -2,12 +2,14 @@
 the floor drawn through it is the floor GitHub's whole answers draw, what is in it, who is shown it, and that nothing
 is decided from it. On the made-up busy project (tests/made_up_busy.py), never a real one."""
 import ast
+import concurrent.futures
 import json
 import os
 import pathlib
 import subprocess
 import sys
 import time
+import types
 import unittest
 from unittest import mock
 
@@ -18,7 +20,7 @@ import made_up_busy as mb  # noqa: E402
 import test_github_news as told  # noqa: E402
 import test_listed as tl  # noqa: E402
 import test_read_what_changed as slice_one  # noqa: E402
-from factory import app, copied, hoppers, kept, news, served, shared, store  # noqa: E402
+from factory import app, copied, events, hoppers, kept, news, served, shared, store  # noqa: E402
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 ENTRY = served.Entry(mb.SHOP, 1, "always", True, None)
@@ -106,6 +108,122 @@ class WhatItCosts(unittest.TestCase):
         floor.projects.forget(mb.SHOP)
         self.assertGreater(len(floor.reading()[3]), 2 * few)
         self.assertLessEqual(len(floor.reading()[3]), few)
+
+    def test_a_whole_reading_does_not_ask_again_for_the_jobs_of_a_run_that_has_ended(self):
+        """A line's last release is looked for in the jobs of all its runs (`filter=all`), and each was asked for again."""
+        def look(floor, whole=True):
+            floor.at[0] += 30
+            floor.wire.asked.clear()
+            reading = copied.Reading(floor.projects.hubs[mb.SHOP], floor.held_)
+            if not whole:
+                reading.touched = copied.Touched(frozenset(), frozenset(), frozenset())
+            runs = reading.get("actions/workflows/deploy.yml/runs?branch=main&per_page=100")["workflow_runs"]
+            said = [reading.get(f"actions/runs/{run['id']}/jobs?per_page=100&filter=all") for run in runs]
+            floor.held_ = reading.next_copy()
+            return said, [int(p.split("/")[2]) for p in floor.wire.asked if "/jobs?" in p]
+        floor = Floor()
+        floor.held_, every = {}, {run["id"] for run in floor.busy.runs}
+        first, asked = look(floor)
+        self.assertEqual(set(asked), every)
+        self.assertEqual(look(floor), (first, []))
+        floor.busy.runs[3].update(run_attempt=2, updated_at=mb.at(1))      # run again, and ended: its jobs are others
+        again, asked = look(floor)
+        self.assertEqual(asked, [floor.busy.runs[3]["id"]])
+        self.assertNotEqual(again, first)
+        floor.busy.runs[4].update(run_attempt=2, status="in_progress", conclusion=None, updated_at=mb.at(1))      # going again
+        for _ in range(2):
+            self.assertEqual(look(floor)[1], [floor.busy.runs[4]["id"]])
+
+    def test_two_lists_that_do_not_agree_about_a_run_leave_it_asked_for(self):
+        path, jobs = "actions/runs/5/jobs?per_page=100&filter=all", json.dumps({"jobs": [{"status": "completed", "run_attempt": 1}]})
+        run = lambda status, attempt: ["t", json.dumps({"workflow_runs": [{"id": 5, "status": status, "run_attempt": attempt}]})]      # noqa: E731
+        for lists, ended in (([("completed", 1)], True), ([("completed", 1), ("completed", 1)], True), ([], False), ([("completed", 1), ("in_progress", 2)], False), ([("completed", 2)], False), ([("in_progress", 1)], False)):
+            reading = copied.Reading(types.SimpleNamespace(conditional=print), {path: ["t", jobs], "actions/runs?before": run("completed", 1)})
+            reading.got.update({f"actions/workflows/{k}.yml/runs?x": run(*one) for k, one in enumerate(lists)})
+            self.assertIs(reading.ended(path), ended, lists)
+        reading.held["actions/runs?x"] = reading.got["actions/runs?x"] = run("completed", 1)      # (a list not asked in this reading says nothing of now)
+        reading.got.pop("actions/workflows/0.yml/runs?x")
+        self.assertIs(reading.ended(path), False)
+        for more in ({"jobs": []}, {"jobs": [{"status": "completed", "run_attempt": 1}, {"status": "queued", "run_attempt": 1}]}, {}):
+            reading = copied.Reading(types.SimpleNamespace(conditional=print), {path: ["t", json.dumps(more)], "actions/runs?before": run("completed", 1)})
+            reading.got["actions/runs?x"] = run("completed", 1)
+            self.assertIs(reading.ended(path), False, more)
+
+    def test_the_jobs_held_are_of_the_newest_attempt_among_them(self):
+        """With `filter=all` the jobs of every attempt are there, the ones before as well."""
+        path, jobs = "actions/runs/5/jobs?per_page=100&filter=all", json.dumps({"jobs": [{"status": "completed", "run_attempt": n} for n in (1, 2, 1)]})
+        for attempt, ended in ((1, False), (2, True), (3, False)):
+            run = ["t", json.dumps({"workflow_runs": [{"id": 5, "status": "completed", "run_attempt": attempt}]})]
+            reading = copied.Reading(types.SimpleNamespace(conditional=print), {path: ["t", jobs], "actions/runs?before": run})
+            reading.got["actions/runs?x"] = run
+            self.assertEqual((reading.ended(path), reading.had_ended(path)), (ended, ended), attempt)
+
+    def test_one_list_held_that_did_not_have_the_run_ended_is_enough_to_ask_once_more(self):
+        """The last reading left two lists that disagree about it: from which of them the jobs held are is not known."""
+        path, jobs = "actions/runs/5/jobs?per_page=100&filter=all", json.dumps({"jobs": [{"status": "completed", "run_attempt": 1}]})
+        run = lambda status, attempt: ["t", json.dumps({"workflow_runs": [{"id": 5, "status": status, "run_attempt": attempt}]})]      # noqa: E731
+        for other, had in ((("completed", 1), True), (("in_progress", 1), False), (("completed", 2), False), (("queued", 2), False)):
+            for lists in ((run("completed", 1), run(*other)), (run(*other), run("completed", 1))):
+                reading = copied.Reading(types.SimpleNamespace(conditional=print), {path: ["t", jobs], "actions/runs?x": lists[0], "actions/workflows/a.yml/runs?x": lists[1]})
+                reading.got.update({"actions/runs?x": run("completed", 1), "actions/workflows/a.yml/runs?x": run("completed", 1)})
+                self.assertEqual((reading.had_ended(path), reading.ended(path)), (had, had), other)
+
+    def test_a_run_whose_status_changed_is_always_named_by_the_lists(self):
+        """What the jobs held rest on in a reading of what moved: a run that ended since is asked about in the reading that first sees it
+        so. Whichever list says it, whatever else is as it was, and however long ago GitHub dates it."""
+        states = [("queued", None), ("in_progress", None), ("completed", "success"), ("completed", "failure")]
+        rows = lambda *runs: json.dumps({"workflow_runs": list(runs)})      # noqa: E731
+        run = lambda n, status, end, attempt=1: {"id": n, "status": status, "conclusion": end, "run_attempt": attempt, "updated_at": mb.at(600)}      # noqa: E731
+        now, still = mb.NOW.timestamp(), run(6, "completed", "success")
+        with concurrent.futures.ThreadPoolExecutor(2) as pool:
+            for path in ("actions/runs?per_page=100", "actions/workflows/deploy.yml/runs?branch=main&per_page=100"):
+                for was in (*states, None):
+                    for new in (*states, ("completed", "success", 2), None):
+                        held = {path: ["t", rows(still, *([run(5, *was)] if was else []))]}
+                        after = json.loads(rows(*([run(5, *new)] if new else []), still))
+                        named = copied.by_lists(types.SimpleNamespace(get=lambda asked, after=after: after), held, now, pool).runs
+                        self.assertEqual(named, frozenset({5} if was != new else ()), (path, was, new))
+
+    def test_jobs_held_from_while_the_run_was_going_are_asked_once_more_when_it_has_ended(self):
+        """One job had ended and the next was not there yet: what was held looked like all there was, for good."""
+        for path in ("actions/runs/5/jobs?per_page=100&filter=all", "actions/runs/5/jobs?per_page=100"):
+            lists, jobs, asked = {"status": "in_progress"}, [{"id": 1, "name": "a", "status": "completed", "run_attempt": 1}], []
+
+            def conditional(where, accept):
+                asked.append(where)
+                said = {"jobs": jobs} if "/jobs" in where else {"workflow_runs": [{"id": 5, "run_attempt": 1, "status": lists["status"]}]}
+                return json.dumps(said).encode(), True, "t"
+            hub, held, seen = types.SimpleNamespace(conditional=conditional, store=kept.Store(), repo=mb.SHOP), {}, []
+
+            def look():
+                nonlocal held
+                asked.clear()
+                reading = copied.Reading(hub, held)
+                run = reading.get("actions/workflows/deploy.yml/runs?branch=main&per_page=100")["workflow_runs"][0]
+                found = reading.get(path) if "filter" in path else events.run_jobs(reading, run)
+                held = reading.next_copy()
+                seen.append((len(found["jobs"]), path in asked))
+            look()
+            jobs.append({"id": 2, "name": "b", "status": "completed", "run_attempt": 1})
+            lists["status"] = "completed"
+            for _ in range(3):
+                look()
+            self.assertEqual(seen, [(1, True), (2, True), (2, False), (2, False)], path)
+
+    def test_what_is_named_by_whole_commit_ids_is_asked_once_by_a_server(self):
+        asked = []
+
+        def opener(req, timeout=None):
+            asked.append(req.full_url.partition("/repos/" + mb.SHOP + "/")[2])
+            return kept._Answer(b'{"files": []}', {"ETag": "t"})
+        hub, a, b = kept.KeptHub(mb.SHOP, "made-up", kept.Store(), opener=opener), "a" * 40, "b" * 40
+        paths = [f"compare/{a}...{b}", f"contents/factory.yml?ref={a}", f"compare/{a}...main", "contents/factory.yml", "contents/factory.yml?ref=main"]
+        for n in range(2):
+            reading = copied.Reading(hub, {})
+            for path in paths:
+                self.assertEqual(reading.get(path), {"files": []})
+            self.assertEqual(asked, paths if n == 0 else paths + paths[2:])      # (a branch's name may mean another commit now)
+            self.assertEqual(reading.next_copy(), {})                            # and never kept in the copy
 
     def test_a_change_github_told_nobody_of_and_no_list_shows_is_seen_at_the_next_whole_reading(self):
         floor = Floor()

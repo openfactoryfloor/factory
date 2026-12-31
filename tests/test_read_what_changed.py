@@ -397,7 +397,7 @@ class DecidedOnGitHubNotOnWhatIsKept(unittest.TestCase):
         self.assertEqual(floor.wire.wrote, [])                       # nothing was sent
 
     def test_merge_a_change_shown_as_passed_whose_record_was_withdrawn(self):
-        # (0.160.3) Whether it still passes is asked of GitHub at the press, so nothing is sent: not every project has a rule
+        # (0.160.4) Whether it still passes is asked of GitHub at the press, so nothing is sent: not every project has a rule
         # of GitHub's that would refuse it.
         floor = self.floor()
         head = floor.busy.prs[105]["head"]["sha"]

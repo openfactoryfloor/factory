@@ -112,12 +112,18 @@ def _at(row, *names):
     return row
 
 
+LATE_LINES = 3                   # lines of a proof whose `better` may be a delivery that was only late
+
+
 def short_of(proof: str) -> list[str]:
     """What the shadow's proof (FACTORY_FEED_PROOF, as hosting/feed_count.py writes it: "fold=1 lines=120 ...") lacks of BAR;
-    [] when it is all there. `better` must be 0, and nothing explains it. Each of the `doubts` (`different`, `missed`, and what could
+    [] when it is all there. `better`, as it was counted, must be 0, or all of it `late`: each a close whose delivery was only late, proved
+    by hand (docs/SERVERLESS.md), in LATE_LINES lines at most (`betterlines`) and no two of one project within a day (`sameday`). Each of the `doubts` (`different`, `missed`, and what could
     not be compared or read) must be `explained`, by somebody who has written its cause down. It is the owner's word, held to numbers: what no count can say is a person's to have read."""
     said = dict(re.findall(r"([a-z]+)=([0-9]{1,9})(?= |$)", proof))
-    return (["fold"] if said.get("fold") != str(FOLD) else []) + (["better"] if said.get("better") != "0" else []) + (["explained"] if "doubts" not in said or said.get("explained") != said["doubts"] else []) + [name for name, least in BAR.items() if int(said.get(name, 0)) < least]
+    better, late, lines, sameday = (int(said.get(name, -1)) for name in ("better", "late", "betterlines", "sameday"))
+    right = better == late and sameday == 0 and (better > 0) == (lines > 0) and 0 <= lines <= min(LATE_LINES, better)
+    return (["fold"] if said.get("fold") != str(FOLD) else []) + ([] if right else ["better"]) + (["explained"] if "doubts" not in said or said.get("explained") != said["doubts"] else []) + [name for name, least in BAR.items() if int(said.get(name, 0)) < least]
 
 
 # ── the form of a row ─────────────────────────────────────────────────────────────────────────────────────────────

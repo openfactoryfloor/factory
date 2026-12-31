@@ -1215,12 +1215,16 @@ aws logs tail /aws/lambda/factory-floor-NAME --since 7d --format short --filter-
 
 **When a delivery was only late.** A change closed on GitHub whose delivery has not come yet can read `different` and `better`, if another delivery has just changed the same list. A fault of the feed reads the same. The script lists each such line with the project's next line that told of a delivery. **A clean next line proves nothing by itself**: it is as clean after a fault, because each reading takes out what it has compared. Such a line is explained only when all of this is written down:
 
-1. **What it was:** the one change or request, by its number, and what happened to it, with GitHub's time for that. It is before the line's date.
-2. **That its delivery came after the line:** GitHub's list of the App's deliveries (the App's settings, "Advanced") shows the delivery that said so, delivered after the line's date. If it came before, or cannot be found, this is a fault of the feed.
-3. **That the next line took it:** that line is dated after the delivery, within five minutes of the first, counts a delivery of its kind, and reads `different 0`, `better 0` and `missed 0`.
-4. **That nothing is left over:** that one thing accounts for every `different` and `better` in the line.
+1. **It was a close.** The feed showed the thing open, and GitHub had it closed or merged: which one, by its number, and GitHub's time for it, before the line's date. A `better` of any other kind (passed, reviewed, ready, tests) is a fault, and never explained this way.
+2. **Its delivery came after the line, by two clocks.** GitHub's list of the App's deliveries gives the delivery's id, kind and time. The receiver's own log shows that same id taken after the line was written.
+3. **It was the first sending.** Not one sent again by hand, and not one that failed first: that is the receiver's fault, and counts as one.
+4. **The next line took it.** That line is dated after the delivery, within five minutes of the first, counts a delivery of its kind, and reads `different 0`, `better 0` and `missed 0`.
+5. **Nothing is left over.** That one thing accounts for every `different` and `better` in the line.
+6. **There are few.** Three such lines in a proof at most, and never two of one project in a day.
 
-One that fails any of these is a fault until its cause is found. `better` must still be 0 for the proof: a line explained so does not change that by itself.
+One that fails any of these is a fault until its cause is found. A line explained so does not start the counts again. **The receiver does not write a delivery's id in its log yet, so no line can be explained this way until it does.**
+
+GitHub's list is under "Advanced" in the App's settings. A person reads it there, the same day, and presses nothing; no program reads it. **This is a stopgap, for the owner's own floor only.** Before the feed is `on` for anybody else's project, the line itself must tell a late delivery from a fault.
 
 ### On
 
@@ -1238,7 +1242,7 @@ From 0.160.2. **Refused until a shadow has shown enough**, and only for a floor 
 
 **Nothing is decided from it.** A deciding press reads GitHub at that moment. A merge reads the change, its review status, its records and its tests, at the version the page showed, and is sent only when all of them pass then. (Without `on` a merge is sent at that exact version, and GitHub's own rules for the branch decide.)
 
-**The proof.** The last line of `hosting/feed_count.py` is what `FACTORY_FEED_PROOF` takes. The floor refuses `on` unless it says, of this version's way of reading deliveries (`fold`): 100 lines, 5 of them `whole`; 48 hours; 30 deliveries each of changes, requests, pushes, comments, statuses, check suites and runs; and `better` 0. (`BAR` in `factory/feed.py`.) It also refuses while `explained` is not the number of `doubts`: every `different`, every line with `missed`, every line that could not be compared or read, and every number `behind` in two readings more than a minute apart. The script always writes `explained=0`; whoever has read a written cause for each puts the number there. It is your word: the floor cannot see the log. What no number says, have somebody read: that each kind of happening was seen, and that no other account is on the list.
+**The proof.** The last line of `hosting/feed_count.py` is what `FACTORY_FEED_PROOF` takes. The floor refuses `on` unless it says, of this version's way of reading deliveries (`fold`): 100 lines, 5 of them `whole`; 48 hours; 30 deliveries each of changes, requests, pushes, comments, statuses, check suites and runs. (`BAR` in `factory/feed.py`.) `better` is written as it was counted. It must be 0, or `late` the same number: whoever has read the written cause of each [late delivery](#the-feed) puts that there, never `better=0` by hand. The floor takes three lines of it at most (`betterlines`), and no two of one project within a day (`sameday`). It also refuses while `explained` is not the number of `doubts`: every `different`, every line with `missed`, every line that could not be compared or read, and every number `behind` in two readings more than a minute apart. The script always writes `explained=0`; whoever has read a written cause for each puts the number there. It is your word: the floor cannot see the log. What no number says, have somebody read: that each kind of happening was seen, and that no other account is on the list.
 
 **Turning it on**, by hand, on the floor's function: `FACTORY_FEED=on` and `FACTORY_FEED_PROOF`. The function that takes the deliveries stays at `shadow`. **Back:** `FACTORY_FEED=shadow`. Do that at once if `better` is ever above 0, or a wrong thing is seen.
 

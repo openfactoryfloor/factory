@@ -142,15 +142,24 @@ def words(found: dict) -> str:
     return "\n".join(out)
 
 
+def same_day(found: dict) -> int:
+    """How many lines with `better` came within a day after another of the same project."""
+    whens = {}
+    for (project, when, *_), _ in (one for one in followed(found) if one[0][3]):
+        whens.setdefault(project, []).append(datetime.datetime.fromisoformat(when))
+    return sum(after - before < datetime.timedelta(days=1) for of in whens.values() for before, after in zip(of, of[1:]))
+
+
 def proof(found: dict) -> str:
     """What FACTORY_FEED_PROOF is given (feed.short_of). `doubts`: what needs a cause written down and read, each `different`,
     each line with `missed`, each that could not be compared or read, and each number `behind` in two readings a minute apart. Whoever has read the causes writes as many after
-    `explained`: this says 0, and never anything else."""
+    `explained`: this says 0, and never anything else. `better` is said as counted, with how many lines had any (`betterlines`) and
+    how many of those within a day of another of the same project (`sameday`); `late` is the same: 0 here."""
     doubts = found["by"]["different"]["all"] + found["missed"] + found["failed"] + found["not read"] + len(repeats(found))
     hours = 0
     if found["first"]:
         hours = int((datetime.datetime.fromisoformat(found["last"]) - datetime.datetime.fromisoformat(found["first"])).total_seconds() // 3600)
-    return " ".join([f"fold={FOLD}", f"lines={found['lines']}", f"whole={found['whole']}", f"hours={hours}", f"better={found['better']}", f"doubts={doubts}", "explained=0", *(f"{kind}={found['told'][kind]}" for kind in KINDS)])
+    return " ".join([f"fold={FOLD}", f"lines={found['lines']}", f"whole={found['whole']}", f"hours={hours}", f"better={found['better']}", "late=0", f"betterlines={sum(bool(one[3]) for one in found['each'])}", f"sameday={same_day(found)}", f"doubts={doubts}", "explained=0", *(f"{kind}={found['told'][kind]}" for kind in KINDS)])
 
 
 def main(argv=None) -> int:
@@ -170,7 +179,7 @@ def main(argv=None) -> int:
     else:
         found = total(sys.stdin, args.since, args.until)
     print(words(found))
-    print("\nFor FACTORY_FEED_PROOF, once somebody has read a cause for each of the `doubts` and written how many after `explained`:\n" + proof(found))
+    print("\nFor FACTORY_FEED_PROOF, once somebody has read a cause for each of the `doubts` and written how many after `explained` (and after `late`, how much of `better` was proved to be a late delivery):\n" + proof(found))
     return 0
 
 

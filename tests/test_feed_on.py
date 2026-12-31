@@ -1,5 +1,6 @@
 """The page drawn from the stored copy and what GitHub's deliveries say, before GitHub is asked (`--feed on`): feed.shown,
 copied.draw, shared.Projects._show_first. The project and GitHub are made up."""
+import calendar
 import copy as copying
 import datetime
 import json
@@ -7,6 +8,7 @@ import pathlib
 import random
 import re
 import sys
+import time
 import types
 import unittest
 from unittest import mock
@@ -310,6 +312,25 @@ class AnswersFromBefore(unittest.TestCase):
         self.assertNotIn("again", report)
         self.assertEqual(floor.there().needs, {})
 
+    def test_the_second_look_is_waited_for_and_then_made_by_itself(self):
+        """The reading made since a status came is `again`: it is handed out until SECOND_LOOK after that, and then one more is made."""
+        floor = On()
+        sha = floor.busy.prs[105]["head"]["sha"]
+        floor.comes(*delivery(floor.busy, "status", None, sha=sha, context="x"))
+        _, report, _ = floor.looked(shared.SETTLE + 1)
+        began = lambda report: calendar.timegm(time.strptime(report["as_of"], "%Y-%m-%dT%H:%M:%SZ"))      # noqa: E731
+        came = began(report) - shared.SETTLE - 1
+        with mock.patch.object(floor.projects, "_marks", lambda: (came, None)):
+            kept = floor.projects._kept_for(mb.SHOP, report)
+            self.assertEqual((report["again"], began(report) + kept), (True, came + shared.SECOND_LOOK))
+            self.assertGreaterEqual(floor.projects._kept_for(mb.SHOP, {k: v for k, v in report.items() if k != "again"}), app.KEPT_SECONDS)      # nothing to ask again: kept as long as ever
+        _, report, asked = floor.looked(kept)            # and by then what it may ask of is old enough
+        self.assertTrue([path for path in asked if sha in path], asked)
+        self.assertNotIn("again", report)
+        self.assertEqual(began(report), came + shared.SECOND_LOOK)
+        with mock.patch.object(floor.projects, "_marks", lambda: (came, None)):
+            self.assertGreaterEqual(floor.projects._kept_for(mb.SHOP, {**report, "again": True}), app.KEPT_SECONDS)      # never a third, whatever the page says
+
     def test_a_flood_has_github_asked_about_thirty_numbers_a_minute(self):
         """[S7]"""
         share, now = [1_800_000_000.0, 0], 1_800_000_000.0
@@ -544,7 +565,7 @@ class InSeconds(unittest.TestCase):
 
 class Proven(unittest.TestCase):
     """`on` is a setting, refused until the shadow's numbers are there."""
-    WHOLE = "fold=1 lines=100 whole=5 hours=48 better=0 doubts=2 explained=2 change=30 review=0 request=30 push=30 comment=30 status=30 suite=30 run=30"
+    WHOLE = "fold=1 lines=100 whole=5 hours=48 better=0 late=0 betterlines=0 sameday=0 doubts=2 explained=2 change=30 review=0 request=30 push=30 comment=30 status=30 suite=30 run=30"
     refused = tl.Settings.refused
 
     def test_each_number_that_is_short_refuses_it(self):
@@ -554,6 +575,16 @@ class Proven(unittest.TestCase):
             for text in (re.sub(rf"\b{name}=\d+", bad, self.WHOLE), re.sub(rf"\b{name}=\d+ ?", "", self.WHOLE)):
                 self.assertEqual(feed.short_of(text), [name], text)
         self.assertEqual(len(feed.short_of("yes")), len(feed.BAR) + 3)
+
+    def test_a_better_is_taken_only_as_counted_and_all_of_it_late(self):
+        """[M6]"""
+        said = lambda better, late, lines, sameday=0: feed.short_of(re.sub(r"better=.* doubts", f"better={better} late={late} betterlines={lines} sameday={sameday} doubts", self.WHOLE))      # noqa: E731
+        for good in ((0, 0, 0), (1, 1, 1), (2, 2, 1), (6, 6, 3), (3, 3, 3)):
+            self.assertEqual(said(*good), [], good)
+        for bad in ((1, 0, 1), (2, 1, 1), (0, 1, 0), (0, 0, 1), (2, 2, 0), (4, 4, 4), (2, 2, 2, 1), (1, 1, 2)):
+            self.assertEqual(said(*bad), ["better"], bad)
+        for name in ("late", "betterlines", "sameday"):
+            self.assertEqual(feed.short_of(re.sub(rf"\b{name}=\d+ ", "", self.WHOLE)), ["better"], name)
 
     def test_the_floor_starts_with_it_and_not_without(self):
         settings = {**tf.Settings.COPY, **tf.Settings.ON, "FACTORY_FEED": "on"}
@@ -582,6 +613,14 @@ class Proven(unittest.TestCase):
         self.assertIn(" doubts=1 explained=0 ", feed_count.proof(feed_count.total(lines + late)))      # one that goes on being behind
         self.assertIn(" doubts=0 explained=0 ", feed_count.proof(feed_count.total(lines + late[:1])))
         self.assertEqual(short(lines + [wrong.replace("better 0", "better 1").replace("different 2 (changes 2)", "different 0")]), ["better"])
+        at = lambda when, project=1: f"2026-03-{when} " + feed.line(project, fed, {"different": {"changes": 1}}, 1, False)      # noqa: E731
+        for more, words in (([at("16T00:00:00")], "better=1 late=0 betterlines=1 sameday=0"), ([at("16T00:00:00"), at("16T23:59:59")], "better=2 late=0 betterlines=2 sameday=1"),
+                            ([at("16T00:00:00"), at("16T00:00:09", 2), at("17T00:00:00")], "better=3 late=0 betterlines=3 sameday=0")):
+            said = feed_count.proof(feed_count.total(lines + more))
+            self.assertIn(f" {words} ", said)
+            named = re.sub(r"late=0", f"late={len(more)}", said).replace("explained=0", f"explained={len(more)}")
+            self.assertEqual((feed.short_of(said), feed.short_of(named)), (["better", "explained"], ["better"] if "sameday=1" in words else []))
+        self.assertIn(" betterlines=1 sameday=0 ", feed_count.proof(feed_count.total([at("15T00:00:09"), wrong])))      # (one that was `different` alone is no second)
         self.assertEqual(short(lines[:99]), ["lines"])
         self.assertIn("hours", short(lines[:40]))
         self.assertTrue(short([]))

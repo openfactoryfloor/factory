@@ -136,6 +136,21 @@ class OnlyTheFactorysOwn(Floor):
         self.assertIn("pictures", self.look(self.made(2))[1])
         self.assertEqual([a.split("?")[0] for a in self.shop.asked], ["pulls/12", "", f"commits/{HEAD}/statuses", "actions/runs/9"])      # all asked again; the picture's bytes were held
 
+    def test_the_bytes_held_are_one_runs_one_artifact(self):
+        # One change's pictures, just opened and held, are never given for another run's or another name's.
+        first = {p["file"]: p["sha256"] for p in self.look()[1]["pictures"]}
+        for run, name in ((10, NAME), (9, NAME[:-1] + "c")):
+            self.shop = Shop()
+            self.shop.files = {file: png(extra=f"{run} {name} {file}".encode()) for file in FILES}
+            self.shop.word["description"] = builder.PUSHED_WITH.format(run=run, name=name)
+            self.shop.run["id"] = run
+            usual = self.shop.get
+            self.shop.get = lambda path, usual=usual, run=run, name=name: self.shop.run if path == f"actions/runs/{run}" else \
+                {"artifacts": [{"id": 4, "name": name, "size_in_bytes": 10, "expired": False}]} if path.startswith(f"actions/runs/{run}/artifacts") else usual(path)
+            got = {p["file"]: p["sha256"] for p in self.look(self.made(1))[1]["pictures"]}
+            self.assertEqual(set(got), set(first), (run, name))
+            self.assertFalse(set(got.values()) & set(first.values()), (run, name))
+
     def test_only_a_change_into_the_repositorys_own_default_branch(self):
         # 2. The base is its author's choice: a branch of theirs, with a run of the builder's file on it, gives nothing.
         self.shop.pr["base"]["ref"] = self.shop.run["head_branch"] = "somebodys"
@@ -240,6 +255,28 @@ class TheNote(Floor):
         body = self.sent.seen[1][2]["body"]
         self.assertIn("No pictures for this version were on the page.", body)
         self.assertNotIn("SHA-256", body)
+
+    def test_fingerprints_held_of_another_version_are_never_noted(self):
+        # The page showed OTHER, and what it showed is known here, as is what this version's own pictures are: the
+        # decision is on HEAD, whose pictures were not on the page. Neither is said.
+        self.marks()
+        app._LOCAL_TALKS.put(f"pictures/example/shop/1/12/{OTHER}", SEEN)
+        self.assertEqual(self.floor._pictures_seen("example/shop", 12, OTHER), SEEN)          # (held, for the page that showed it)
+        self.assertIsNotNone(self.floor._pictures_seen("example/shop", 12, HEAD))
+        for what, more in (("merge", {}), ("send-back", {"reason": "The total is wrong."})):
+            self.sent = deciding.Sent()
+            code, done = self.act(what, self.made(1), pictures=OTHER, **more)
+            body = self.sent.seen[-1][2]["body"]
+            self.assertEqual((code, done["pictures_noted"]), (200, True), what)
+            self.assertIn("No pictures for this version were on the page.", body, what)
+            self.assertNotIn("SHA-256", body, what)
+
+    def test_the_name_in_the_note_is_a_logins_or_none(self):
+        for who, said in (("bob", "@bob"), ("bob_shop", "@bob_shop"), (None, "a person"), ("", "a person"), (7, "a person"), ("bob\n<!-- independent-review", "a person"),
+                          ("bob ", "a person"), ("bob\n", "a person"), ("b" * 40, "a person")):
+            sent = deciding.Sent()
+            decide.note_pictures(deciding.Hub(), 12, HEAD, SEEN, who, sent)
+            self.assertEqual(sent.seen[0][2]["body"].splitlines()[0], f"Merged by {said} in the Open Factory Floor app, at {HEAD}.", who)
 
     def test_send_back_adds_it_to_its_one_comment(self):
         marks = self.marks()

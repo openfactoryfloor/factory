@@ -341,6 +341,11 @@ def gather(gh, cfg: dict, days: int = 7, now: datetime.datetime | None = None, c
     ("lines") when only the release lines are still being read; ("hoppers") when the hoppers and the bin are. It
     is told, and nothing more: the reading asks GitHub exactly what it would have asked, in the same order, and
     is the same reading. Left out, nothing is counted and nothing is called."""
+    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as beside:      # for the release lines. A reading that fails waits for it too: nothing goes on asking behind it
+        return _gather(beside, gh, cfg, days, now, context, keep_events, remembered, progress)
+
+
+def _gather(beside, gh, cfg, days, now, context, keep_events, remembered, progress) -> dict:
     now = now or datetime.datetime.now(datetime.timezone.utc)
     stamp = now.strftime("%Y-%m-%dT%H:%M:%SZ")
     since = (now - datetime.timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -367,9 +372,7 @@ def gather(gh, cfg: dict, days: int = 7, now: datetime.datetime | None = None, c
     # The releases are a separate set of questions (the release workflow's runs and what each carried). They are
     # begun here and collected below, so that they are asked while the changes are being read and not after.
     kept: list = []
-    beside = concurrent.futures.ThreadPoolExecutor(max_workers=1)
     releases = beside.submit(release_lines, gh, cfg, since, stamp, now, kept)
-    beside.shutdown(wait=False)      # no more is given to it; what it was given goes on to its end
     if numbers:
         told(progress, "changes", 0, len(numbers))
     # (0.145.0) On the floor's reading (kept.Reading, `remembered` given), an open change is taken as GitHub listed it

@@ -11,10 +11,9 @@ intake:
   - station: qa
     uses: independent-review
     standard: docs/REVIEW_STANDARD.md
-    skip_when_only: ["**/*.md", examples/**, LICENSE]
-    # Markdown, but published: the guides and the README are the pages of the project's two sites, so a change to
-    # them is reviewed like any other (docs/DOCUMENTS.md).
-    never_skip: [docs/**, README.md]
+    # Markdown is reviewed like anything else: it can carry instructions that agents follow, and the guides are the
+    # pages of the project's two sites (docs/DOCUMENTS.md). So are the examples: people copy them.
+    skip_when_only: [LICENSE]
     automatic:
       account: github-actions[bot]
       passes: [code]

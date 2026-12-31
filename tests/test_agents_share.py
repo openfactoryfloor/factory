@@ -5,6 +5,7 @@ import io
 import json
 import os
 import pathlib
+import random
 import sys
 import threading
 import types
@@ -72,6 +73,44 @@ class Shares(unittest.TestCase):
         self.one.settle()
         self.assertEqual(self.spend(self.two), agents.SPEND - 1)
 
+    def test_what_goes_back_goes_back_once_when_copies_clocks_differ(self):
+        ahead = agents.Share(self.kept, lambda: self.now[0] + 240, 7)
+        self.spend(ahead, 25)                            # its row is for the minute it will be in four minutes
+        self.spend(self.one, 25)
+        self.now[0] += 240
+        self.spend(self.two, 1)                          # and here that minute is
+        self.two.settle()
+        self.assertEqual(self.two.left(), agents.SPEND - 51)
+
+    def test_the_wait_goes_by_the_oldest_minute_though_a_copy_ahead_wrote_first(self):
+        self.spend(agents.Share(self.kept, lambda: self.now[0] + 240, 7), 25)
+        self.assertEqual(self.spend(self.one), agents.SPEND - 25)
+        with self.assertRaises(agents.Spent) as said:
+            self.two.one()
+        self.assertLessEqual(said.exception.wait, 3600 + agents.LATE + 60)
+
+    def test_no_hour_goes_over_with_five_copies_that_restart_and_whose_clocks_differ_by_four_minutes(self):
+        """Each takes, uses some and gives the rest back, for three hours, as fast as it is let; now and then one ends in between."""
+        sure, sent = random.Random(8), []
+        behind = [0, 60, 120, 180, 240]
+        copies = [agents.Share(self.kept, lambda late=late: self.now[0] - late, 7) for late in behind]
+        for turn in range(3600):
+            at = sure.randrange(5)
+            for _ in range(sure.randrange(1, 40)):
+                try:
+                    copies[at].one()
+                except agents.Spent:
+                    break
+                sent.append(self.now[0])
+            if turn % 40 == 39:
+                copies[at] = agents.Share(self.kept, lambda late=behind[at]: self.now[0] - late, 7)
+            else:
+                copies[at].settle()
+            self.now[0] += 3
+        dearest = max(sum(1 for t in sent if since <= t < since + 3600) for since in sorted(set(sent)))
+        self.assertLessEqual(dearest, agents.SPEND)
+        self.assertGreater(dearest, agents.SPEND - 60)       # and nearly all of it can be used
+
     def test_a_reading_leaves_some_for_the_rest(self):
         self.assertEqual(self.spend(self.one, keep=agents.KEEP), agents.READS)
         self.assertEqual(self.spend(self.one), agents.KEEP)
@@ -130,9 +169,9 @@ class Busy(ta.Case):
         self.floor.copy = self.new_copy()
         self.mine = self.floor.sign_in()[2]
 
-    def new_copy(self):
+    def new_copy(self, ahead=0):
         copy = self.wired(self.floor.new_copy())
-        copy.signins.clock = copy.signins.agents.clock = copy.signins.store.clock = lambda: self.floor.wall[0]
+        copy.signins.clock = copy.signins.agents.clock = copy.signins.store.clock = lambda: self.floor.wall[0] + ahead
         return copy
 
     def github(self, req, timeout=None):
@@ -173,17 +212,21 @@ class AnHour(Busy):
     """The project is busy (something is delivered every ten seconds), nobody has its page open, and three agents of one
     person ask as fast as they can, by turns "Read again", over three copies."""
 
-    def play(self, seconds=3900, step=3):
-        self.copies = [self.floor.copy, self.new_copy(), self.new_copy()]
+    def play(self, seconds=3900, step=3, clocks=(0, 0, 0), restart=None):
+        """`clocks`: how far each copy's own is from the right one. `restart`: a copy ends, and another begins, after so many questions."""
+        self.copies = [self.new_copy(ahead) for ahead in clocks]
         keys = [self.connect(name) for name in ("One", "Two", "Three")]
         self.charged.clear()
         ends, turn, codes, seen = self.floor.wall[0] + seconds, 0, [], set()
         while self.floor.wall[0] < ends:
+            if restart and turn % restart == restart - 1:
+                at = turn // restart % len(clocks)
+                self.copies[at] = self.new_copy(clocks[at])
             if turn % 3 == 0:
                 for number in range(100, 112):           # (every change moves, every time)
                     self.busy.edit_comment(number, f"words {turn}")
                 self.told(100 + turn % 12)
-            code, said = self.asks(keys[turn % 3], self.copies[turn // 3 % 3], fresh=turn % 2 == 0)
+            code, said = self.asks(keys[turn % 3], self.copies[turn // 3 % len(clocks)], fresh=turn % 2 == 0)
             codes.append(code)
             if code == 200:
                 seen.add(said["as_of"])
@@ -205,6 +248,13 @@ class AnHour(Busy):
 
     def test_without_it(self):
         self.held(*self.play())
+
+    def test_two_hours_with_copies_that_restart_and_whose_clocks_differ_by_minutes(self):
+        codes, seen = self.play(7200, clocks=(0, -60, -120, -180, -240), restart=40)
+        if SAY:
+            sys.__stdout__.write(f"clocks that differ: {self.in_an_hour()} charged in the dearest hour, {len(seen)} readings\n")
+        self.assertLessEqual(self.in_an_hour(), agents.SPEND)
+        self.assertGreater(self.in_an_hour(), agents.READS)      # (it is the share that holds them)
 
 
 class Readings(Busy):
@@ -285,7 +335,10 @@ class Readings(Busy):
         with mock.patch.object(app.status, "gather", goes_on):
             self.asks(self.key, self.copies[0])
         self.assertNotIn("tag", self.mark())
-        self.assertLessEqual(self.in_an_hour(), agents.SPEND)
+        self.assertLessEqual(len(self.charged), agents.READS)      # and a hundred are left, by which others are answered
+        self.assertGreaterEqual(self.copies[0].signins.agents.share(ta.ME).left(), agents.KEEP)
+        for what in ("access", "my-requests"):
+            self.assertEqual(self.look(f"projects/{SHOP}/{what}", self.key, copy=self.copies[1])[0], 200)
 
     def test_just_after_a_persons_reading_none_is_made_for_an_agent(self):
         floor, _ = self.floors_of(self.copies[0])

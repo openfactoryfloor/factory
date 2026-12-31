@@ -533,14 +533,14 @@ class Documents(unittest.TestCase):
 
     def test_this_repository_reviews_its_own_guides_as_the_guide_says(self):
         """The guide says a change only to a guide's text is reviewed here; that is true only while this repository's
-        own factory.yml keeps the published Markdown out of the skip list."""
+        own factory.yml keeps Markdown out of the skip list."""
         from factory import config, risk
         text = (ROOT / "docs" / "DOCUMENTS.md").read_text()
-        self.assertIn("this repository lists its guides and its README under `never_skip`", text)
+        self.assertIn("this repository's own `skip_when_only` names no Markdown", text)
         cfg = config.parse((ROOT / "factory.yml").read_text())
-        for path in ("docs/SETUP.md", "docs/DOCUMENTS.md", "README.md"):
-            self.assertNotEqual(risk.classify([{"filename": path}], cfg)["review"], risk.NONE, f"{path} is published, so a change to it is reviewed")
-        self.assertEqual(risk.classify([{"filename": "examples/README.md"}], cfg)["review"], risk.NONE, "what is not published is still skipped")
+        for path in ("docs/SETUP.md", "docs/DOCUMENTS.md", "README.md", "spec/factory-file.md", "starter/AGENTS.md", "examples/README.md", "examples/factory.yml"):
+            self.assertNotEqual(risk.classify([{"filename": path}], cfg)["review"], risk.NONE, f"a change to {path} is reviewed")
+        self.assertEqual(risk.classify([{"filename": "LICENSE"}], cfg)["review"], risk.NONE, "what the list still names is still skipped")
 
     def test_the_skip_list_the_guide_quotes_is_the_starters(self):
         quoted = re.findall(r"^ *skip_when_only: .*$", (ROOT / "docs" / "DOCUMENTS.md").read_text(), flags=re.M)
@@ -1155,7 +1155,7 @@ class Legal(unittest.TestCase):
                       'press "Your agents", then "Turn off"', "Signing out does not end it", "about a month after its last use",
                       "held in memory for ten minutes", "An agent you connect may take what it reads outside the UK"):
             self.assertIn(words, text)
-        self.assertIn("they use at most a tenth of what GitHub allows you", text)
+        self.assertIn("they use at most a tenth of what GitHub allows you. GitHub's last answers to those questions are held in memory alone, until that running copy of our service ends", text)
         self.assertEqual((agents.MOST, agents.UNUSED, agents.WRONG_SECONDS, agents.SPEND), (182 * 86400, 30 * 86400, 600, 500), "the notice says these: change it first")
 
     def test_the_privacy_notice_says_what_uk_gdpr_needs(self):

@@ -26,7 +26,9 @@ followed. Only there is the real token put in. Whatever a route meant to do, not
 
 WHAT AN ANSWER IS. The same function answers an agent and the page (app.answer), from floors made the same way for the
 same person, so a key never sees more than its person's cookie. The door asks GitHub with the person's own access, and
-its answers are kept five minutes at most, for that agent alone.
+its answers are kept five minutes at most, for that agent alone. Beside that, a running copy remembers what GitHub last
+answered with one person's pass, in memory alone, until an agent asks an hour after it was last wanted, or the copy ends
+(`Agents.answers`). GitHub is asked each time whether that still stands, but for what is finished and cannot change.
 
 A READING AN AGENT ASKED FOR is made without GraphQL, so it can lack what only GraphQL says (which requests a merge
 closed). It is therefore the agents' own: never the reading people are shown, and never in the project's history.
@@ -146,9 +148,13 @@ class Share:
         self.lock, self.held, self.minute, self.taken, self.refused, self.shut = threading.Lock(), 0, 0, 0.0, 0, (0.0, None)
 
     def _lately(self, said) -> list:
-        """What was taken in the last hour, [minute, how many]. It may be used, and answered, some minutes after it was taken: so it counts LATE longer."""
-        now = self.clock()
-        return [[m, n] for m, n in (said or {}).get("spent") or [] if now - 60 * (m + 1) < HOUR + LATE]
+        """What was taken in the last hour, [minute, how many], one row for each minute, in order, though copies' clocks differ
+        a little. It may be used, and answered, some minutes after it was taken: so it counts LATE longer."""
+        now, rows = self.clock(), collections.Counter()
+        for m, n in (said or {}).get("spent") or []:
+            if now - 60 * (m + 1) < HOUR + LATE:
+                rows[m] += n
+        return [[m, rows[m]] for m in sorted(rows)]
 
     def one(self, keep: int = 0) -> None:
         """One question is about to be sent. Spent when there is none left but `keep`."""
@@ -169,8 +175,7 @@ class Share:
                 if got[0] <= 0:
                     first[0] = 60 * (lately[0][0] + 1) + HOUR + LATE
                     return None
-                last = lately.pop()[1] if lately and lately[-1][0] == minute else 0
-                return {"spent": [*lately, [minute, last + got[0]]]}
+                return {"spent": [*lately, [minute, got[0]]]}      # (a second row for a minute is added to the first when next read: `_lately`)
             try:
                 shared.change(self.store, self.key, take, until=now + 2 * HOUR)
             except stores.StoreError:
@@ -198,9 +203,16 @@ class Share:
         """What was taken and not used goes back."""
         with self.lock:
             back, minute, self.held = self.held, self.minute, 0
-            if back:
-                shared.quietly(lambda: shared.change(self.store, self.key, lambda said: {"spent": [one for one in ([m, max(0, n - back) if m == minute else n] for m, n in said.get("spent") or []) if one[1]]} if said else None,
-                                                     until=self.clock() + 2 * HOUR))
+            if not back:
+                return
+
+            def give(said):
+                rows = dict(self._lately(said))
+                if minute not in rows:
+                    return None
+                rows[minute] = max(0, rows[minute] - back)
+                return {"spent": [[m, n] for m, n in rows.items() if n]}
+            shared.quietly(lambda: shared.change(self.store, self.key, give, until=self.clock() + 2 * HOUR))
 
 
 class LookOnly:

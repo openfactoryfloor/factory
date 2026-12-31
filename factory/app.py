@@ -3806,7 +3806,7 @@ def build(argv: list[str] | None = None, sharing: dict | None = None, proxied: b
     parser.add_argument("--github-news", metavar="WHERE", default=os.environ.get("FACTORY_GITHUB_NEWS", ""), help="with --projects store: dynamodb://TABLE, the table where "
                         "the function that takes GitHub's deliveries (factory/github_events.py) marks that something happened, so that an open page shows it sooner "
                         "(docs/SERVERLESS.md; default: GitHub is only asked)")
-    parser.add_argument("--check-often", action="store_true", default=os.environ.get("FACTORY_CHECK_OFTEN", "") == "1", help="with --github-news: let a page in use ask this server "
+    parser.add_argument("--check-often", action="store_true", default=os.environ.get("FACTORY_CHECK_OFTEN", "") == "1", help="with --github-news: let an open page ask this server "
                         "every few seconds whether its project has changed, in place of every half minute")
     parser.add_argument("--not-served-link", metavar="URL", default=os.environ.get("FACTORY_NOT_SERVED_LINK", ""), help="with --projects store: the https address of a page "
                         "that says how to have a project served here, linked from what somebody none of whose projects is served is told (default: no link)")

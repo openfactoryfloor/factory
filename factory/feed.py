@@ -19,6 +19,7 @@ WHAT IS KEPT, in the feed's own table. N is GitHub's number for the repository.
                  told    {kind of delivery: how many}, since the floor last took them
                  minute, hour    [when it began, how many were kept since]
                  missed  when one could not be kept, or null. An item just made says so too: what came before it is not known
+    counted/I    {"taken": [[minute, how many]]}: what the receiver has taken of installation I's share of any hour (FOR_ONE)
     watched/N    {"at": seconds}: when somebody GitHub lets in, who may write, last had the project read here, to the day
 
 A row holds titles, labels, states, usernames, numbers, times, commit ids, branch names, a fork's name and links, and the factory's own
@@ -30,7 +31,7 @@ keeps nothing of another's (`Taking.wants`), and the floor reads nothing and cle
 
 HOW LONG. fields.DAYS after `watched/N`, and a row is written only while that stands. The receiver removes both at once
 when the App or the repository is taken away, and whoever takes a project off the floor removes them with its copy
-(copied.remove). Whoever reads an item checks its end date (store.py): AWS removes what has lapsed days late.
+(copied.remove). `counted/I` names no repository, and ends by itself two hours after it was last written. Whoever reads an item checks its end date (store.py): AWS removes what has lapsed days late.
 
 EVERY ROW IS TREATED AS HOSTILE when it is read, whoever wrote it: what is not exactly of its form is no row, and a feed
 that cannot be read is no feed, never an error.
@@ -76,7 +77,9 @@ LARGEST = 40_000                 # bytes of one `fed/N`: past these nothing is a
 ROW = 4_000                      # bytes of one row
 BODY = 65_536                    # characters of a description: GitHub lets nobody write a longer one, so a longer one is not looked at
 A_MINUTE, AN_HOUR = 60, 600      # deliveries kept for one repository: every one is a write that is paid for
-FOR_ONE = 3_000                  # an hour, for one installation, counted by each copy of the receiver for itself
+FOR_ONE = 3_000                  # in any hour, for one installation, counted here for every copy of the receiver together
+BLOCK = 25                       # of those a copy takes at a time, before it uses them, so that not every delivery is one write more
+HOLD = 60                        # seconds a copy may use what it took: after them the rest goes back
 MOST = 200                       # numbers of one kind needed: past these it is full
 AGAIN = 600                      # seconds: that something could not be kept is written down no more often than this
 MANY_LABELS = 20                 # on one thing: with more, GitHub is asked
@@ -364,19 +367,50 @@ def remove(store, number: int) -> None:
     store.delete(key(number))
 
 
+def _minutes(value, now: float) -> collections.Counter:
+    """{minute: how many} of a share taken in the last hour, each minute until an hour after what was taken in it could be used."""
+    out, pairs = collections.Counter(), _at(value, "taken")
+    for pair in pairs if isinstance(pairs, list) else ():
+        if isinstance(pair, list) and len(pair) == 2 and all(type(n) is int and n > 0 for n in pair) and now - 60 * (pair[0] + 1) < 3600 + HOLD:
+            out[pair[0]] += pair[1]
+    return out
+
+
 class Taking:
     """The receiver's side: which deliveries are kept, for the installations and accounts on both lists and no others."""
 
     def __init__(self, store, installations, accounts, say, keeping: bool = True):
         self.store, self.installations, self.accounts, self.say, self.keeping = store, frozenset(installations), frozenset(accounts), say, keeping
-        self.counted = {}                                # {an installation on the list: [when its hour began, how many]}
+        self.held, self.shut = {}, {}                    # {an installation on the list: [how many this copy still holds, when it took them]}, and until when there are none
 
     def _share(self, installation: int, now: float) -> bool:
-        """Is any of this hour's share left? In this copy's own memory: the receiver is held to two copies."""
-        began, n = self.counted.get(installation, (now, 0))
-        began, n = (began, n) if 0 <= now - began < 3600 else (now, 0)
-        self.counted[installation] = (began, n + 1)
-        return n < FOR_ONE
+        """May one delivery more of this installation be kept? Its share of any hour is counted in the table, for however many copies
+        there are: a copy takes BLOCK of it before it uses any, and what it did not use in HOLD goes back when it next takes. So one
+        that ends in between has used them, and there are never more than FOR_ONE. It raises when the table cannot be asked."""
+        held = self.held.get(installation)
+        if held and held[0] > 0 and 0 <= now - held[1] < HOLD:
+            held[0] -= 1
+            return True
+        if 0 < self.shut.get(installation, 0) - now <= HOLD:      # (just told there is none: the table is not asked at every delivery of a flood)
+            return False
+        back, name = self.held.pop(installation, (0, 0)), f"counted/{installation}"      # (given back once: a write that failed may have been made)
+        for _ in range(TRIES * 2):
+            item = _get(self.store, name)
+            taken = _minutes(item.value if item else None, now)
+            minute = int(back[1] // 60)
+            if back[0] and minute in taken:
+                taken[minute] = max(0, taken[minute] - back[0])
+            got = min(BLOCK, FOR_ONE - sum(taken.values()))
+            if got > 0:
+                taken[int(now // 60)] += got
+            value, until = {"taken": [[m, n] for m, n in sorted(taken.items()) if n]}, now + 2 * 3600
+            if (self.store.put(name, value, until=until) if item is False else self.store.put_new(name, value, until=until) if item is None
+                    else self.store.put_if(name, value, item.version, until=until)) is not None:
+                self.held[installation] = [max(got - 1, 0), now]
+                if got <= 0:
+                    self.shut[installation] = now + HOLD
+                return got > 0
+        raise stores.Unreachable("The store was too busy to take a change.")
 
     def wants(self, event: dict) -> bool:
         """Is anything of this delivery's repository kept: is the feed on, and are both its numbers on their lists?"""
@@ -392,14 +426,15 @@ class Taking:
         said = None
         if not self.wants(event):                        # both of these before anything is made of what it holds
             word = NOT_LISTED
-        elif not self._share(event["installation"]["id"], now):
-            word = INSTALLATION
         else:
-            said = rows(name, event)
-            if said is None or not (said.rows or said.needs):
-                return False
             try:
-                word = leave(self.store, number, said, now)
+                if self._share(event["installation"]["id"], now):
+                    said = rows(name, event)
+                    if said is None or not (said.rows or said.needs):
+                        return False
+                    word = leave(self.store, number, said, now)
+                else:
+                    word = INSTALLATION
             except stores.StoreError:
                 word = DOWN
         self.say(f"feed: {kind}: {word}" + (f" ({len(said.rows)} rows, {sum(map(len, said.needs.values()))} numbers)" if word == KEPT else ""))

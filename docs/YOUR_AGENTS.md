@@ -26,7 +26,7 @@ It cannot ask for work, merge, reject, release or give a go-ahead. When somethin
 
 **What it reads goes to whoever makes it.** If your project is private, that is private work going to them.
 
-**It may use a tenth of your GitHub allowance: 500 questions in any hour**, for all your agents together, however many there are and however often they ask. GitHub gives you 5,000 for everything you do. Past the tenth an agent is told when to ask again, and your own page goes on.
+**It may use a tenth of your GitHub allowance: 500 questions in any hour**, for all your agents together, however many there are and however often they ask. GitHub gives you 5,000 for everything you do. Past the tenth an agent is told when to ask again, and your own page goes on. (From 0.159.0; from 0.159.1 also where the clocks of the floor's copies differ by a few minutes.)
 
 **So what it is told may be older than your page.** It is given the newest reading there is, yours included. When that is old, one is made for it: five minutes after the last at the soonest, and later when the last one was dear. A project too big for the tenth is read for it only when you open its page. It never has the cost worked out: it is given what the page last showed.
 
@@ -87,6 +87,54 @@ No new table, key or permission is needed. Every other `update` goes on as befor
 
 **Off:** `update NAME --agents off`, then the `off all` command it prints. The two routes may stay: they lead to "nothing at that address". To take them off, `aws apigatewayv2 get-routes --api-id API` gives each one's `RouteId`, then `aws apigatewayv2 delete-route --api-id API --route-id ROUTE`.
 
+### The checks, the first time
+
+On a floor that does not matter first, then on your own. `HOST` is the floor's address (`https://…`).
+
+**Before.** The privacy notice people see says what an agent is given. The floor is on 0.159.1 or later. Then keep a copy of the limits, and of nothing else, before step 2:
+
+```
+API=$(aws apigatewayv2 get-apis --query "Items[?Name=='factory-floor-NAME'].ApiId" --output text)
+limits() { aws apigatewayv2 get-stages --api-id $API --query 'Items[].{stage: StageName, auto: AutoDeploy, all: DefaultRouteSettings, routes: RouteSettings}'; }
+limits > before.json
+```
+
+**After step 3**, only the two routes may differ. Anything but `SAME`: stop, and put the limits back.
+
+```
+limits > after.json
+rest() { jq -S '.[] | .routes //= {} | del(.routes["POST /mcp"], .routes["GET /agent/{proxy+}"])' "$1"; }
+[ -n "$(rest before.json)" ] && diff <(rest before.json) <(rest after.json) && echo SAME
+aws apigatewayv2 get-stages --api-id $API --query 'Items[].keys(@)'      # no AccessLogSettings
+```
+
+**After step 4**, `list` says `lets agents in` and no `LOOK AT THIS`. A made-up key is refused, as a header and in the address (401 twice), nothing can be sent to `/agent` (404), and a minute later no key is in the log (0). Without its `--filter-pattern` the last command says more than 0: if not, it is not looking at the right log. Look again once a real agent has asked.
+
+```
+FAKE=off_agent_$(printf 'A%.0s' {1..43})
+curl -s -o /dev/null -w '%{http_code}\n' -H "Authorization: Bearer $FAKE" $HOST/agent/projects
+curl -s -o /dev/null -w '%{http_code}\n' "$HOST/agent/projects?key=$FAKE"
+curl -s -o /dev/null -w '%{http_code}\n' -X POST -H "Authorization: Bearer $FAKE" $HOST/agent/projects
+aws logs filter-log-events --log-group-name /aws/lambda/factory-floor-NAME --start-time $(( ($(date +%s)-900)*1000 )) --filter-pattern '"off_agent_"' --query 'length(events)'
+```
+
+**With a real agent.** Whoever connects it does this alone: nobody else sees the key.
+
+- Held to one organisation, it is told "This server does not answer for that project." of a project in another.
+- After you sign out, it still answers. After **Turn off**, its next question is refused.
+- **The next day**, more than eight hours after it was connected, it still answers: its GitHub access has been renewed by then.
+
+**Off, once, on the floor that does not matter.** This counts the GitHub access kept for agents. While one is connected it says 1 or more: if it says 0, it is not looking at the right table.
+
+```
+aws dynamodb scan --table-name factory-floor-NAME --select COUNT --filter-expression 'contains(#n, :p)' \
+    --expression-attribute-names '{"#n": "name"}' --expression-attribute-values '{":p": {"S": "|agentpass/"}}' --query Count
+```
+
+Then `--agents off`, and the `off all` it prints. The agent gets 404, and the count says 0. Let agents in again: the old key is still refused.
+
+**Before other people's agents**, three more, with a throwaway GitHub account: the next day's answer above; which token GitHub drops past ten in an hour; and that taking the app's access away at GitHub ends in one "connect again".
+
 ### What is kept, and how it is held
 
 | In the store | What it holds |
@@ -107,6 +155,6 @@ No new table, key or permission is needed. Every other `update` goes on as befor
 - **So two things differ from the page.** An agent is told whether there are pictures and given a link, never a picture: which ones the page showed *you* is written down with what you decide, and an agent's look must never pass for yours. And a reading made for an agent lacks what only GraphQL says, so it is kept apart (`agents.reading.json`), never shown to people and never put in the project's history. An agent is given a person's reading when that is the newer.
 - **Connecting is held to three an hour**, and refused when GitHub has already made six tokens for the person in the hour. GitHub drops the oldest past ten, which would sign somebody out. Nothing an agent does begins a trip through GitHub.
 - **An agent may ask 60 times a minute and 1,000 an hour**, and "Read again" once a minute for each project, if [the tenth](#what-it-can-do) allows it. The first two are counted by each copy of the function alone, so with several copies running the true limit is higher; the routes' own limits hold for all.
-- **The tenth is counted in the floor's store, before GitHub is asked**, so it holds for every copy and every agent of that person. Readings leave a hundred of the 500 for the rest. An answer of "not modified" is free, as it is at GitHub. When the store cannot be asked, nothing is asked of GitHub.
+- **The tenth is counted in the floor's store, before GitHub is asked**, so it holds for every copy and every agent of that person. Readings leave a hundred of the 500 for the rest. An answer of "not modified" is free, as it is at GitHub. On a floor that asks an account service for people's roles (`--roles on`), each such question counts as two: an estimate, since GitHub is asked by that service and not by the floor. When the store cannot be asked, nothing is asked of GitHub.
 - **A key and a sign-in in one request are refused**, and so is a request from another website's page.
 - **Turning off a person's last agent** also ends that one token at GitHub, never their permission for the app.

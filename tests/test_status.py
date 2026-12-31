@@ -5,6 +5,8 @@ import json
 import os
 import random
 import re
+import threading
+import time
 import unittest
 import urllib.error
 from unittest import mock
@@ -75,6 +77,23 @@ class ToldHowFar(unittest.TestCase):
         with mock.patch.object(status, "told", side_effect=AssertionError("told")) as told:
             told.side_effect = lambda progress, *said: self.assertIsNone(progress)
             status.gather(self.floor(), config.parse(RULES), 7, NOW)
+
+
+class NothingGoesOnBehindIt(unittest.TestCase):
+    def test_a_reading_that_fails_has_ended_the_reading_of_the_lines_beside_it(self):
+        begun, said = threading.Event(), []
+
+        def lines(*a):
+            begun.set()
+            time.sleep(0.3)
+            said.append("ended")
+
+        def changes(*a, **k):
+            begun.wait(5)
+            raise KeyError("the changes could not be read")
+        with mock.patch.object(status, "release_lines", lines), mock.patch.object(status, "read_changes", changes), self.assertRaises(KeyError):
+            gather(Hub([pull(12)]))
+        self.assertEqual(said, ["ended"])
 
 
 class InShort(unittest.TestCase):

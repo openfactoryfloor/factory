@@ -8,6 +8,7 @@ import subprocess
 import shutil
 import pathlib
 import re
+import shlex
 import sys
 import time
 import unittest
@@ -500,6 +501,21 @@ class Keys(Case):
         self.assertEqual([self.look("projects", key)[0] for key in keys], [401, 401])
         self.assertEqual([self.rows(kind) for kind in ("agent/", "agents/", "agentpass/", "agentsall", "agentspeople")], [{}] * 5)
         self.assertEqual(self.ask("GET", "/api/v1/projects", mine=self.mine)[0], 200)      # and nobody is signed out
+
+    def test_the_guides_count_of_the_access_kept_finds_it_and_finds_none_once_all_are_off(self):
+        guide = (pathlib.Path(__file__).resolve().parent.parent / "docs" / "YOUR_AGENTS.md").read_text(encoding="utf-8")
+        scan = shlex.split(re.search(r"^aws dynamodb scan .*?[^\\]$", guide, re.M | re.S).group(0).replace("\\\n", " "))
+        given = lambda name: scan[scan.index("--" + name) + 1]      # noqa: E731
+        self.assertEqual((given("table-name"), given("filter-expression"), json.loads(given("expression-attribute-names"))),
+                         ("factory-floor-NAME", "contains(#n, :p)", {"#n": "name"}))
+        sought = json.loads(given("expression-attribute-values"))[":p"]["S"]
+        count = lambda: sum(sought in name for name in self.table.items)      # noqa: E731  (each by its whole name, as the table has it)
+        self.assertEqual(count(), 0)
+        self.connect()
+        self.assertEqual((count(), len(self.rows("agentpass/"))), (1, 1))
+        with contextlib.redirect_stdout(io.StringIO()):
+            agents.main(["--hosted", lam.OWN_ADDRESS, "--store", "dynamodb://factory-floor", "off", "all"], {}, make=lambda *a, **k: self.floor.copy.signins.store)
+        self.assertEqual(count(), 0)
 
     def test_the_list_of_people_has_a_ceiling_and_whoever_is_on_it_goes_on(self):
         with mock.patch.object(agents, "PEOPLE", 1):

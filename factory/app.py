@@ -1558,8 +1558,9 @@ class Floors:
         self.reach_count, self.reach_asks, self.reach_going, self.reach_failed, self.reach_failed_why = threading.Lock(), 0, False, None, ""
         # (0.144.0) THE REPOSITORIES LISTING (`available`): `listing_reach` is factory.reach, handed over by SignIns on any
         # floor that signs people in, for the listing alone. `listing_held`: (when it was worked out here, when its data was asked of GitHub, the answer), kept LISTING_SECONDS from the first
-        # in this memory only; `listing_hub`: the fixed list's own hub for it (a listed floor uses the door's, `_reach`).
-        self.listing_reach, self.listing_held, self.listing_hub, self.listing_lock = None, None, None, threading.Lock()
+        # in this memory only; `listing_hub`: the fixed list's own hub for it (a listed floor uses the door's, `_reach`,
+        # but at a return from GitHub this one: `listing_back`, when that was last asked and what GitHub said, or None).
+        self.listing_reach, self.listing_held, self.listing_hub, self.listing_lock, self.listing_back = None, None, None, threading.Lock(), None
         # ROLES (`role`): factory.roles' Roles, handed over by SignIns on a floor given FACTORY_ROLES; None on every other.
         # `listing_numbers`: each account's GitHub number, from the listing's own answer. `roles_held`: {number: (when, the
         # answer)}, this session's alone and in this memory alone, so gone with it at sign-out.
@@ -2000,9 +2001,12 @@ class Floors:
     #   - On a listed floor the door's own ask may also be started by the listing (`_reach`, kept KEPT_SECONDS: the
     #     same ask the projects page starts, no second ask of GitHub, and it can only narrow what the door holds).
     #     It reads the store's list for at most LISTING_CHECKED repositories (one read each; the rest "unchecked").
+    #   - (0.153.0) Just back from GitHub's page for the app (`back`), a listed floor's listing asks with its own hub too,
+    #     since the door's kept ask may be minutes older than what was just given there. The door never sees that answer;
+    #     the listing uses it until the door's own ask is the newer.
     #   - The listing's own client, kept answer and lock are named here, where they are made, and in `renew` alone
     #     (tests/test_reach.py, ListingIsApart).
-    def available(self, again: bool = False) -> dict:
+    def available(self, again: bool = False, back: bool = False) -> dict:
         """{"you": the person's login, "accounts": the accounts the app is installed on that GitHub lists for them,
         "repositories": [{"id": OWNER/REPO as GitHub gives it, "public", "pushed" (when GitHub says it was last pushed to, where it says), "factory": "here" (served here; "project" is
         then its name here), "none" (not served here), "not_listed" (a fixed list's: not on this floor's list) or
@@ -2012,22 +2016,30 @@ class Floors:
         `again` (0.145.1, "Look again"): the kept answer is let go if it is a minute old or more (LISTING_AGAIN_SECONDS),
         so GitHub is asked by this at most once a minute for a person. On a listed floor the door's own ask is reused as
         it always is (kept KEPT_SECONDS): the listing never asks it afresh.
+        `back` (0.153.0): the person is just back from choosing repositories on GitHub, so GitHub is asked now, however
+        new the kept answer is; once in LISTING_AGAIN_SECONDS for a person, and otherwise it is `again`.
         NotFound when this floor does not list (no `listing_reach`); CannotAnswer when GitHub or the list cannot say."""
         if self.listing_reach is None:
             raise NotFound("repositories")
         with self.listing_lock:
-            held = self.listing_held
+            held, asked = self.listing_held, self.listing_back
+            again, back = again or back, back and not (asked is not None and 0 <= self.clock() - asked[0] < LISTING_AGAIN_SECONDS)
             # Both limits are held to when the answer was worked out HERE (held[0]), never to its data's age: on a listed
             # floor the data is the door's own ask, up to KEPT_SECONDS old, and "Look again" must not read the store's
             # list again on every press while it is (scan of #230). The data's age (held[1]) is only what is said.
-            if held is not None and 0 <= self.clock() - held[0] < (LISTING_AGAIN_SECONDS if again else LISTING_SECONDS):
+            if held is not None and not back and 0 <= self.clock() - held[0] < (LISTING_AGAIN_SECONDS if again else LISTING_SECONDS):
                 return {**held[2], "as_of": max(0, int(self.clock() - held[1]))}
             reach = self.listing_reach
-            if self.listed:
+            if self.listed and not back:
                 hint, _ = self._reach()                  # (CannotAnswer passes)
                 candidates, more, accounts, seats = hint.candidates, hint.cut, hint.accounts, hint.installations
                 made = hint.when                         # (as old as the door's own ask it was made from)
+                if asked is not None and asked[1] is not None and asked[0] > made:      # the listing's own ask, at a return from GitHub, is newer
+                    made, found = asked
+                    candidates, more, accounts, seats = found.candidates, found.more, found.accounts, found.installations
             else:
+                if back:
+                    self.listing_back = (self.clock(), None)      # counted whether GitHub answers or not
                 with self.making:                        # (made once, under the lock a renewal takes, so it has the token held now)
                     if self.listing_hub is None:
                         self.listing_hub = reach.UserHub(self.token, opener=Renewing(kept.Keepalive(), self))
@@ -2038,6 +2050,8 @@ class Floors:
                     raise CannotAnswer(str(e)) from e
                 candidates, more, accounts, seats = found.candidates, found.more, found.accounts, found.installations
                 made = self.clock()
+                if back:
+                    self.listing_back = (made, found)
             rows = []
             if self.listed:
                 for n, one in enumerate(candidates):
@@ -2354,8 +2368,9 @@ def answer(projects: Projects, path: str, headers, guide: str = SETUP_GUIDE, off
         if not isinstance(projects, Floors) or projects.listing_reach is None:
             return 404, {"error": "This floor does not list repositories: it signs nobody in."}
         try:
-            again = urllib.parse.parse_qs(query or "").get("again") == ["1"]      # (0.145.1) "Look again", at most once a minute
-            return 200, {**projects.available(again), "guide": guide, **(offers or {})}
+            asked = urllib.parse.parse_qs(query or "")
+            again, back = asked.get("again") == ["1"], asked.get("back") == ["1"]      # (0.145.1) "Look again"; (0.153.0) just back from GitHub: each at most once a minute
+            return 200, {**projects.available(again, back), "guide": guide, **(offers or {})}
         except SignedOut as e:
             return 401, {"error": str(e), "sign_in": True, "ended": e.ended}
         except CannotAnswer as e:

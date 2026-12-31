@@ -3247,12 +3247,17 @@ function hashParts() {
   if (OWNER.test(name)) return {name: "", section: "home", org: name};      // (v0.140.0) #OWNER: the organisation's "All projects"
   const wide = name.split("/");
   if (wide.length === 3 && wide[1] === "-" && wide[2] !== "home" && orgWide(wide[2]) && OWNER.test(wide[0])) return {name: "", section: wide[2], org: wide[0]};      // (0.145.3) #OWNER/-/people
+  if (wide.length === 3 && wide[1] === "-" && wide[2] === "connected" && OWNER.test(wide[0])) return {name: "", section: "home", org: wide[0], back: true};      // (0.153.0) #OWNER/-/connected: just back from GitHub
   const bits = name.split("/"), last = bits.length === 3 && SECTION_IDS.includes(bits[2]) ? bits.pop() : "";
   if (bits.length === 3 && bits[2] === "setup" && FLOOR.test(bits[0] + "/" + bits[1])) return {name: "", section: "", setup: bits[0] + "/" + bits[1]};      // (0.144.0) a repository with no factory: names no project
   name = bits.join("/");
   return {name: FLOOR.test(name) ? name : "", section: last};
 }
 const OWNER = /^[A-Za-z0-9_-][A-Za-z0-9_.-]{0,99}$/;
+// (0.153.0) #OWNER/-/connected: just back from GitHub's page for the app, sent on by the account service. The mark is taken
+// off the address at once, and the person's repositories are asked for afresh as the page opens (askRepositories).
+const backAt = hashParts().back === true ? hashParts().org : "";
+if (backAt) history.replaceState(null, "", "#" + backAt);
 function named() { return hashParts().name; }
 function goToFloor(name) { remember(name); history.replaceState(null, "", "#" + name); location.reload(); }
 function chooserWidth(pick) {
@@ -3391,7 +3396,7 @@ function drawProjectPicker() {
   if (projectChosen()) document.body.classList.remove("no-project"); else document.body.classList.add("no-project");
   const me_ = myLogin(), all = everything();
   const box = document.getElementById("org-box"); box.hidden = false;
-  const connect = connectLink(), foot = me && me.sign_in ? {label: "Connect another organisation", short: "Connect another", href: connect, words: "To connect another, install the factory's GitHub App on it."} : null;
+  const connect = connectLink(here), foot = me && me.sign_in ? {label: "Connect another organisation", short: "Connect another", href: connect, words: "To connect another, install the factory's GitHub App on it."} : null;
   picker(document.getElementById("org-pick"), "Organisation", orgsKnown().map(o => ({id: o, label: o + (me_ && same(o, me_) ? " (you)" : ""),
     badge: o.replace(/[^A-Za-z0-9]/g, "").slice(0, 2).toUpperCase(), count: all.filter(x => x.factory === "open" && same(ownerOf(x.id), o)).reduce((a, x) => a + waitingOf(x.id), 0)})),
     here, o => { org = o; bare = null; goSection("home"); }, "Choose an organisation", {foot});
@@ -3446,11 +3451,14 @@ function orgsKnown() {
   return seen;
 }
 const linkOf = (url, base) => typeof url === "string" && url.startsWith(base) && !/[\s"'<>\\]/.test(url) ? url : null;
-const connectLink = () => linkOf(repos && repos.connect, "https://github.com/apps/");
+// (0.153.0) A trip to GitHub's page for the app comes back to this floor where there is an account service to send it on
+// (GitHub returns everybody there): `state` says that it began here, and on whose page. Without one, the plain address.
+const fromHere = (url, o) => url && linkOf(repos.set_up, "https://") && /^[A-Za-z0-9][A-Za-z0-9-]{0,38}$/.test(o || "") ? url + "?state=floor." + o : url;
+const connectLink = o => fromHere(linkOf(repos && repos.connect, "https://github.com/apps/"), o);
 // An installation's own settings page on GitHub, as the server passed it on: a person's or an organisation's, nothing else.
 const settingsPage = url => typeof url === "string" && /^https:\/\/github\.com\/(?:settings|organizations\/[A-Za-z0-9][A-Za-z0-9-]{0,38}\/settings)\/installations\/[1-9][0-9]{0,15}$/.test(url) ? url : null;
 // (0.145.1) The project picker's last entry: the way to add repositories not shown, as All projects has it (addMore).
-function projectFoot(o) { const more = addMore(o); return more && more.href ? {label: more.label, short: more.label === "Add repositories not shown here" ? "Add repositories" : "", href: more.href, newTab: true} : more && more.words && repos ? {words: more.words} : null; }
+function projectFoot(o) { const more = addMore(o); return more && more.href ? {label: more.label, short: more.label === "Add repositories not shown here" ? "Add repositories" : "", href: more.href, newTab: more.newTab} : more && more.words && repos ? {words: more.words} : null; }
 // (0.145.1, the owner's word) The way to add repositories this floor does not see, for an organisation or the person's
 // own account: to that installation's own settings page on GitHub where it was given selected repositories only
 // ("Add repositories not shown here"), or GitHub's page to install the app where it is not installed ("Connect this
@@ -3458,13 +3466,13 @@ function projectFoot(o) { const more = addMore(o); return more && more.href ? {l
 function addMore(o) {
   if (!repos || !o) return null;
   if (!(repos.accounts || []).some(a => same(a, o))) {
-    const go = connectLink();
-    return go ? {label: "Connect this account", href: go} : {words: "Install the factory's GitHub App on this account."};
+    const go = connectLink(o);
+    return go ? {label: "Connect this account", href: go, newTab: !go.includes("?state=")} : {words: "Install the factory's GitHub App on this account."};
   }
   const seat = (repos.installations || []).find(i => i && typeof i.account === "string" && same(i.account, o));
   if (!seat || seat.selected !== true) return null;
   const where = settingsPage(seat.settings);
-  return where ? {label: "Add repositories not shown here", href: where} : {words: "Add repositories in the app's settings on GitHub."};
+  return where ? {label: "Add repositories not shown here", href: fromHere(where, o), newTab: true} : {words: "Add repositories in the app's settings on GitHub."};
 }
 const setUpLink = id => { const a = linkOf(repos && repos.set_up, "https://"); return a && !/[?#]/.test(a) ? a + "?repository=" + encodeURIComponent(id) : null; };
 const projectChosen = () => !bare && !!project && same(ownerOf(project), orgNow());
@@ -3635,7 +3643,7 @@ async function lookAgain() {
 }
 function askRepositories() {
   if (!(me && me.sign_in && me.signed_in)) return null;
-  reposAsked = api("repositories").then(r => { repos = r && Array.isArray(r.repositories) ? r : null; reposWhy = ""; },
+  reposAsked = api(backAt ? "repositories?back=1" : "repositories").then(r => { repos = r && Array.isArray(r.repositories) ? r : null; reposWhy = ""; if (backAt) lookedAgain = Date.now(); },
     e => { repos = null; reposWhy = e.gone || e.signIn ? "" : String(e.message || e); })
     .then(() => { drawProjectPicker(); if (section === "home" || section === "setup") drawSection(); else if (section === "people" && hasRoles(orgNow())) { drawSection(); askRole(); } });
   return reposAsked;
@@ -4461,7 +4469,7 @@ function sectionHome() {
   // own, and "Look again" beside it, with how old the list is.
   if (repos) {
     const more = addMore(o), row = el("div", "s-more");
-    if (more && more.href) { const a = el("a", "s-go", more.label); a.href = more.href; a.target = "_blank"; a.rel = "noopener noreferrer"; row.append(a); }
+    if (more && more.href) { const a = el("a", "s-go", more.label); a.href = more.href; if (more.newTab) a.target = "_blank"; a.rel = "noopener noreferrer"; row.append(a); }
     else if (more) row.append(el("p", "note", more.words));
     const old = Number.isInteger(repos.as_of) && repos.as_of >= 0 ? repos.as_of : 0, wait = lookedAgain && Date.now() - lookedAgain < LOOK_AGAIN_MS;
     const again = add(smallButton("", false, () => lookAgain()), icon("again"));

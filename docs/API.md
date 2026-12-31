@@ -106,7 +106,7 @@ A hosted server will fill the same two answers from a sign-in with GitHub in pla
 
 ## Every address, on one list
 
-`factory/actions.py` lists every address a floor's own server answers, what it does, and whether it is for looking, asking, deciding, or a person alone. It also lists the one address answered beside a hosted floor by a function of its own: [GitHub's messages](SERVERLESS.md#told-by-github), taken only with GitHub's signature. An account service's own addresses are not on it. The tests hold the page and the server to it, so a new button cannot be added without saying whether a person's own agent may do the same. It is a list only: no agent can sign in to a hosted floor today.
+`factory/actions.py` lists every address a floor's own server answers, what it does, and whether it is for looking, asking, deciding, or a person alone. It also lists the one address answered beside a hosted floor by a function of its own: [GitHub's messages](SERVERLESS.md#told-by-github), taken only with GitHub's signature. An account service's own addresses are not on it. The tests hold the page and the server to it, so a new button cannot be added without saying whether a person's own agent may do the same. On a floor that [lets agents in](YOUR_AGENTS.md), off unless whoever runs it turns it on, an agent is given the looks on it and nothing else.
 
 ## The request door
 

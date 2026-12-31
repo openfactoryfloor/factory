@@ -195,6 +195,8 @@ class SignIns(app.SignIns):
     same places and limits; the handler asks it the same things."""
 
     shared = True                    # said in /me: a restart leaves people signed in
+    LONGEST = app.RENEWED_SECONDS    # the longest a kept record may say it lasts (a pass's is longer: agents.Passes)
+    agents = None                    # agents.Agents, on a floor where a person's own agents may look; None on every other
 
     def __init__(self, client_id: str, project, store, key, address: str, deciding: bool = False, opener=signin.straight, clock=time.time, make=None, let_in: str = "",
                  standing=None, secret: str = "", say=None, places=None, start=None, own_clock=None, later: bool = False, serving=None, listed: bool = False, reaching=None, listing=None, news=None, copies=None):
@@ -551,8 +553,15 @@ class SignIns(app.SignIns):
         self._attach(name, held, mine)
         self._remember(name, held)
         self.usual = (until - began, bool(refresh))
+        self._made(name, held)
         quietly(lambda: self.store.put("usual", {"seconds": until - began, "renewed": bool(refresh)}))
         return True
+
+    def _made(self, name: str, held) -> None:
+        """GitHub has just made a token for this person. Counted where agents may connect (agents.Trips), so that connecting
+        one never uses up the few GitHub makes in an hour. Nothing on any other floor."""
+        if self.agents is not None:
+            quietly(lambda: self.agents.trips.made((held.projects.whoami() or {}).get("id")))
 
     def _session_words(self, name: str, held) -> dict:
         return self._words("session", name, held.began, held.until, "click" if held.web else "code")
@@ -567,7 +576,7 @@ class SignIns(app.SignIns):
         record's own beginning, ending and way of signing in, so those are as they were when it was locked.
         _Spoiled when it will never open, or holds what this app never locked."""
         began, until = said.get("began"), said.get("until")
-        if type(began) is not int or type(until) is not int or not 0 < until - began <= app.RENEWED_SECONDS or said.get("how") not in stay.HOWS:
+        if type(began) is not int or type(until) is not int or not 0 < until - began <= self.LONGEST or said.get("how") not in stay.HOWS:
             raise _Spoiled
         opened = self._unlock(said.get("locked"), self._words("session", name, began, until, said["how"]))
         number = lambda v: v if isinstance(v, (int, float)) and not isinstance(v, bool) else None      # noqa: E731
@@ -658,6 +667,8 @@ class SignIns(app.SignIns):
         """`only`: (a listed floor, for a job left for that one project) a copy that has not seen the session asks
         the door about that project alone (`_arrive`), and whatever cannot be told is _Unsure, not None."""
         only = only if self.listed else None
+        if self.agents is not None and name.startswith("agent-"):      # (a job an agent's question left: a session's name is a hash, and never begins so)
+            return self.agents.floors_for_job(name, only)
         try:
             found = self.store.get("session/" + name)
         except stores.StoreError:
@@ -839,6 +850,7 @@ class SignIns(app.SignIns):
                 held.token, held.refresh, held.tried = pair["token"], pair.get("refresh") if lasts else None, None
                 held.token_until, held.early = (now + lasts if lasts else None), (min(app.RENEW_BEFORE, lasts / 2) if lasts else 0)
                 held.unsaved, held.owner = True, owner   # GitHub has spent the old refresh token: the new pair must reach the store
+                self._made(name, held)
                 if hasattr(held.projects, "renew"):
                     held.projects.renew(pair["token"])
                 return held.token if self._save(name, held) else None
@@ -959,15 +971,17 @@ class SignIns(app.SignIns):
 
     # WHAT IS LEFT TO BE DONE (the Room's jobs, below).
 
-    def _person(self, token: str):
-        """A signed-in person's floors: as app.SignIns makes them, each project's behind its shared Room."""
+    def _person(self, token: str, whoami=None, hub=None, of=None, **more):
+        """A signed-in person's floors: as app.SignIns makes them, each project's behind its shared Room. (The rest is
+        for one of their agents alone, agents.py: how GitHub is asked who they are and about a project, and what each
+        project's floor is, so that an agent's floors are made here as the person's own are.)"""
         own = {"clock": self.own_clock} if self.own_clock else {}
-        mine = self.floors_for(token, door=bool(self.let_in), deciding=self.deciding, **own)
-        hub = lambda name, tok: kept.KeptHub(name, tok, kept.Store(), opener=app.Renewing(kept.Keepalive(), mine))      # noqa: E731
+        mine = self.floors_for(token, door=bool(self.let_in), deciding=self.deciding, **own, **({"whoami": whoami} if whoami else {}))
+        hub = hub or (lambda name, tok: kept.KeptHub(name, tok, kept.Store(), opener=app.Renewing(kept.Keepalive(), mine)))
         # Each project's floor made when first wanted (app.Floors.maker), with the token the person holds then.
         def make(name):
-            floor = Projects({name: mine.token}, deciding=self.deciding, whoami=mine.whoami, hub=hub, histories=lambda name: kept_history.History(),
-                             room=self.rooms.get(name), **own, **self.entry_for(name))
+            floor = (of or Projects)({name: mine.token}, deciding=self.deciding, whoami=mine.whoami, hub=hub, histories=lambda name: kept_history.History(),
+                                     room=self.rooms.get(name), **own, **more, **self.entry_for(name))
             floor.talk_store = self.store                # the conversations (intake.Talks) in the table every copy shares
             if self.listed:                              # (a listed floor makes each floor when it is first wanted, often after the session was
                 floor.session = getattr(mine, "session", None)      # attached to the floors: each is told whose it is as it is made, `_attach`)
@@ -994,7 +1008,7 @@ class SignIns(app.SignIns):
             room = self.rooms.get(project)
             if not isinstance(room, Room):
                 continue
-            for kind in ("reading", "cost"):
+            for kind in ("reading", "cost", *(("agents",) if self.agents is not None else ())):
                 try:
                     if kind in (room.look().get("jobs") or {}):
                         done += self._run_job(room, kind)

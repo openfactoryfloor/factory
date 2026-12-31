@@ -504,6 +504,11 @@ const THEMES = [{"name": "classic", "label": "Classic", "drawing": "factory"}, {
   #star { display: flex; align-items: center; justify-content: space-between; gap: 12px; max-width: 560px; margin: 18px auto 6px; padding: 10px 14px;
     background: var(--card); border: 1px solid var(--rule); border-radius: 10px; font-size: 13px; color: var(--soft); }
   #star p { margin: 0; } #star a { color: var(--accent); } #star button { font-size: 13px; padding: 4px 10px; flex: none; }
+  /* A person's own agents: a window of its own, over whatever is shown, so that no new reading takes a key away unread. */
+  #agents { width: min(560px, calc(100vw - 32px)); max-height: calc(100vh - 48px); overflow: auto; background: var(--card); color: var(--ink); border: 1px solid var(--rule); border-radius: 12px; padding: 20px 24px; }
+  #agents::backdrop { background: rgba(0, 0, 0, .45); } #agents h2 { margin: 0 0 6px; font-size: 18px; } #agents p { margin: 8px 0; } #agents code { display: block; overflow-wrap: anywhere; background: var(--floor); border: 1px solid var(--rule); border-radius: 6px; padding: 8px 10px; margin: 4px 0; }
+  #agents .one { border-top: 1px solid var(--rule); padding: 10px 0; } #agents .line { display: flex; align-items: center; justify-content: space-between; gap: 12px; } #agents .soft { color: var(--soft); font-size: 13px; }
+  #agents input[type="text"] { width: 100%; box-sizing: border-box; margin: 4px 0 10px; } #agents label { display: block; }
   body:not([data-section="floor"]) #star, #star[hidden], #signin:not([hidden]) ~ #star, #nofloor:not([hidden]) ~ #star, #looking:not([hidden]) ~ #star, #notsetup:not([hidden]) ~ #star { display: none; }
 </style>
 </head>
@@ -577,6 +582,7 @@ const THEMES = [{"name": "classic", "label": "Classic", "drawing": "factory"}, {
 <div id="panel"></div>
 <div id="shade" hidden></div>
 <div id="wins"></div>
+<dialog id="agents" aria-labelledby="agents-title"></dialog>
 <aside id="star" class="star" hidden aria-label="A request"><p><a href="https://github.com/openfactoryfloor/factory" target="_blank" rel="noopener noreferrer">★ Star us on GitHub</a></p><button id="star-dismiss" type="button" aria-label="Dismiss">✕</button></aside>
 </div>
 </div>
@@ -3293,6 +3299,7 @@ const briefly = (key, value) => { try { if (value === undefined) { const was = s
 function hashParts() {
   // #OWNER/REPO, or #OWNER/REPO/SECTION: the project, and which of its sections is shown (the floor when none is named).
   let name = ""; try { name = decodeURIComponent(location.hash.slice(1)); } catch (e) { /* not a name */ }
+  if (name === "/agents") return {name: "", section: "", agents: true};      // back from GitHub, to be given an agent's key (no organisation is called this)
   if (OWNER.test(name)) return {name: "", section: "home", org: name};      // (v0.140.0) #OWNER: the organisation's "All projects"
   const wide = name.split("/");
   if (wide.length === 3 && wide[1] === "-" && wide[2] !== "home" && orgWide(wide[2]) && OWNER.test(wide[0])) return {name: "", section: wide[2], org: wide[0]};      // (0.145.3) #OWNER/-/people
@@ -4230,6 +4237,51 @@ function servedLink(said) {
   const a = el("a", null, "Add a project"); a.href = link; a.rel = "noopener noreferrer";
   said.append(" ", a);
 }
+/* ── a person's own agents, where the floor lets them in ─── */
+// Name it, go once through GitHub, and be shown its key, here and only now. The key is in this window and nowhere else.
+function pressed(b, does, said) {
+  b.type = "button";
+  b.addEventListener("click", async () => { b.disabled = true; said.textContent = ""; try { await does(); } catch (e) { said.textContent = String(e.message || e); } b.disabled = false; });
+  return b;
+}
+function copied(text, said) {
+  const code = el("code", null, text), b = el("button", null, "Copy");
+  return [code, pressed(b, async () => {
+    try { await navigator.clipboard.writeText(text); b.textContent = "Copied"; }
+    catch (e) { const all = document.createRange(); all.selectNodeContents(code); getSelection().removeAllRanges(); getSelection().addRange(all); throw new Error("Copy what is marked."); }
+  }, said)];
+}
+function whereItLooks(agent, said) {
+  // The organisations it may look in: every one, only where that box itself is ticked, or those ticked by name. The list
+  // here may be short (not read yet, or cut), so how many are ticked never says "all".
+  const held = agent.organisations, names = [...new Set([...(held || []), ...((repos && repos.accounts) || [])])]; if (!names.length) return null;
+  const box = el("details"), save = el("button", null, "Save");
+  const tick = (words, on) => { const l = el("label"), i = el("input"); i.type = "checkbox"; i.checked = on; add(box, add(l, i, document.createTextNode(" " + words))); return i; };
+  add(box, el("summary", "soft", held ? "Only in " + held.join(", ") : "In all your organisations"));
+  const all = tick("All, and any you join later", !held), ticks = names.map(name => [name, tick(name, !!held && held.includes(name))]);
+  const follow = () => { for (const [, i] of ticks) i.disabled = all.checked; }; all.addEventListener("change", follow); follow();
+  return add(box, pressed(save, async () => {
+    const on = ticks.filter(([, i]) => i.checked).map(([name]) => name); if (!all.checked && !on.length) throw new Error("Choose one, or turn it off.");
+    await send("agents/limit", all.checked ? {id: agent.id, all: true} : {id: agent.id, organisations: on}); await openAgents();
+  }, said));
+}
+function drawAgents(d, list, made) {
+  const said = el("p", "said"), title = el("h2", null, made ? made.label + " can look now" : "Your agents"), close = el("button", null, made ? "Done" : "Close"); said.setAttribute("role", "status"); title.id = "agents-title";
+  pressed(close, async () => { d.close(); d.replaceChildren(); }, said);
+  if (made) return d.replaceChildren(title, el("p", null, "Copy its key. You will not see this again."), ...copied("export FACTORY_AGENT_KEY=" + made.key, said), el("p", null, "Give your agent this address:"), ...copied(made.address, said), said, close);
+  const name = el("input"), label = el("label", null, "Name"), go = el("button", "go", "Connect an agent"); name.type = "text"; name.maxLength = 30; name.id = "agents-name"; name.placeholder = "Claude"; name.autocomplete = "off"; label.htmlFor = name.id;
+  pressed(go, async () => { await send("agents/start", {label: name.value.trim() || name.placeholder, all: true}); location.assign("/signin/agent"); }, said);
+  const rows = list.agents.map(a => { const off = pressed(el("button", null, "Turn off"), async () => { await send("agents/off", {id: a.id}); await openAgents(); }, said); off.setAttribute("aria-label", "Turn off " + a.label);
+    return add(el("div", "one"), add(el("div", "line"), add(el("span"), el("b", null, a.label), el("span", "soft", " Looks only. " + (a.used ? "Last used " + a.used + "." : "Not used yet."))), off), whereItLooks(a, said)); });
+  d.replaceChildren(title, el("p", null, "An agent such as Claude or Codex can look at what you see here. It can change nothing. What it reads goes to whoever makes it."), ...rows, label, name,
+    el("p", "soft", "It goes on when you sign out, for up to six months."), go, said, close);
+}
+async function openAgents() {
+  const d = document.getElementById("agents"); let list, made = null;
+  try { list = await api("agents"); if (list.ready) { made = await send("agents/finish", {}); } }
+  catch (e) { list = list || {agents: []}; drawAgents(d, list, null); d.querySelector(".said").textContent = String(e.message || e); if (!d.open) d.showModal(); return; }
+  drawAgents(d, list, made); if (!d.open) d.showModal();
+}
 async function signOut() { try { await send("sign-out", {}); } catch (e) { /* signed out or not, the page starts afresh */ } location.reload(); }
 document.getElementById("nofloor-out").addEventListener("click", signOut);
 // Loading. From the first paint, every section is where it will be, at about its size; what is still to come waits
@@ -4283,6 +4335,7 @@ startLoading();
     return askToSignIn();
   }
   if (me && me.sign_in) { const out = el("button", null, "Sign out"); out.type = "button"; out.addEventListener("click", signOut); document.getElementById("signout-place").append(out);
+    if (me.agents) { const b = el("button", null, "Your agents"); b.type = "button"; b.addEventListener("click", openAgents); document.getElementById("signout-place").prepend(b); if (hashParts().agents) { history.replaceState(null, "", "/"); openAgents(); } }
     const words = stayWords(me); if (words) { out.title = words; document.getElementById("nofloor-out").title = words; } }
   askRepositories();
   read();

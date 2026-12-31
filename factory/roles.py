@@ -46,7 +46,7 @@ LARGEST = 1000                   # bytes of its answer: it is one word
 FUNCTION = re.compile(r"([A-Za-z0-9_-]{3,58})-roles")
 SPACE = "signup"                 # every name in the service's table begins with this (its own setting, the same for every one)
 TOKEN = re.compile(r"ghu_[A-Za-z0-9_.\-]{16,4092}")
-LOGIN = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}")
+LOGIN = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9_.-]{0,99}")      # an account's name, by the floor's own rule (reach.ACCOUNT; tests/test_roles.py holds them equal)
 
 
 def table_of(function: str) -> str:

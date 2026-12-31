@@ -3416,7 +3416,7 @@ function drawProjectPicker() {
 }
 // Whose projects are shown: the organisation chosen, or the project's owner, or the person's own account. Who is signed in, as the server says.
 const orgNow = () => org || (bare ? bare.split("/")[0] : project ? project.split("/")[0] : myLogin() || ((repos && repos.accounts) || [])[0] || null);
-// (0.147.0) What the person is in the organisation chosen, on a floor whose server has roles, for an account GitHub
+// (0.149.0) What the person is in the organisation chosen, on a floor whose server has roles, for an account GitHub
 // lists for them: read as People and roles is opened, as Requests reads the person's own requests. The server keeps it
 // for minutes; the section draws the last answer at once, and again when this one is here.
 const roleOf = {};
@@ -4533,7 +4533,7 @@ function sectionSetup() {
 // service. A floor that has none says so, offers nothing to press and asks nobody.
 const NOT_HERE = {people: "Not available on this floor. Who can use it is decided by access to the projects on GitHub.",
   billing: "Not available on this floor. There is no plan here to manage."};
-// (0.147.0) On a floor whose server has roles (/me says so), People and roles also says the person's own, as last read
+// (0.149.0) On a floor whose server has roles (/me says so), People and roles also says the person's own, as last read
 // by `askRole`. It only says it.
 const ROLE = {off: "Roles are not used in this organisation.", owner: "You are an owner.", manager: "You are a manager.", member: "You are a member.", none: "You have no role here yet.",
   unknown: "Your role could not be checked just now. Try again shortly."};

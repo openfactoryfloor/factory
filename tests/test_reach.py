@@ -558,7 +558,7 @@ class ListingIsApart(unittest.TestCase):
            "listing_held": {"Floors.__init__", "Floors.available"},
            "listing_lock": {"Floors.__init__", "Floors.available"},
            "listing_reach": {"Floors.__init__", "Floors.available", "SignIns.floors_for", "answer"},
-           # (0.147.0) the accounts' numbers, from the same answer: for saying a person's own role alone, never the door's
+           # (0.149.0) the accounts' numbers, from the same answer: for saying a person's own role alone, never the door's
            "listing_numbers": {"Floors.__init__", "Floors.available", "Floors.role"}}
 
     def where_named(self):

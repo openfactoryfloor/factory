@@ -54,6 +54,18 @@ class Asked(unittest.TestCase):
         self.assertEqual(self.ask(office), "off")
         self.assertEqual((office.asked, self.said), ([], []))
 
+    def test_an_accounts_name_is_any_the_floor_itself_takes(self):
+        """A name with an underscore or a dot is no fault: off with no mark, and the office's answer with one."""
+        self.assertEqual(roles.LOGIN.pattern, reach.ACCOUNT.pattern)
+        for login in ("example_shop", "example.shop", "_example", "a" * 100):
+            self.assertEqual(self.ask(Office(AssertionError("called")), login=login), "off", login)
+        self.marks.put(MARK, {"on": True})
+        for login in ("example_shop", "example.shop"):
+            office = Office({"who": "member"})
+            self.assertEqual(self.ask(office, login=login), "member", login)
+            self.assertEqual(office.asked[0][2]["who"]["login"], login)
+        self.assertEqual(self.said, [])
+
     def test_with_the_mark_whatever_it_holds_the_office_is_asked_once_and_waited_for(self):
         for value, until in (({"on": True}, None), ({}, None), ({"on": False}, None), ({"on": True}, 5)):      # (the last lapsed long ago: still there)
             self.marks.put(MARK, value, until)
@@ -93,7 +105,7 @@ class Asked(unittest.TestCase):
             self.assertEqual(self.ask(office, token), "unknown", token)
         for account in (None, 0, -1, True, str(ORG), float(ORG)):
             self.assertEqual(self.ask(office, account=account), "unknown", account)
-        for login in (None, "", "a/b", "a\n", "-a", "a" * 40):
+        for login in (None, "", "a/b", "a\n", "a b", ".a", "a" * 101):
             self.assertEqual(self.ask(office, login=login), "unknown", login)
         self.assertEqual(office.asked, [])
         self.assertNotIn("MARKED", " ".join(self.said) + repr(roles.Roles("abc-roles", self.marks, "eu-west-2")))

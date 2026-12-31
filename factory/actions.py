@@ -79,6 +79,7 @@ ACTIONS = (
     Action(LOOK, "GET", P + "cost", "What the factory cost.", agent="cost"),
     Action(LOOK, "GET", P + "my-requests", "The person's own requests, and where each stands.", agent="my_requests"),
     Action(LOOK, "GET", P + "my-requests/N/talk", "The conversation about one of them.", agent="read_talk"),
+    Action(LOOK, "GET", P + "changes/N/pictures", "The pictures of one version of a change, before and after.", agent="change_pictures"),
     Action(LOOK, "GET", P + "my-requests/N/pictures", "The pictures of what was built for one of them.", agent="pictures"),
 
     # Asking for work.

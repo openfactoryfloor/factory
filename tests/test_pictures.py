@@ -96,7 +96,7 @@ class OnThePullRequest(unittest.TestCase):
         self.assertIn("They show what it looks like, not that it is right.", text)
         self.assertIn("made by the change's own app", text)
         found = intake.built_words(text)
-        self.assertEqual(found["pictures"], {"run": 123, "name": seen["pictures"]["name"], "files": ["after-1.png", "before-1.png"]})
+        self.assertIs(found["pictures"], True)                         # that there are some, and nothing else from the description
 
 
 def zipped(files: dict) -> bytes:
@@ -108,18 +108,16 @@ def zipped(files: dict) -> bytes:
 
 
 class OnTheRequestPage(unittest.TestCase):
-    ALLOWED = ["before-1.png", "after-1.png"]
-
     def test_the_zip_is_read_strictly(self):
-        good = intake.open_pictures(zipped({"before-1.png": png(), "after-1.png": png()}), self.ALLOWED)
+        good = intake.open_pictures(zipped({"before-1.png": png(), "after-1.png": png()}))
         self.assertEqual([(p["when"], p["n"]) for p in good], [("before", 1), ("after", 1)])
-        for bad in ({"before-1.png": png(), "index.html": b"<script>"}, {"before-1.png": b"<svg/>"}, {"after-2.png": png()},
+        for bad in ({"before-1.png": png(), "index.html": b"<script>"}, {"before-1.png": b"<svg/>"}, {"after-7.png": png()},
                     {"before-1.png": png(extra=b"x" * intake.PICTURE_MOST)}, {f"after-{n}.png": png() for n in range(1, 7)} | {f"before-{n}.png": png() for n in range(1, 8)}):
-            self.assertEqual(intake.open_pictures(zipped(bad), self.ALLOWED + [f"after-{n}.png" for n in range(2, 7)] + [f"before-{n}.png" for n in range(2, 8)] if len(bad) > 6 else self.ALLOWED), [])
-        self.assertEqual(intake.open_pictures(b"not a zip", self.ALLOWED), [])
+            self.assertEqual(intake.open_pictures(zipped(bad)), [])
+        self.assertEqual(intake.open_pictures(b"not a zip"), [])
 
     def test_fetched_by_the_server_with_the_persons_access_its_size_asked_first(self):
-        built = {"pictures": {"run": 7, "name": "factory-pictures-1-" + "a" * 16, "files": self.ALLOWED}}
+        name = "factory-pictures-1-" + "a" * 16
 
         class Hub:
             def __init__(self, size=1000, data=None):
@@ -127,22 +125,21 @@ class OnTheRequestPage(unittest.TestCase):
 
             def get(self, path):
                 self.asked.append(path)
-                return {"artifacts": [{"id": 9, "name": built["pictures"]["name"], "size_in_bytes": self.size, "expired": False}]}
+                return {"artifacts": [{"id": 9, "name": name, "size_in_bytes": self.size, "expired": False}]}
 
             def redirected(self, path, most, seconds=90):
                 self.asked.append(path)
                 return self.data
-        gh = Hub(data=zipped({"before-1.png": png(), "after-1.png": png()}))
-        found = intake.pictures_of(gh, CFG, built)
+        gh = Hub(data=zipped({"before-1.png": png(), "after-1.png": png(extra=b"!")}))
+        found = intake.pictures_said(CFG, intake.fetch_pictures(gh, 7, name))
         self.assertEqual(gh.asked, ["actions/runs/7/artifacts?name=factory-pictures-1-" + "a" * 16 + "&per_page=5", "actions/artifacts/9/zip"])
         self.assertEqual([(p["when"], p["page"]) for p in found["pictures"]], [("before", "/"), ("after", "/")])
         self.assertEqual(base64.b64decode(found["pictures"][0]["png"])[:8], b"\x89PNG\r\n\x1a\n")
         self.assertEqual(found["words"], intake.PICTURES_WORDS)
         large = Hub(size=intake.PICTURES_ZIP_MOST + 1)
-        self.assertIn("larger", intake.pictures_of(large, CFG, built)["why"])
+        self.assertIn("larger", intake.fetch_pictures(large, 7, name))
         self.assertEqual(large.asked[-1][:13], "actions/runs/")                    # never downloaded
-        self.assertIn("No pictures", intake.pictures_of(Hub(), CFG, {})["why"])
-        self.assertIn("could not be fetched", intake.pictures_of(Hub(data=None), CFG, built)["why"])
+        self.assertIn("could not be fetched", intake.fetch_pictures(Hub(data=None), 7, name))
 
 
 class InTheWorkflows(unittest.TestCase):
@@ -177,7 +174,7 @@ class OnlyYourOwn(unittest.TestCase):
             def _built(self, gh, number):
                 raise AssertionError("not asked")
         me = {"id": 1, "login": "alice"}
-        stub = type("S", (), {"_asking": lambda self, project: (Page(), Hub(), CFG, me)})()
+        stub = type("S", (app.Projects,), {"__init__": lambda self: None, "_asking": lambda self, project: (Page(), Hub(), CFG, me)})()
         with self.assertRaises(decide.Refused):
             app.Projects.request_pictures(stub, "example/shop", 5)
         self.assertEqual(Hub.asked, ["issues/5"])
@@ -191,21 +188,21 @@ class TheSecurityScanOfThePictures(unittest.TestCase):
         big = io.BytesIO()
         with zipfile.ZipFile(big, "w", zipfile.ZIP_DEFLATED) as z:
             z.writestr("before-1.png", png(extra=b"\0" * (5 * intake.PICTURE_MOST)))
-        self.assertEqual(intake.open_pictures(big.getvalue(), ["before-1.png"]), [])
+        self.assertEqual(intake.open_pictures(big.getvalue()), [])
         lied = bytearray(big.getvalue())
         at = lied.rfind(b"PK\x01\x02")                                    # the central directory's word on the entry
         lied[at + 24:at + 28] = (1000).to_bytes(4, "little")              # "1,000 bytes unpacked"
-        self.assertEqual(intake.open_pictures(bytes(lied), ["before-1.png"]), [])
+        self.assertEqual(intake.open_pictures(bytes(lied)), [])
         for kind in (zipfile.ZIP_BZIP2, zipfile.ZIP_LZMA):
             odd = io.BytesIO()
             with zipfile.ZipFile(odd, "w", kind) as z:
                 z.writestr("before-1.png", png())
-            self.assertEqual(intake.open_pictures(odd.getvalue(), ["before-1.png"]), [])
+            self.assertEqual(intake.open_pictures(odd.getvalue()), [])
         locked = bytearray(zipped({"before-1.png": png()}))
         at = locked.rfind(b"PK\x01\x02")
         locked[at + 8] |= 0x1                                             # "encrypted"
-        self.assertEqual(intake.open_pictures(bytes(locked), ["before-1.png"]), [])
-        self.assertEqual(intake.open_pictures(b"PK" + b"\0" * (intake.PICTURES_ZIP_MOST + 1), ["before-1.png"]), [])
+        self.assertEqual(intake.open_pictures(bytes(locked)), [])
+        self.assertEqual(intake.open_pictures(b"PK" + b"\0" * (intake.PICTURES_ZIP_MOST + 1)), [])
 
     def test_the_apps_setup_is_held_to_the_same_guard_as_the_checks(self):
         # 2. No default branch's commit told: no setup with the network for the pictures either, and no pictures.
@@ -281,11 +278,8 @@ class TheSecondReview(unittest.TestCase):
         text = "\n".join(builder.picture_words(seen, {"GITHUB_RUN_ID": "5", "GITHUB_REPOSITORY": "example/shop"}))
         self.assertIn("The pictures are the same before and after", text)
         self.assertIn("They show what it looks like, not that it is right.", text)      # the caution stays, always
-        found = intake.built_words(text)["pictures"]
-        self.assertTrue(found["same"])
-        hub = type("H", (), {"get": lambda self, p: {"artifacts": [{"id": 1, "name": found["name"], "size_in_bytes": 10, "expired": False}]},
-                             "redirected": lambda self, p, most, seconds=90: zipped({"before-1.png": png(), "after-1.png": png()})})()
-        self.assertTrue(intake.pictures_of(hub, CFG, {"pictures": found})["words"].startswith(intake.PICTURES_SAME))
+        opened = intake.open_pictures(zipped({"before-1.png": png(), "after-1.png": png()}))
+        self.assertTrue(intake.pictures_said(CFG, opened)["words"].startswith(intake.PICTURES_SAME))      # (the floor works it out from the bytes)
 
     def test_a_round_whose_app_never_answered_has_no_pictures_and_says_so(self):
         home = pathlib.Path(tempfile.mkdtemp())
@@ -297,7 +291,6 @@ class TheSecondReview(unittest.TestCase):
         seen = builder.verdict({**word("passed", "p"), "pictures": {"name": f"factory-pictures-1-{sha}", "files": [], "missing": {"after": "answer"}}}, "p")
         text = "\n".join(builder.picture_words(seen, {"GITHUB_RUN_ID": "5", "GITHUB_REPOSITORY": "example/shop"}))
         self.assertIn("No pictures after the change: the app did not answer at its address.", text)
-        self.assertIn("did not answer", intake.pictures_of(None, CFG, intake.built_words(text))["why"])
 
     def test_two_attempts_on_the_same_patch_name_their_pictures_apart(self):
         names = set()
@@ -309,9 +302,9 @@ class TheSecondReview(unittest.TestCase):
         self.assertEqual(len(names), 2)
 
     def test_the_floor_checks_each_pictures_size_as_well_as_its_header(self):
-        self.assertEqual(intake.open_pictures(zipped({"before-1.png": png(1281, 800)}), ["before-1.png"]), [])
-        self.assertEqual(intake.open_pictures(zipped({"before-1.png": png(1280, 801)}), ["before-1.png"]), [])
-        self.assertEqual(len(intake.open_pictures(zipped({"before-1.png": png(1280, 800)}), ["before-1.png"])), 1)
+        self.assertEqual(intake.open_pictures(zipped({"before-1.png": png(1281, 800)})), [])
+        self.assertEqual(intake.open_pictures(zipped({"before-1.png": png(1280, 801)})), [])
+        self.assertEqual(len(intake.open_pictures(zipped({"before-1.png": png(1280, 800)}))), 1)
 
     def test_two_fetches_at_once_on_the_floor_and_a_repeat_costs_nothing(self):
         from factory import app, decide
@@ -319,6 +312,8 @@ class TheSecondReview(unittest.TestCase):
         body = builder.PICTURES_SAID.format(run=9, name=f"factory-pictures-1-{sha}", files="before-1.png,after-1.png", flags="")
 
         class Hub:
+            repo = "example/shop"
+
             def __init__(self):
                 self.asked = []
 
@@ -326,14 +321,22 @@ class TheSecondReview(unittest.TestCase):
                 self.asked.append(path)
                 if path.startswith("issues/"):
                     return {"number": 5, "user": {"id": 1}}
+                if path == "actions/runs/9":
+                    return {"id": 9, "path": ".github/workflows/factory-builder.yml", "event": "workflow_dispatch", "head_branch": "main",
+                            "repository": {"full_name": "example/shop"}, "head_repository": {"full_name": "example/shop"}}
+                if path == "":
+                    return {"default_branch": "main"}
+                if path.startswith("commits/"):
+                    return [{"context": "factory-builder/pushed", "state": "success", "creator": {"login": "github-actions[bot]", "type": "Bot", "id": 41898282},
+                             "description": builder.PUSHED_WITH.format(run=9, name=f"factory-pictures-1-{sha}")}]
                 return {"artifacts": [{"id": 3, "name": f"factory-pictures-1-{sha}", "size_in_bytes": 10, "expired": False}]}
 
             def redirected(self, path, most, seconds=90):
                 self.asked.append(path)
                 return zipped({"before-1.png": png(), "after-1.png": png()})
         hub = Hub()
-        page = type("P", (), {"_built": lambda self, gh, n: [{"number": 6, "state": "open", "body": body}]})()
-        stub = type("S", (), {"_asking": lambda self, project: (page, hub, CFG, {"id": 1, "login": "alice"})})()
+        page = type("P", (), {"_built": lambda self, gh, n: [{"number": 6, "state": "open", "body": body, "base": {"ref": "main"}, "head": {"sha": "a" * 40}}]})()
+        stub = type("S", (app.Projects,), {"__init__": lambda self: None, "_asking": lambda self, project: (page, hub, CFG, {"id": 1, "login": "alice"})})()
         app.Projects.pictures_kept.clear()
         taken = [app.Projects.PICTURES_AT_ONCE.acquire(blocking=False) for _ in range(2)]
         try:
@@ -348,7 +351,7 @@ class TheSecondReview(unittest.TestCase):
         asked = len(hub.asked)
         again = app.Projects.request_pictures(stub, "example/shop", 5)
         self.assertEqual(first, again)
-        self.assertEqual(len(hub.asked), asked + 1)                   # only whose request it is was asked again
+        self.assertEqual(hub.asked[asked:], ["issues/5", "", f"commits/{'a' * 40}/statuses?per_page=100", "actions/runs/9"])      # whose they are is asked again; the artifact is not
         app.Projects.pictures_kept.clear()
 
 
@@ -389,18 +392,18 @@ class TheFollowUp(unittest.TestCase):
         from factory import app
         app.Projects.pictures_kept.clear()
         app.Projects.pictures_kept.update({("old", i, "n", ()): (-10_000.0, {"pictures": ["big"]}) for i in range(3)})
-        stub = type("S", (), {"_asking": lambda self, project: (type("P", (), {"_built": lambda s, g, n: []})(), type("H", (), {"get": lambda s, p: {"number": 5, "user": {"id": 1}}})(), CFG, {"id": 1, "login": "a"})})()
+        stub = type("S", (app.Projects,), {"__init__": lambda self: None, "_asking": lambda self, project: (type("P", (), {"_built": lambda s, g, n: []})(), type("H", (), {"get": lambda s, p: {"number": 5, "user": {"id": 1}}})(), CFG, {"id": 1, "login": "a"})})()
         app.Projects.request_pictures(stub, "example/shop", 5)
         self.assertEqual(app.Projects.pictures_kept, {})
         self.assertLessEqual(app.Projects.PICTURES_KEPT_MOST, 4)
 
     def test_one_place_for_each_person(self):
         from factory import app, decide
-        stub = type("S", (), {"_asking": lambda self, project: (type("P", (), {"_built": lambda s, g, n: []})(), type("H", (), {"get": lambda s, p: {"number": 5, "user": {"id": 1}}})(), CFG, {"id": 1, "login": "a"})})()
+        stub = type("S", (app.Projects,), {"__init__": lambda self: None, "_asking": lambda self, project: (type("P", (), {"_built": lambda s, g, n: [{"number": 6, "body": builder.PICTURES_SAID.format(run=9, name="factory-pictures-1-" + "b" * 16, files="after-1.png", flags=""), "head": {"sha": "a" * 40}}]})(), type("H", (), {"get": lambda s, p: {"number": 5, "user": {"id": 1}}})(), CFG, {"id": 1, "login": "a"})})()
         app.Projects.pictures_kept.clear()
         app.Projects.pictures_fetching.add(1)
         try:
-            with self.assertRaises(decide.Refused) as said:
+            with mock.patch.object(intake, "pictures_from", lambda *a: (9, "n")), self.assertRaises(decide.Refused) as said:
                 app.Projects.request_pictures(stub, "example/shop", 5)
             self.assertIn("Your other pictures", str(said.exception))
         finally:

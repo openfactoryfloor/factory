@@ -343,6 +343,11 @@ const THEMES = [{"name": "classic", "label": "Classic", "drawing": "factory"}, {
   .s-two .win > div > .k:first-child { display: none; }
   .s-two .win > .note { color: var(--soft); font-size: 13px; margin: 0 0 8px; }
   .s-two .win > .act { margin-top: 0; padding-top: 0; border-top: 0; } .s-two .win > .ask-top p { font-size: 12px; margin: 12px 0 0; }
+  /* pictures of a change: each in a plain grey frame with its caption inside it, so that a drawn button or a drawn "passed" is seen to be in a picture */
+  :is(#wins, #panel) .win .shots { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(260px, 100%), 1fr)); gap: 10px; } :is(#wins, #panel) .win .shots.wait { min-height: 200px; align-content: start; }
+  :is(#wins, #panel) .win .shots > p { grid-column: 1 / -1; margin: 0; }
+  :is(#wins, #panel) .win .shot { margin: 0; padding: 8px; border: 1px solid var(--idle); background: color-mix(in srgb, var(--idle) 22%, var(--card)); border-radius: 0; } :is(#wins, #panel) .win .shot figcaption { font: 600 12px var(--mono); margin: 0 0 6px; }
+  :is(#wins, #panel) .win .shot img { display: block; width: 100%; height: auto; pointer-events: none; }
   :is(#wins, #panel) .win .asked .asked-t { margin: 0 0 2px; } :is(#wins, #panel) .win .asked .asked-t b { font-weight: 600; } :is(#wins, #panel) .win .asked .asked-t .st { margin-left: 4px; vertical-align: 1px; }
   :is(#wins, #panel) .win .asked button.go { background: var(--accent); color: var(--card); border-color: var(--accent); font-weight: 600; }      /* the list's own "Your requests": the column's heading says it */
   .s-card table { border-collapse: collapse; width: 100%; } .s-card th, .s-card td { text-align: left; padding: 9px 8px; border-top: 1px solid var(--rule); vertical-align: middle; }
@@ -758,7 +763,7 @@ function drawer(title, rows, url, list, action, place) {
       first.addEventListener("click", () => {
         d.dataset.deciding = "1";                             // being confirmed: the floor is not read again by itself under it (autoHold)
         box.replaceChildren(el("div", "k", "This will happen"));
-        for (const line of act.confirm) box.append(el("p", null, line));
+        for (const line of [...act.confirm, act.also && act.also()]) if (line) box.append(el("p", null, line));
         const yes = el("button", "go", act.yes), no = el("button", null, "Cancel"); yes.type = no.type = "button";
         let why = null;
         if (act.reason) {
@@ -945,23 +950,18 @@ function showAsk() {
       else if (ck && ck.verdict === "not run") add(row, el("p", "quiet", "Its own check could not be run before it was opened."));
       // Pictures its own check took (0.135.0): fetched by this server with your own GitHub access, never by the
       // browser from GitHub; drawn from their bytes as PNG images only (checked here again), labelled as the change's own.
+      // `shot.told`: the version whose pictures were on the page when the person was told of the note (as in a change's window).
+      const shot = {head: null, none: false, told: null}, tell = () => { shot.told = shot.head; return shot.head ? " " + NOTE_TOLD : ""; };
+      const note = () => shot.told ? {pictures: shot.told} : shot.none ? {pictures: "none"} : {}, noted = back => back.pictures_noted === false ? NOT_NOTED : "";
       if (r.built && r.built.pictures) {
-        const box = el("div", "pictures"), show = el("button", null, "Pictures, before and after");
+        const box = el("div", "shots"), show = el("button", null, "Pictures, before and after");
         show.type = "button";
         show.addEventListener("click", async () => {
           show.disabled = true; box.replaceChildren(el("p", "quiet", "Fetching the pictures…"));
           let got;
           try { got = await api("projects/" + project + "/my-requests/" + r.number + "/pictures"); }
           catch (e) { box.replaceChildren(el("p", "warn", String(e.message || e))); show.disabled = false; return; }
-          box.replaceChildren(el("p", "quiet", got.words || got.why || ""));
-          for (const p of got.pictures || []) {
-            const bytes = Uint8Array.from(atob(p.png), c => c.charCodeAt(0));
-            if (bytes.length < 8 || bytes[0] !== 0x89 || bytes[1] !== 0x50 || bytes[2] !== 0x4e || bytes[3] !== 0x47) continue;      // PNG, or nothing
-            const img = el("img"); img.src = "data:image/png;base64," + p.png;      // (the page's own rules let images in only so)
-            img.style.maxWidth = "100%"; img.style.height = "auto";
-            img.alt = (p.when === "before" ? "Before the change" : "After the change") + (p.page ? ", " + p.page : "");
-            box.append(add(el("figure"), img, el("figcaption", "quiet", img.alt)));
-          }
+          if (drawPictures(box, got) && got.head === r.head) shot.head = r.head; else shot.none = true;
         });
         add(row, show, box);
       }
@@ -976,9 +976,9 @@ function showAsk() {
       if (got.may && r.stage === "ready" && r.pr && /^[0-9a-f]{40}$/.test(r.head || "")) {
         const yes = el("button", "go", "Accept"); yes.type = "button";
         yes.addEventListener("click", async () => {
-          if (yes.dataset.sure !== "yes") { yes.dataset.sure = "yes"; yes.textContent = "Yes, merge it"; saidHere.textContent = "Merge this change (" + r.head.slice(0, 7) + ") into " + (r.base || "the main branch") + ", as you."; return; }
+          if (yes.dataset.sure !== "yes") { yes.dataset.sure = "yes"; yes.textContent = "Yes, merge it"; saidHere.textContent = "Merge this change (" + r.head.slice(0, 7) + ") into " + (r.base || "the main branch") + ", as you." + tell(); return; }
           yes.disabled = true; saidHere.textContent = "Merging…";
-          try { const said = await send("projects/" + project + "/my-requests/" + r.number + "/accept", {head: r.head}); saidHere.textContent = said.said || "Merged. It is done."; read(); }
+          try { const said = await send("projects/" + project + "/my-requests/" + r.number + "/accept", {head: r.head, ...note()}); saidHere.textContent = (said.said || "Merged. It is done.") + noted(said); read(); }
           catch (e) { saidHere.textContent = String(e.message || e); yes.disabled = false; if (/newer version/.test(String(e.message))) read(); }
         });
         acts.append(yes);
@@ -988,11 +988,11 @@ function showAsk() {
         const open = el("button", null, "Send it back…"), box = el("div", "act"), why = el("textarea"), back = el("button", null, "Send back"); open.type = back.type = "button";
         why.rows = 3; why.maxLength = 600; why.setAttribute("aria-label", "What should be changed?"); why.placeholder = "What should be changed?"; box.hidden = true;
         add(box, why, back);
-        open.addEventListener("click", () => { box.hidden = !box.hidden; if (!box.hidden) why.focus(); });
+        open.addEventListener("click", () => { box.hidden = !box.hidden; if (!box.hidden) { saidHere.textContent = tell().trim(); why.focus(); } });
         back.addEventListener("click", async () => {
           if (why.value.trim().length < 3) { saidHere.textContent = "Say what should be changed."; return; }
           back.disabled = true; saidHere.textContent = "Sending it back…";
-          try { const said = await send("projects/" + project + "/my-requests/" + r.number + "/send-back", {reason: why.value, head: r.head}); saidHere.textContent = said.said || "Sent back."; box.hidden = true; read(); }
+          try { const said = await send("projects/" + project + "/my-requests/" + r.number + "/send-back", {reason: why.value, head: r.head, ...note()}); saidHere.textContent = (said.said || "Sent back.") + noted(said); box.hidden = true; read(); }
           catch (e) { saidHere.textContent = String(e.message || e); back.disabled = false; if (/newer version/.test(String(e.message))) read(); }
         });
         add(acts, open, box);
@@ -1139,11 +1139,45 @@ const canWrite = () => !!access && !access.archived && (access.standing === "wri
 const asWho = () => access && access.login ? "@" + access.login : "you";
 document.addEventListener("keydown", e => { if (e.key === "Escape") closeDrawer(); });
 const standLabel = id => ((state && state.stands) || []).find(x => x.id === id)?.label || id;
+// PICTURES of a change (0.135.0), drawn from their bytes as PNG images only (checked here again), under the caution that
+// goes with them always. Nothing in one is read or pressed: it is the change's own drawing. True when any was drawn.
+const NOTE_TOLD = "A note of the pictures is added in your name.", NOT_NOTED = " The note of the pictures was not added.";
+function drawPictures(box, got) {
+  box.classList.remove("wait");
+  box.replaceChildren(el("p", "quiet", got.words || got.why || ""));
+  let any = false;
+  for (const p of got.pictures || []) {
+    const bytes = Uint8Array.from(atob(p.png), c => c.charCodeAt(0));
+    if (bytes.length < 8 || bytes[0] !== 0x89 || bytes[1] !== 0x50 || bytes[2] !== 0x4e || bytes[3] !== 0x47) continue;      // PNG, or nothing
+    const img = el("img"), words = (p.when === "before" ? "Before" : "After") + (p.page ? ", " + p.page : "");
+    img.src = "data:image/png;base64," + p.png;      // (the page's own rules let images in only so)
+    img.alt = "Picture: " + words;
+    box.append(add(el("figure", "shot"), el("figcaption", null, words), img)); any = true;
+  }
+  return any;
+}
+// The pictures of the version in this window, above what may be decided: asked for once, as the window opens, and only
+// for a change the builder built where the factory file asks for pictures. `shot.told` is the version whose pictures
+// were on the page when the person was told that a note of them is added: only that is sent with their decision.
+function showPictures(d, c, shot) {
+  const box = el("div", "shots wait"), before = d.querySelector(".act"), head = el("div", "k", "Pictures");
+  if (before) before.before(head, box); else d.append(head, box);
+  const ask = () => { box.classList.add("wait"); box.replaceChildren(el("p", "quiet", "Fetching the pictures…")); api("projects/" + project + "/changes/" + c.number + "/pictures?head=" + c.head).then(got => {
+    if (!d.isConnected || d.dataset.deciding) { box.remove(); head.remove(); return; }      // nothing moves under a decision being confirmed
+    if (drawPictures(box, got) && got.head === c.head) shot.head = c.head; else shot.none = true;
+  }).catch(e => {
+    const again = el("button", null, "Try again"); again.type = "button"; again.addEventListener("click", ask);
+    box.classList.remove("wait"); box.replaceChildren(el("p", "quiet", String(e.message || e)), add(el("p"), again));
+  }); };
+  ask();
+}
 function openChange(c) {
+  const shot = {head: null, none: false, told: null}, tell = () => { shot.told = shot.head; return shot.head ? NOTE_TOLD : null; };
+  const note = () => shot.told ? {pictures: shot.told} : shot.none ? {pictures: "none"} : {}, noted = back => back && back.pictures_noted === false ? NOT_NOTED : "";
   // A change that has passed everything and waits for a person can be merged from here, when deciding is allowed.
   const tested = (shape.front_door || []).some(st => st.kind === "checks"), waits = c.stands === "ready" && !c.draft && !c.clashes && (!tested || c.tests === "passed"),
     atMerge = !c.draft && (c.stands === "ready" || c.stands === "person");      // come as far as a person's decision
-  drawer(c.title || "Change #" + c.number, [["Change", "#" + c.number + (c.draft ? " (a draft)" : "")], ["Where it stands now", c.clashes ? "Doesn't fit: bring it up to date" : c.stands ? standLabel(c.stands) : c.ended ? "Accepted" : null],
+  const d = drawer(c.title || "Change #" + c.number, [["Change", "#" + c.number + (c.draft ? " (a draft)" : "")], ["Where it stands now", c.clashes ? "Doesn't fit: bring it up to date" : c.stands ? standLabel(c.stands) : c.ended ? "Accepted" : null],
     ["Merging", c.merges_by_itself === true ? "By itself, once its checks pass" : c.merges_by_itself === "person" ? "A person merges it" : c.merges_by_itself === "not_yet" ? "Not set to merge by itself yet" : null], ["For", c.waited],
     ["Tests", c.tests === "failed" ? "Failed: " + (c.tests_failed || []).join(", ") : c.tests === "passed" ? "Passed" : c.stands && (shape.front_door || []).some(st => st.kind === "checks") ? "Not reported yet for this version" : null],
     ["Sent back", c.sent_back ? plural(c.sent_back, "time") + (c.by ? ", last by " + c.by : "") : null], ["The review says", c.in_short, true],
@@ -1152,22 +1186,23 @@ function openChange(c) {
     !mayDecide() || !atMerge ? null : [
       ...(waits ? [{label: "Merge this change", yes: "Yes, merge",
       confirm: ["Change #" + c.number + (c.title ? " “" + short(c.title, 80) + "”" : "") + (c.author ? ", by @" + c.author : "") + " is merged into “" + (shape.branch || "the main branch") + "” on GitHub, as " + asWho() + ({squash: ", squashed into one commit", rebase: ", rebased onto the branch"}[access && access.merge_kind] || "") + ".",
-        "Only the version shown: if it has changed, GitHub refuses."],
-      run: async () => { await send("projects/" + project + "/merge", {change: c.number});
+        "Only the version shown: if it has changed, GitHub refuses."], also: tell,
+      run: async () => { const back = await send("projects/" + project + "/merge", {change: c.number, ...note()});
         watchFor("the merge of #" + c.number, st => !(st.open || []).some(x => x.number === c.number));
-        return "Merged."; }}] : []),
+        return "Merged." + noted(back); }}] : []),
       // A person at the merge point may also say no: send it back to be altered, or reject it outright.
       ...(shape.front_door.some(st => st.kind === "review") && !c.review_skipped ? [{label: "Send back…", plain: true, yes: "Yes, send it back", reason: "What needs changing?",
-      confirm: ["Change #" + c.number + (c.title ? " “" + short(c.title, 80) + "”" : "") + " is sent back. Your reason is posted on GitHub, as " + asWho() + "."],
-      run: async why => { await send("projects/" + project + "/send-back", {change: c.number, reason: why});
+      confirm: ["Change #" + c.number + (c.title ? " “" + short(c.title, 80) + "”" : "") + " is sent back. Your reason is posted on GitHub, as " + asWho() + "."], also: tell,
+      run: async why => { const back = await send("projects/" + project + "/send-back", {change: c.number, reason: why, ...note()});
         watchFor("#" + c.number + " being sent back", st => { const x = (st.open || []).find(y => y.number === c.number); return !x || x.stands === "sent_back"; });
-        return "Sent back."; }}] : []),
+        return "Sent back." + noted(back); }}] : []),
       ...(shape.bin && shape.bin.label ? [{label: "Reject: send to the bin…", plain: true, yes: "Yes, send it to the bin", reason: "Why is this rejected?",
       confirm: ["Change #" + c.number + (c.title ? " “" + short(c.title, 80) + "”" : "") + " is rejected: it gets the label “" + shape.bin.label + "” on GitHub, as " + asWho() + ", and your reason is posted on it.",
         "It waits in the bin until a person takes it out. It is not closed."],
       run: async why => { const said = await send("projects/" + project + "/bin", {change: c.number, reason: why});
         watchFor("#" + c.number + " landing in the bin", st => ((st.hoppers && st.hoppers.bin && st.hoppers.bin.items) || []).some(i => i.change && i.number === c.number) || !(st.open || []).some(x => x.number === c.number));
         return said.note || "In the bin."; }}] : [])], "change|" + c.number);
+  if (d && atMerge && c.item && c.head && shape.builder && shape.builder.show) showPictures(d, c, shot);
 }
 function openRequest(i, where) {
   const waits = where !== "the bin" && i.start === false && !i.building && shape.builder && shape.builder.go;
@@ -4568,6 +4603,9 @@ function sectionFor(s) {
   if (s === "setup") return project ? "floor" : "home";
   return !project && !orgWide(s) && (repos || reposWhy) ? "home" : s;
 }
+// An organisation's page is in the menu when it has something to say or do: People and roles where this floor's server
+// has roles, Plan and billing not yet. Their addresses still open them.
+const inMenu = id => id === "home" || id === "people" && hasRoles(orgNow());
 function listSections() {
   const list = document.getElementById("sections"), w = state ? waitingNow() : {changes: [], releases: []};
   const o = orgNow();
@@ -4575,7 +4613,7 @@ function listSections() {
   const count = id => id === "home" ? everything().filter(x => x.factory === "open" && same(ownerOf(x.id), o)).reduce((a, x) => a + waitingOf(x.id), 0) : (w[id] || []).reduce((a, r) => a + r.n, 0);
   // (v0.140.0) the organisation's own entries under its name, then the project's sections under the project's name,
   // when the project shown is one of that organisation's; (0.144.0) for a repository with no factory, "Set up the factory" alone
-  const shown = bare ? SECTIONS.filter(s => orgWide(s.id) || s.id === "setup") : SECTIONS.filter(s => orgWide(s.id) || (s.id !== "setup" && projectChosen()));
+  const shown = bare ? SECTIONS.filter(s => inMenu(s.id) || s.id === "setup") : SECTIONS.filter(s => inMenu(s.id) || (!orgWide(s.id) && s.id !== "setup" && projectChosen()));
   const heading = words => { const h = el("li", "group", words); h.setAttribute("role", "presentation"); return h; };
   list.replaceChildren(...shown.flatMap(s => { const a = el("a", null, s.id === "setup" && !everything().some(x => x.id === bare && x.factory === "none") ? "Not checked" : s.label), n = count(s.id); a.href = address(s.id); if (s.id === section) a.setAttribute("aria-current", "page");
     if (n) { const b = el("span", "n", String(n)); b.setAttribute("aria-label", plural(n, "thing", "things") + " waiting"); a.append(b); }

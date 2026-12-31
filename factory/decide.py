@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import http.client
 import json
+import re
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -203,10 +204,36 @@ def at_the_merge_point(change: dict) -> dict:
     return change
 
 
-def send_back(gh, cfg: dict, report: dict, number: int, reason, who: str | None, opener=urllib.request.urlopen) -> dict:
+# ── the note of the pictures that were on the page (docs/BUILDER.md, "Pictures of the change") ─────────────────────
+MARKS = re.compile(r"[0-9a-f]{64}")
+MARK_FILE = re.compile(r"(before|after)-[1-6]\.png")
+
+
+def picture_lines(seen: dict | None) -> list[str]:
+    """What a decision's comment says of the pictures that were on the page: each one's name and fingerprint, and the
+    run that keeps them. `seen`: {"run", "marks": [[file, SHA-256], ...]} as the floor itself took them, or None when
+    there were none of the version decided on. NOTHING HERE COMES FROM THE CHANGE: a name, a number and a fingerprint
+    are each held to their form, and every other word is written here. It is no mark of the factory's and reads as none
+    (tests/test_picture_notes.py), and it says what was on the page, never what the person made of it."""
+    if seen is None:
+        return ["No pictures for this version were on the page."]
+    if type(seen.get("run")) is not int or not seen["marks"] or not all(isinstance(f, str) and isinstance(m, str) and MARK_FILE.fullmatch(f) and MARKS.fullmatch(m) for f, m in seen["marks"]):
+        raise ValueError("not a note of pictures")
+    return [f"Pictures of this version on the page, from run {seen['run']}, which keeps them 14 days:",
+            *[f"- `{name}` SHA-256 `{mark}`" for name, mark in seen["marks"][:12]],
+            "", "Made by the change's own app: they show what it looks like, not that it is right."]
+
+
+def note_pictures(gh, number: int, head: str, seen: dict | None, who: str | None, opener=urllib.request.urlopen) -> None:
+    """After a merge is done: one comment, as the person who merged, of the pictures that were on their page."""
+    send(gh, f"issues/{number}/comments", {"body": "\n".join([f"Merged by {'@' + who if who else 'a person'} in the Open Factory Floor app, at {head}.", "", *picture_lines(seen)])}, opener)
+
+
+def send_back(gh, cfg: dict, report: dict, number: int, reason, who: str | None, opener=urllib.request.urlopen, pictures: list[str] | None = None) -> dict:
     """Send change `number` back with the person's reason. One comment: a review record with open findings for
     the version the reading saw, saying plainly that a person sent it back from the app, with their words as its
-    "In short". The review gate and the builder read it as they read any review that found something."""
+    "In short". The review gate and the builder read it as they read any review that found something. `pictures`: the
+    lines of `picture_lines`, at the end of that same comment."""
     if not cfg.get("review"):
         raise Refused("This factory has no review station, so there is nothing that reads a send-back.")
     change, lines = at_the_merge_point(open_change(report, number)), reason_lines(reason)
@@ -218,7 +245,7 @@ def send_back(gh, cfg: dict, report: dict, number: int, reason, who: str | None,
                       f"Sent back by {'@' + who if who else 'a person'}, who looked at this change in the Open Factory Floor app and decided it needs altering before it is merged."
                       + (" They are also its author." if own else ""),
                       "This is that person's decision, recorded so that the factory holds the change. It is not an independent review of the code: nothing here says what was read or tested.",
-                      "", "**In short**", *[f"- {line}" for line in lines]])
+                      "", "**In short**", *[f"- {line}" for line in lines], *(["", *pictures] if pictures else [])])
     send(gh, f"issues/{number}/comments", {"body": body}, opener)
     return {"did": "send-back", "change": number, "head": change["head"]}
 

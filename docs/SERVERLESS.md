@@ -1193,10 +1193,10 @@ The last makes the table, gives the floor's role and the function's leave to get
 |---|---|
 | `whole`, `part` | Whether that reading asked GitHub everything |
 | `told`, `rows`, `missed` | The deliveries since the last reading, how many rows they left, and whether any may be missing: past a limit, or (from 0.160.0) the feed was made anew |
-| `same`, `different` | What the feed says as GitHub does, and what it does not. **`different` should be 0** |
+| `same`, `different` | What the feed says as GitHub does, and what it does not, or lost. **`different` should be 0**: each needs a cause |
 | `asked` | What would not have been shown until GitHub had answered |
-| `later` | What changed on GitHub again before the reading |
-| `behind` | From 0.160.0: GitHub's answer was older than its own delivery |
+| `later` | What changed on GitHub again before the reading, after the last delivery about it |
+| `behind` | From 0.160.0: GitHub's answer was older than its own delivery, by GitHub's own times. What its answer does not list has no time, and is `different` |
 | `untold` | What changed with no delivery to say so |
 | `better` | What would have looked better than GitHub says. **This must be 0** |
 | `saw` | From 0.160.0: what the reading shows to have happened, in the fixed words of `SAW` in `factory/feed.py`. Left out when there is nothing |
@@ -1207,7 +1207,7 @@ The last makes the table, gives the floor's role and the function's leave to get
 aws logs tail /aws/lambda/factory-floor-NAME --since 7d --format short --filter-pattern '"Feed of"' | python3 hosting/feed_count.py
 ```
 
-`--since` and `--until` (`2026-01-31T09:00`) count part of it: deliveries made on purpose are then told apart from ordinary work by when they were made.
+`--since` and `--until` (`2026-01-31T09:00`) count part of it: deliveries made on purpose are then told apart from ordinary work by when they were made. A line is counted only when it is exactly the date and what the floor writes, and once however often it is given. Any other that holds the words `Feed of` is among those that "could not be read". Lines written before 0.160.0 are left out, and it says how many: they were compared in a way that found less.
 
 ## Roles
 

@@ -657,6 +657,9 @@ class Receiver(ev.Endpoint):
         self.fed = store.Memory(lambda: self.at[0])
         self.fed.put(feed.watched(ev.NUMBER), {"at": self.at[0]})
         self.door.feeding = feed.Taking(self.fed, installations, accounts, self.said.append, keeping)
+        self.copies = store.Memory(lambda: self.at[0])
+        self.copies.put(copied.key(ev.NUMBER), {})
+        self.door.forget, self.door.sleep = lambda number: copied.remove(self.copies, number), lambda seconds: None
         self.n = 0
 
     def comes(self, header, event, number=ev.NUMBER, shop=ev.SHOP, installation=ev.OURS):
@@ -743,7 +746,7 @@ class AtTheDoor(unittest.TestCase):
                 floor.n += 1
                 gone = name.startswith("installation") or (name, what["action"]) in (("repository", "transferred"), ("repository", "deleted"))
                 self.assertEqual(floor.send(name, what, n=floor.n), 202)
-                self.assertEqual(floor.there() == [], gone, (name, what["action"]))
+                self.assertEqual((floor.there() == [], not floor.copies.held), (gone, gone), (name, what["action"]))      # its stored copy too
                 if gone:                                 # and nothing that comes late begins it again
                     floor.comes(*change(self.busy, 104, title="Late"))
                     self.assertEqual(floor.there(), [])
@@ -752,6 +755,11 @@ class AtTheDoor(unittest.TestCase):
         with mock.patch.object(floor.fed, "delete", side_effect=store.Unreachable("made up")):
             self.assertEqual(floor.send(*ev.MARKS[-1][:2], n=9), 503)
         self.assertIn(f"moved/{ev.NUMBER}", floor.kept())      # that who may see it changed is said all the same
+        self.assertFalse(floor.copies.held)              # and its copy went, whatever became of the feed
+        floor.copies.put(copied.key(ev.NUMBER), {})
+        with mock.patch.object(floor.copies, "delete", side_effect=store.Unreachable("made up")):
+            self.assertEqual(floor.send(*ev.MARKS[-1][:2], n=9), 503)      # and the other way round
+        self.assertFalse(floor.there())
         self.assertEqual((floor.send(*ev.MARKS[-1][:2], n=9), floor.there()), (202, []))      # sent again, it is taken whole
 
     def test_everything_a_delivery_says_was_taken_away_goes_however_many(self):
@@ -822,6 +830,7 @@ class AtTheDoor(unittest.TestCase):
             said = change(self.busy, 104) if header == "pull_request" else delivery(self.busy, header, action)
             said[1]["repository"].update({"private": private, **more})
             self.assertEqual(floor.comes(*said), 202)
+            self.assertTrue(floor.copies.held)           # (its stored copy is not deleted for that: it was not taken away, and is not used, `of`)
             return floor.there()
         self.assertEqual([sent("public", False), sent("always", True), sent("always", False)], [both] * 3)
         self.assertEqual([sent("public", True), sent("public", None), sent("public", False, visibility="internal"), sent("public", True, "repository", "privatized")], [[]] * 4)
@@ -1117,7 +1126,9 @@ class Loaded(unittest.TestCase):
         self.assertEqual((done.returncode, done.stdout.strip()), (0, "False"), done.stderr)
         for name in ("feed.py", "fields.py", "github_events.py"):
             found = [a.name for n in ast.walk(ast.parse((ROOT / "factory" / name).read_text(encoding="utf-8"))) if isinstance(n, ast.ImportFrom) for a in n.names]
-            self.assertFalse({"copied", "shared", "decide", "intake"} & set(found), name)
+            # The same one use as in tests/test_copied.py (`test_what_hears_from_github_may_delete_a_copy_and_nothing_else`), on the owner's word.
+            self.assertEqual({"copied", "shared", "decide", "intake"} & set(found), {"copied"} if name == "github_events.py" else set(), name)
+            self.assertLessEqual(found.count("copied"), 1)
 
 
 if __name__ == "__main__":

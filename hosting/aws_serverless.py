@@ -206,18 +206,22 @@ COPY_LEAVE = "keep-the-copy"
 # the receiver's one leave each on it, and sets both. `shadow` is refused unless the receiver is this floor's, runs a version
 # that has the feed, and is held to two copies at once (its limits are counted by each copy for itself). Both are given the
 # list of accounts: only their projects have a feed, and a stored copy kept twelve months, whoever else is on the floor. THE RECEIVER'S IMAGE AND ITS COPIES ARE CHANGED BY HAND, by the commands this
-# prints. Off, the receiver stops first and keeps its leave and the table's name, so that what is taken away still goes from it.
+# prints. The receiver is also given the table of stored copies, with leave to DELETE there and nothing more (the owner's word, 31
+# December 2026): GitHub tells it, and nobody else, that a project was taken away. Off, the receiver stops first and keeps its leaves and
+# both tables' names, so that what is taken away still goes from them.
 FEED, FEED_TABLE = "FACTORY_FEED", "FACTORY_GITHUB_FEED"
 SIGN_UPS = "FACTORY_SIGN_UPS"                    # asked for by 0.159.0 and 0.159.1 alone: read by nothing now, and taken off
 FEED_INSTALLATIONS, FEED_ACCOUNTS = "FACTORY_FEED_INSTALLATIONS", "FACTORY_FEED_ACCOUNTS"
-FEED_SINCE, RECEIVER_SINCE = "0.159.2", "0.159.0"      # the floor, once it is given the accounts; the receiver
+FEED_SINCE, RECEIVER_SINCE = "0.159.2", "0.159.3"      # the floor, once it is given the accounts; the receiver, once it deletes the copy of what is taken away
 FEED_LEAVE = "keep-the-feed"                     # on the floor's role and on the receiver's
+FORGET_LEAVE = "forget-a-copy"                   # on the receiver's alone: to delete a stored copy, and nothing else (`forget_leave`)
 RECEIVER_COPIES = 2
+RECEIVER_SECONDS = 60                            # ...and how long one delivery may take it. GitHub stops waiting after ten, and it goes on
 COPY_LASTS = "up to 14 days, or twelve months where its account was on the feed's list"      # factory/fields.py ALONE and DAYS: each copy ends as it was last written
 NUMBERS = re.compile(r"[1-9][0-9]{0,18}(?:,[1-9][0-9]{0,18})*")
 # The receiver's settings, as factory/github_events.py has them. Lambda replaces them whole, so one with any other is refused.
 RECEIVER_SETTINGS = ("FACTORY_HOSTED", "FACTORY_STORE", "FACTORY_GITHUB_NEWS", "FACTORY_GITHUB_APP", "FACTORY_GITHUB_INSTALLATIONS", "FACTORY_GITHUB_SECRET_FROM",
-                     FEED_TABLE, FEED, FEED_INSTALLATIONS, FEED_ACCOUNTS)
+                     FEED_TABLE, FEED, FEED_INSTALLATIONS, FEED_ACCOUNTS, COPY)
 Feeding = collections.namedtuple("Feeding", "on receiver installations accounts")
 # ROLES (`update NAME --roles on --service SERVICE | --roles off`, from 0.154.0: docs/SERVERLESS.md, "Roles"). The floor is
 # told the account service's function for roles (factory/roles.py), and its role gets one leave more: to read that
@@ -489,7 +493,7 @@ def receiver_there(aws: Aws, one: dict, fn: str) -> dict:
     if (config.get("State") or "Active") not in ("Active", "Inactive") or (config.get("LastUpdateStatus") or "Successful") != "Successful":
         raise Stop(f"{fn} is still being changed. Nothing was changed. Try again when it is ready.")
     return {"name": fn, "env": env, "role": (config.get("Role") or "").rsplit("/", 1)[-1], "version": uri.rsplit(":", 1)[-1].removesuffix(SUFFIX),
-            "copies": (found.get("Concurrency") or {}).get("ReservedConcurrentExecutions")}
+            "copies": (found.get("Concurrency") or {}).get("ReservedConcurrentExecutions"), "seconds": config.get("Timeout") or 3}
 
 
 def feed_fits(aws: Aws, one: dict, version: str, feed: Feeding, copied, account: str) -> tuple[dict, str | None]:
@@ -505,11 +509,14 @@ def feed_fits(aws: Aws, one: dict, version: str, feed: Feeding, copied, account:
     if version_of(version) is None or version_of(version) < version_of(FEED_SINCE):
         raise Stop(f"{name} would run version {version}, which takes no list of the feed's accounts: that came with {FEED_SINCE}. Nothing was changed. Give --version {FEED_SINCE} or later as well.")
     if version_of(receiver["version"]) is None or version_of(receiver["version"]) < version_of(RECEIVER_SINCE):
-        raise Stop(f"{feed.receiver} runs version {receiver['version']}, which has no feed: that came with {RECEIVER_SINCE}. Nothing was changed. Move it first: "
+        raise Stop(f"{feed.receiver} runs version {receiver['version']}, which does not delete the stored copy of a project that is taken away: that came with {RECEIVER_SINCE}. Nothing was changed. Move it first: "
                    f"aws lambda update-function-code --function-name {feed.receiver} --image-uri {one['image'].rsplit(':', 1)[0]}:{version}{SUFFIX}")
     if receiver["copies"] != RECEIVER_COPIES:
         raise Stop(f"{feed.receiver} is held to {receiver['copies'] or 'no number of'} copies at once, and the feed's limits are counted by each copy for itself. Nothing was changed. Hold it to {RECEIVER_COPIES} first: "
                    f"aws lambda put-function-concurrency --function-name {feed.receiver} --reserved-concurrent-executions {RECEIVER_COPIES}")
+    if receiver["seconds"] < RECEIVER_SECONDS:
+        raise Stop(f"{feed.receiver} may run for {receiver['seconds']} seconds, and what an account of many projects takes away may take longer to delete. Nothing was changed. Give it {RECEIVER_SECONDS} first: "
+                   f"aws lambda update-function-configuration --function-name {feed.receiver} --timeout {RECEIVER_SECONDS}")
     if not receiver["role"] or receiver["role"] == role_name(name):
         raise Stop(f"{feed.receiver} has no role of its own. Nothing was changed.")
     return receiver, table_there(aws, name, feed_name(name))
@@ -520,9 +527,20 @@ def feed_leave(aws: Aws, role: str, name: str, account: str, region: str) -> Non
         {"Effect": "Allow", "Action": ["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:DeleteItem"], "Resource": f"arn:aws:dynamodb:{region}:{account}:table/{feed_name(name)}"}]}))
 
 
+def forget_leave(aws: Aws, role: str, name: str, account: str, region: str) -> None:
+    """The receiver's leave on the table of stored copies: to delete one by its name, and to be told nothing of what it held.
+    NOT dynamodb:DeleteItem: with that, one whose condition fails is answered with the item whole when that is asked for
+    (ReturnValuesOnConditionCheckFailure), and AWS has no condition key to refuse it. BatchWriteItem takes no condition and
+    answers with nothing it deleted. It could also put, so it may name no attribute but the item's own name: a put of
+    anything a floor could read is refused, and one of the name alone leaves nothing there."""
+    aws("iam", "put-role-policy", "--role-name", role, "--policy-name", FORGET_LEAVE, "--policy-document", json.dumps({"Version": "2012-10-17", "Statement": [
+        {"Effect": "Allow", "Action": "dynamodb:BatchWriteItem", "Resource": f"arn:aws:dynamodb:{region}:{account}:table/{copy_name(name)}",
+         "Condition": {"ForAllValues:StringEquals": {"dynamodb:Attributes": ["name"]}, "Null": {"dynamodb:Attributes": "false"}}}]}))
+
+
 def feed_receiver(aws: Aws, name: str, feed: Feeding, receiver: dict) -> None:
     """Have the receiver keep the feed, or stop. Off, it keeps the table's name: what is taken away still goes from it."""
-    env = {**receiver["env"], **({FEED_TABLE: "dynamodb://" + feed_name(name), FEED: "shadow", FEED_INSTALLATIONS: feed.installations, FEED_ACCOUNTS: feed.accounts} if feed.on else {FEED: "off"})}
+    env = {**receiver["env"], **({FEED_TABLE: "dynamodb://" + feed_name(name), FEED: "shadow", FEED_INSTALLATIONS: feed.installations, FEED_ACCOUNTS: feed.accounts, COPY: "dynamodb://" + copy_name(name)} if feed.on else {FEED: "off"})}
     if env != receiver["env"] and (feed.on or FEED in receiver["env"]):
         aws("lambda", "update-function-configuration", "--function-name", receiver["name"], "--environment", json.dumps({"Variables": env}))
 
@@ -1835,6 +1853,7 @@ def update(aws: Aws, names: list[str], everything: bool, version: str | None, de
             ensure_table(aws, name, feeding[1], feed_name(name))
             for whose in (role, feeding[0]["role"]):
                 feed_leave(aws, whose, name, account, region)
+            forget_leave(aws, feeding[0]["role"], name, account, region)
         elif feed is not KEEP:                           # the receiver first: nothing more is kept from here on
             feed_receiver(aws, name, feed, feeding[0])
         if roles is not KEEP and roles is not None:      # the leave before the setting, as above

@@ -358,7 +358,7 @@ class OnlyWhereItSays(unittest.TestCase):
                 if isinstance(child, ast.ImportFrom) and child.level == 1:
                     loads.update({path.name} if "news" in {a.name for a in child.names} | {child.module} else ())
                     feeds.update({(path.name, where)} if "feed" in {a.name for a in child.names} | {child.module} else ())
-                if isinstance(child, ast.Attribute) and child.attr in ("feed", "fed", "against", "feeding", "compare"):
+                if isinstance(child, ast.Attribute) and child.attr in ("feed", "fed", "against", "feeding", "compare", "shown", "asks", "young", "dropped", "draw"):
                     fed.add((path.name, where, child.attr))
                 if isinstance(child, ast.Attribute) and child.attr in ("news", "_marks", "_ask_again"):
                     reads.add((path.name, where, child.attr))
@@ -384,6 +384,9 @@ class OnlyWhereItSays(unittest.TestCase):
             ("copied.py", "__init__", "feed"), ("copied.py", "write", "feed"),      # (`write`: only whether there is one, for how long the copy is kept)
             ("copied.py", "fed", "feed"), ("copied.py", "against", "feed"), ("copied.py", "against", "against"),
             ("shared.py", "page_reading", "fed"), ("shared.py", "page_reading", "against"),             # the page's reading: what there is, and the line for the log
+            # (0.160.2, `on`) What the page is drawn with before GitHub is asked, and what GitHub is then asked: the page's reading, and nothing else.
+            ("shared.py", "page_reading", "draw"), ("shared.py", "page_reading", "shown"), ("shared.py", "page_reading", "asks"), ("shared.py", "page_reading", "dropped"), ("shared.py", "page_reading", "young"),
+            ("copied.py", "ask_again", "asks"), ("copied.py", "_request", "asks"), ("builder.py", "with_failed_output", "shown"),      # (others of the same names: Touched.asks, and what a check printed)
             ("shared.py", "__init__", "compare"), ("shared.py", "page_reading", "compare"), ("shared.py", "_run_job", "compare")})      # which is written once the reading is done
 
     def test_what_is_kept_of_a_delivery_is_these_fields_and_no_others(self):

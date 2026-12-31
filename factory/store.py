@@ -207,6 +207,10 @@ class Memory:
             self.held.pop(key, None)
             return True
 
+    def wipe(self, keys: list) -> None:
+        for key in keys:
+            self.delete(key)
+
     def count(self, key: str, by: int = 1, until=None) -> int:
         _fair(key)
         with self.lock:
@@ -278,6 +282,13 @@ def delete_item(table: str, name: str, condition: str = "", names: dict | None =
     return body
 
 
+def wipe_items(table: str, names: list) -> dict:
+    """BatchWriteItem, for deleting alone: gone, whatever was there. AWS takes no condition with it and answers with nothing of
+    what it deleted, so it can neither say nor be asked what an item held. (DeleteItem can: one whose condition fails may be
+    answered with the item whole, `ReturnValuesOnConditionCheckFailure`, and no policy can refuse that.)"""
+    return {"RequestItems": {table: [{"DeleteRequest": {"Key": {"name": _s(name)}}} for name in names]}}
+
+
 def add_to_count(table: str, name: str, by: int, until, now: int) -> dict:
     """UpdateItem: add `by` to the counter in one step and answer what it is now. It makes the counter when there
     is none. `until` is set by the first count that names one, and never moved after. Refused (the condition) when the counter has lapsed:
@@ -301,6 +312,8 @@ THAT_VERSION = "#version = :was AND (attribute_not_exists(#until) OR #until > :n
 FREE_OR_MINE = "attribute_not_exists(#name) OR #until <= :now OR #owner = :me"                    # lease
 MINE = "#owner = :me"                                                                             # release
 
+WIPED = 25                       # items one BatchWriteItem may name, as AWS has it
+
 
 class Dynamo:
     """The store in one DynamoDB table. `space` is put before every name, so that several servers can share one
@@ -318,7 +331,7 @@ class Dynamo:
 
     def _ask(self, target: str, body: dict) -> dict:
         """THE REQUEST, whole: one signed POST to DynamoDB in the table's region. `target` is GetItem, PutItem,
-        UpdateItem or DeleteItem. _Clash when DynamoDB says the condition did not hold."""
+        UpdateItem, DeleteItem or BatchWriteItem. _Clash when DynamoDB says the condition did not hold."""
         host, sent = f"dynamodb.{self.region}.amazonaws.com", json.dumps(body).encode("utf-8")
         try:
             headers = keep.sign("POST", host, "/", {"content-type": "application/x-amz-json-1.0", "x-amz-target": "DynamoDB_20120810." + target},
@@ -421,6 +434,14 @@ class Dynamo:
         except _Clash:
             return False
         return True
+
+    def wipe(self, keys: list) -> None:
+        """Delete these (WIPED at most, each once), for a role that may do no more than that (`wipe_items`)."""
+        for key in keys:
+            _fair(key)
+        left = self._ask("BatchWriteItem", wipe_items(self.table, [self._name(key) for key in keys])).get("UnprocessedItems")
+        if left:                                         # AWS leaves some for another time when it is busy: whoever asked asks again
+            raise Unreachable("The store did not delete all it was asked to.")
 
     def count(self, key: str, by: int = 1, until=None) -> int:
         _fair(key)

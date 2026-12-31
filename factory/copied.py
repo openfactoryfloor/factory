@@ -434,6 +434,15 @@ class Copies:
         return self.feed.against(seen, held, at, asked, whole)
 
 
+def wipe(store, numbers: list) -> None:
+    """Delete these repositories' copies, some at a time, by a request that can neither look at one nor be told of it (store.wipe):
+    for what may do no more than that. Every one is tried; it raises when any could not be."""
+    parts = [[key(n) for n in numbers[i:i + stores.WIPED]] for i in range(0, len(numbers), stores.WIPED)]
+    with concurrent.futures.ThreadPoolExecutor(8) as several:
+        for one in [several.submit(store.wipe, part) for part in parts]:
+            one.result()                                 # (leaving the block waits for the rest)
+
+
 def remove(store, number: int, feed=None) -> None:
     """Remove everything kept of a repository: its copy, and with `feed` (the feed's table) what is there. Its project has been
     taken off the floor (served.py). `store` may be None: then only the feed's."""

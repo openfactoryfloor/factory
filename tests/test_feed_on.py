@@ -347,6 +347,21 @@ class MoreThanAMinutesShare(unittest.TestCase):
         self.assertEqual(next(one["tests"] for one in report["open"] if one["number"] == self.READY), "failed")
         self.assertEqual((report["partial"], report["reading"]), (True, True))      # the rest was not asked: it is said
 
+    def test_of_ready_changes_sixty_numbers_in_a_reading_and_the_rest_the_next(self):
+        """Two for each of thirty: a flood about ready changes has GitHub asked no more than that, and nothing is merged from the page meanwhile."""
+        ready = {"open": [{"number": n, "head": f"{n:040x}", "stands": "ready"} for n in range(1, 41)] + [{"number": 90, "head": "a" * 40, "stands": "waiting"}]}
+        when = lambda n: 10 ** 15 + n      # noqa: E731
+        fed = feed.Fed(OF, [], {"changes": [[n, when(n)] for n in range(1, 41)] + [[90, when(999)]], "commits": [[f"{n:040x}", when(n)] for n in range(1, 41)]}, {}, None)
+        none, now = {"changes": frozenset(), "commits": frozenset(), "runs": frozenset()}, 10 ** 9 + 5.0
+        seen = feed.Seen(1, fed, now, None, True, [now, 0], set())
+        asked = seen.asks(none, ready)
+        self.assertEqual(asked, {"changes": frozenset(range(11, 41)), "commits": frozenset(f"{n:040x}" for n in range(11, 41)), "runs": frozenset()})      # the newest thirty
+        self.assertEqual(seen.dropped, {("changes", n) for n in (*range(1, 11), 90)} | {("commits", f"{n:040x}") for n in range(1, 11)})      # said on the page (`partial`), and kept
+        left = fed._replace(needs={what: [pair for pair in pairs if (what, pair[0]) in seen.dropped] for what, pairs in fed.needs.items()})
+        again = feed.Seen(1, left, now + 21, None, True, seen.share, set())
+        self.assertEqual({what: len(numbers) for what, numbers in again.asks(none, ready).items()}, {"changes": 10, "commits": 10, "runs": 0})
+        self.assertEqual(again.dropped, {("changes", 90)})      # the minute's share is used up, and it is not ready
+
     def test_even_when_the_minutes_share_is_used_up(self):
         floor = On()
         self.flood(floor, 40)
@@ -563,6 +578,9 @@ class Proven(unittest.TestCase):
             self.assertIn(f" doubts={doubts} explained=0 ", said)
             self.assertEqual(feed.short_of(said), ["explained"])
             self.assertEqual(feed.short_of(said.replace("explained=0", f"explained={doubts}")), [])
+        late = [f"2026-03-15T00:0{k}:00 " + feed.line(1, fed, {"behind": {"changes": 1}}, 0, False, None, {104}) for k in (0, 2)]
+        self.assertIn(" doubts=1 explained=0 ", feed_count.proof(feed_count.total(lines + late)))      # one that goes on being behind
+        self.assertIn(" doubts=0 explained=0 ", feed_count.proof(feed_count.total(lines + late[:1])))
         self.assertEqual(short(lines + [wrong.replace("better 0", "better 1").replace("different 2 (changes 2)", "different 0")]), ["better"])
         self.assertEqual(short(lines[:99]), ["lines"])
         self.assertIn("hours", short(lines[:40]))

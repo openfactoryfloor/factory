@@ -27,7 +27,7 @@ BEFORE = re.compile(r"([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(?:
 NUMBER = r"(?:0|[1-9][0-9]{0,8})"
 COUNTED = rf"({NUMBER})(?: \(([a-z ]+ [0-9]+(?:, [a-z ]+ [0-9]+)*)\))?"
 LINE = re.compile(rf"Feed of ([1-9][0-9]{{0,17}}), (whole|part): told {COUNTED}, rows ({NUMBER}), missed ([01]); " + ", ".join(f"{name} {COUNTED}" for name in OUTCOMES).replace(f"behind {COUNTED}, ", f"(?:(behind) {COUNTED}, )?")
-                  + rf"; better ({NUMBER})(?:; saw ([a-z0-9, ]+))?\.( It could not be taken out, and is folded again\.)?")
+                  + rf"; better ({NUMBER})(?:; behind ([1-9][0-9]{{0,8}}(?:, [1-9][0-9]{{0,8}})*))?(?:; saw ([a-z0-9, ]+))?\.( It could not be taken out, and is folded again\.)?")
 FAILED = re.compile(r"Feed of [1-9][0-9]{0,17}: could not be compared \([A-Za-z_][A-Za-z0-9_]{0,99}\)\.")
 
 
@@ -49,14 +49,15 @@ def read(line: str) -> dict | None:
     if found is None:
         return None
     number, whole, *told, rows, missed = found.groups()[:6]
-    *rest, better, saw, again = found.groups()[6:]
+    *rest, better, late, saw, again = found.groups()[6:]
     old = rest[6] is None                                # (`behind` is not there)
     counts = {name: rest[2 * k + (k >= 3):][:2] for k, name in enumerate(OUTCOMES)}
     told, saw, by = pairs(told[1], KINDS, told[0]), pairs(saw, SAW), {name: pairs(parts, PLACES, n) for name, (n, parts) in counts.items() if n is not None}
-    if told is None or saw is None or None in by.values() or old and saw:
+    late = [int(n) for n in late.split(", ")] if late else []
+    if told is None or saw is None or None in by.values() or old and (saw or late) or late != sorted(set(late)) or bool(late) != bool(by.get("behind")):
         return None
     return {"project": number, "whole": whole == "whole", "told": told, "rows": int(rows), "missed": int(missed), "by": {name: {"all": sum(of.values()), **of} for name, of in by.items()},
-            "better": int(better), "saw": saw, "again": bool(again), "old": old}
+            "better": int(better), "saw": saw, "again": bool(again), "old": old, "late": late}
 
 
 def dated(line: str) -> tuple[str, str]:
@@ -70,7 +71,7 @@ def dated(line: str) -> tuple[str, str]:
 
 def total(lines, since: str = "", until: str = "") -> dict:
     out = {"lines": 0, "whole": 0, "with deliveries": 0, "missed": 0, "better": 0, "folded again": 0, "failed": 0, "not read": 0, "twice": 0, "old": 0, "first": None, "last": None,
-           "projects": set(), "told": collections.Counter(), "by": {name: collections.Counter() for name in OUTCOMES}, "saw": collections.Counter()}
+           "projects": set(), "late": {}, "told": collections.Counter(), "by": {name: collections.Counter() for name in OUTCOMES}, "saw": collections.Counter()}
     before = set()
     for line in lines:
         line = line.rstrip("\r\n")
@@ -102,10 +103,19 @@ def total(lines, since: str = "", until: str = "") -> dict:
         out["projects"].add(one["project"])
         out["told"].update(one["told"])
         out["saw"].update(one["saw"])
+        for n in one["late"]:
+            out["late"].setdefault((one["project"], n), []).append(when)
         for name, found in one["by"].items():
             out["by"][name].update(found)
         out["first"], out["last"] = min(out["first"] or when, when), max(out["last"] or when, when)
     return out
+
+
+def repeats(found: dict) -> list[tuple]:
+    """[(project, number, first, last)] of what was `behind` in two readings more than a minute apart: GitHub's lag is
+    seconds, so each needs a cause as a `different` does."""
+    far = lambda whens: (datetime.datetime.fromisoformat(max(whens)) - datetime.datetime.fromisoformat(min(whens))).total_seconds() > 60      # noqa: E731
+    return [(*of, min(whens), max(whens)) for of, whens in sorted(found["late"].items(), key=lambda one: (int(one[0][0]), one[0][1])) if far(whens)]
 
 
 def words(found: dict) -> str:
@@ -113,6 +123,7 @@ def words(found: dict) -> str:
            f"deliveries compared: {sum(found['told'].values())}", *(f"  {kind}: {found['told'][kind]}" for kind in KINDS), "outcomes, in answers:"]
     out += [f"  {name}: {by['all']}" + (f" ({', '.join(f'{place} {by[place]}' for place in PLACES if by[place])})" if by["all"] else "") for name, by in found["by"].items()]
     out += [f"better: {found['better']}", f"missed: {found['missed']}", f"folded again: {found['folded again']}", f"could not be compared: {found['failed']}", f"lines that could not be read: {found['not read']}",
+            f"behind in two readings more than a minute apart: {len(repeats(found))}", *(f"  number {n} of project {project}: {first} to {last}" for project, n, first, last in repeats(found)),
             f"lines given twice, counted once: {found['twice']}", f"lines of before 0.160.0, left out: {found['old']} (they count another way: what is `behind` was `different`, and less was found)",
             "seen:", *(f"  {word}: {found['saw'][word]}" for word in SAW),
             "not in these lines: a project renamed, made private, or taken away and put back; and a delivery sent again within a day (GitHub gives it the same number, and it is dropped before the feed: the receiver's log says so)"]
@@ -121,9 +132,9 @@ def words(found: dict) -> str:
 
 def proof(found: dict) -> str:
     """What FACTORY_FEED_PROOF is given (feed.short_of). `doubts`: what needs a cause written down and read, each `different`,
-    each line with `missed`, and each that could not be compared or read. Whoever has read the causes writes as many after
+    each line with `missed`, each that could not be compared or read, and each number `behind` in two readings a minute apart. Whoever has read the causes writes as many after
     `explained`: this says 0, and never anything else."""
-    doubts = found["by"]["different"]["all"] + found["missed"] + found["failed"] + found["not read"]
+    doubts = found["by"]["different"]["all"] + found["missed"] + found["failed"] + found["not read"] + len(repeats(found))
     hours = 0
     if found["first"]:
         hours = int((datetime.datetime.fromisoformat(found["last"]) - datetime.datetime.fromisoformat(found["first"])).total_seconds() // 3600)

@@ -672,11 +672,11 @@ def better(ours, theirs) -> bool:
                 _at(ours, "head", "sha") != _at(theirs, "head", "sha")))
 
 
-def compare(folded: Folded, asked: dict, read_at: float, said_at: dict | None = None, held: dict | None = None) -> tuple[dict, int]:
+def compare(folded: Folded, asked: dict, read_at: float, said_at: dict | None = None, held: dict | None = None, behind: set | None = None) -> tuple[dict, int]:
     """({outcome: {what of: how many answers}}, how many things would have looked better than GitHub says). `asked`: the
     answers GitHub gave after the feed was read, {question: [tag, text]}. An answer the feed did not change, and GitHub
     did not either, is not counted. `said_at`: the newest time a row gives for each change and request, by its number.
-    `held`: the copy's answers before the fold.
+    `held`: the copy's answers before the fold. `behind`, when given, is filled with the numbers of what was behind.
     Each of the others is one of:
 
         same         what the feed made is what GitHub says
@@ -722,6 +722,8 @@ def compare(folded: Folded, asked: dict, read_at: float, said_at: dict | None = 
                     verdicts.append(WRONG)               # it was there, GitHub has it as it was, and the feed lost it
                 else:
                     verdicts.append(LATER if at(row) >= late else UNTOLD if at(row) > at(mine) else WRONG)
+                if verdicts[-1] == BEHIND and behind is not None:
+                    behind.add(n or _at(mine, "number"))
                 looked += verdicts[-1] in (WRONG, BEHIND) and place_of(path) in WORK and better(mine, row)
             if verdicts == [SAME] and path.partition("?")[0] in ("pulls", "issues"):      # the same rows: in the same order too?
                 order = Listed(path).order
@@ -765,12 +767,17 @@ def saw(fed: Fed, held: dict, at: float, asked: dict, read_at: float) -> dict:
     return {word: out[word] for word in SAW if out[word]}
 
 
-def line(number: int, fed: Fed, found: dict, looked: int, whole: bool, seen: dict | None = None) -> str:
-    """The comparison in one line for the log: fixed words and numbers, and nothing else of anything."""
+BEHIND_SAID = 30                 # numbers of what was behind, at most, in one line
+
+
+def line(number: int, fed: Fed, found: dict, looked: int, whole: bool, seen: dict | None = None, behind=()) -> str:
+    """The comparison in one line for the log: fixed words and numbers, and nothing else of anything. `behind`: the changes and
+    requests that were, by GitHub's numbers for them, so that one that goes on being so is seen (hosting/feed_count.py)."""
     def counted(of):
         return f"{sum(of.values())}" + (f" ({', '.join(f'{name} {n}' for name, n in sorted(of.items()))})" if of else "")
     return f"Feed of {number}, {'whole' if whole else 'part'}: told {counted(fed.told)}, rows {len(fed.rows)}, missed {int(fed.missed is not None)}; " \
         + ", ".join(f"{outcome} {counted(found.get(outcome, {}))}" for outcome in OUTCOMES) + f"; better {looked}" \
+        + (f"; behind {', '.join(str(n) for n in sorted(behind)[:BEHIND_SAID])}" if behind else "") \
         + (f"; saw {', '.join(f'{word} {n}' for word, n in seen.items())}" if seen else "") + "."
 
 
@@ -811,8 +818,9 @@ def shown(answers: dict, at: float, fed: Fed, known: frozenset) -> dict:
     return {path: folded.answers[path] for path in folded.patched}
 
 
+READY = 60                       # numbers about changes shown as ready that one reading asks, over ASKS: two for each of thirty
 SECOND_LOOK = 20                 # seconds: GitHub's answer about what carries no time of its own (a status, a check, a comment) counts as knowing of a delivery once it was asked this long after
-ASKS = 30                        # numbers one project's deliveries may have GitHub asked about in a minute [S7], but for what is shown as ready, which is always asked; the rest are kept for the next reading (`Seen.dropped`)
+ASKS = 30                        # numbers one project's deliveries may have GitHub asked about in a minute [S7], but for what is shown as ready (READY); the rest are kept for the next reading (`Seen.dropped`)
 
 
 def open_still(seen: Seen, held: dict, asked: dict, whole: bool) -> tuple[list, set]:
@@ -859,8 +867,8 @@ class Seen(collections.namedtuple("Seen", "number fed at who on share dropped", 
 
     def asks(self, told: dict, before) -> dict | None:
         """The numbers this reading asks GitHub about: those the marks name (`told`, News.numbers_since) and those the feed does.
-        Whatever is about a change that stands ready on the page as it is (`before`, its report) is always among them: it may
-        not go on standing so on an answer from before a delivery. Of the rest the newest first, and ASKS a minute at most;
+        Whatever is about a change that stands ready on the page as it is (`before`, its report) is among them, whatever was asked
+        before, READY of it at most: it may not go on standing so on an answer from before a delivery. Of the rest the newest first, and ASKS a minute at most;
         those left out are `dropped`. None: ask everything, as it is not known what is shown, or too many were left out to keep."""
         if not isinstance(before, dict):
             return None
@@ -879,7 +887,7 @@ class Seen(collections.namedtuple("Seen", "number fed at who on share dropped", 
         left = max(0, ASKS - self.share[1]) if self.share is not None else ASKS
         first = lambda what, n: what == "changes" and n in numbers or what == "commits" and n in heads      # noqa: E731
         wanted = sorted(((first(what, n), i, what, n) for what, of in ours.items() for n, i in of.items()), key=lambda one: (*one[:3], str(one[3])), reverse=True)
-        always = sum(one[0] for one in wanted)
+        always = min(READY, sum(one[0] for one in wanted))
         chosen, rest = wanted[:max(left, always)], wanted[max(left, always):]
         if rest and self.dropped is None or any(sum(one[2] == what for one in rest) + len(self.fed.needs.get(what, [])) > MOST for what in ours):
             return None
@@ -930,10 +938,11 @@ class Feed:
         for row in seen.fed.rows:
             if "value" in row:
                 said_at[row["value"]["number"]] = max(said_at.get(row["value"]["number"], ""), row["value"]["updated_at"])
-        found, looked = compare(folded, asked, seen.at, said_at, held)
+        behind = set()
+        found, looked = compare(folded, asked, seen.at, said_at, held, behind)
         rows_, needs = open_still(seen, held, asked, whole) if seen.on else ([], set())      # (only held against GitHub: every reading takes out all it has compared, as it always did)
         done = self.taken(seen, [*rows_, *([] if whole else folded.gone)], needs, frozenset() if whole or not seen.on else seen.dropped or frozenset())
-        return line(seen.number, seen.fed, found, looked, whole, saw(seen.fed, held, at, asked, seen.at)) + ("" if done else " It could not be taken out, and is folded again.")
+        return line(seen.number, seen.fed, found, looked, whole, saw(seen.fed, held, at, asked, seen.at), behind) + ("" if done else " It could not be taken out, and is folded again.")
 
     def taken(self, seen: Seen, but=(), still=frozenset(), dropped=frozenset()) -> bool:
         """Take out what was there at `seen`, and only that; `but` these rows, and `still` these numbers. What was dropped and is in no

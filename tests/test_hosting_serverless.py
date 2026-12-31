@@ -2079,8 +2079,8 @@ class ToldByGitHub(unittest.TestCase):
 
     INBOX = "factory-floor-shop-inbox"
 
-    def cloud(self, version="0.146.0", inbox=True):
-        cloud = stored(Cloud(images=("0.145.1-lambda", "0.146.0-lambda")), version=version)
+    def cloud(self, version="0.147.0", inbox=True):
+        cloud = stored(Cloud(images=("0.145.1-lambda", "0.146.0-lambda", "0.147.0-lambda")), version=version)
         if inbox:
             cloud.tables[self.INBOX] = {"status": ["ACTIVE"], "keys": [{"AttributeName": "name", "KeyType": "HASH"}], "lapses": "until", "tags": []}
         return cloud
@@ -2088,29 +2088,53 @@ class ToldByGitHub(unittest.TestCase):
     def leaves(self, cloud):
         return cloud.roles[FN + "-lambda"]["inline"]
 
-    def test_asking_often_is_not_available_yet_and_is_refused_whatever_the_floor(self):
-        for argv in (("shop", "--check-often", "on"), ("shop", "--github-news", "on", "--check-often", "on"), ("--all", "--check-often", "on")):
-            cloud = self.cloud()
-            code, said = run(cloud, "update", *argv)
-            self.assertEqual((code, cloud.asked), (2, []), said)                          # AWS is asked nothing
-            self.assertIn("--check-often on is not available yet", said)
+    def limited(self, cloud, limits={"ThrottlingRateLimit": 20.0, "ThrottlingBurstLimit": 40}, key=tool.VERSION_ROUTE, route=True, target="integrations/int1", **more):
+        """The floor at an address of its own, behind its API; with a route for "has it changed?", and its limit, as asked."""
+        env_of(cloud)["FACTORY_HOSTED"] = ADDRESS
+        cloud.apis["api0001"] = {"ApiId": "api0001", "Name": FN, "ProtocolType": "HTTP", "DisableExecuteApiEndpoint": True, "Tags": tool.front_tags("shop", NAME, ZONE), "integrations": [],
+                                 "routes": [{"RouteKey": "$default", "Target": "integrations/int1"}, *([{"RouteKey": key, "Target": target, **more}] if route else [])],
+                                 "stages": [{"StageName": "$default", "DefaultRouteSettings": {"ThrottlingRateLimit": 5, "ThrottlingBurstLimit": 25}, "RouteSettings": {key: limits} if limits else {}}]}
+        return cloud
+
+    def test_asking_often_is_refused_until_that_question_has_a_limit_of_its_own(self):
+        self.assertIn(f'\nVERSION_ROUTE = "{tool.VERSION_ROUTE}"\n', (ROOT / "factory" / "on_lambda.py").read_text(encoding="utf-8"))      # the very route the floor takes
+        both, none = ("update", "shop", "--github-news", "on", "--check-often", "on"), "has no limit of its own on shop"
+        for cloud, words in ((self.cloud(), "has no API in front of it"), (self.limited(self.cloud(), None, route=False), none), (self.limited(self.cloud(), None), none),
+                             (self.limited(self.cloud(), route=False), none), (self.limited(self.cloud(), {"ThrottlingRateLimit": 0, "ThrottlingBurstLimit": 0}), none),
+                             (self.limited(self.cloud(), {"DetailedMetricsEnabled": True}), none), (self.limited(self.cloud(), key="POST /api/v1/github/events"), none),
+                             (self.limited(self.cloud(), target="integrations/other"), none), (self.limited(self.cloud(), AuthorizationType="AWS_IAM"), none),
+                             (self.limited(self.cloud(version="0.146.0")), "that came with 0.147.0")):
+            code, said = run(cloud, *both)
+            self.assertEqual((code, cloud.did), (2, []), said)
+            self.assertIn(words, said)
             self.assertIn("Nothing was changed.", said)
-        cloud = self.cloud()
-        env_of(cloud).update(FACTORY_GITHUB_NEWS="dynamodb://" + self.INBOX, FACTORY_CHECK_OFTEN="1")      # put there by hand
-        self.assertIn("checks often", run(cloud, "list")[1])
-        code, said = run(cloud, "update", "shop", "--check-often", "off")
-        self.assertEqual((code, "FACTORY_CHECK_OFTEN" in env_of(cloud), env_of(cloud)["FACTORY_GITHUB_NEWS"]), (0, False, "dynamodb://" + self.INBOX), said)
-        self.assertIn("every half minute", said)
+        for argv in (("--check-often", "on"), ("--github-news", "off", "--check-often", "on")):
+            cloud = self.limited(self.cloud())
+            code, said = run(cloud, "update", "shop", *argv)
+            self.assertEqual((code, cloud.did), (2, []), said)
+            self.assertIn("goes with --github-news on", said)
+
+    def test_a_floor_whose_pages_ask_often_is_not_taken_back_to_a_version_that_would_shut_them_out(self):
+        cloud = self.limited(self.cloud())
+        self.assertEqual(run(cloud, "update", "shop", "--github-news", "on", "--check-often", "on")[0], 0)
+        since = len(cloud.did)
+        code, said = run(cloud, "update", "shop", "--version", "0.146.0")
+        self.assertEqual((code, cloud.did[since:]), (2, []))
+        self.assertIn("open pages would stop updating", said)
+        self.assertEqual(run(cloud, "update", "shop", "--version", "0.146.0", "--check-often", "off")[0], 0)
 
     def test_on_and_off(self):
-        cloud = self.cloud()
+        cloud = self.limited(self.cloud())
         before, had = dict(env_of(cloud)), set(self.leaves(cloud))
         code, said = run(cloud, "update", "shop", "--github-news", "on")
         self.assertEqual((code, did(cloud)), (0, ["iam put-role-policy", "lambda update-function-configuration"]), said)
         self.assertEqual(env_of(cloud), {**before, "FACTORY_GITHUB_NEWS": "dynamodb://" + self.INBOX})
         self.assertEqual(self.leaves(cloud)["read-github-news"]["Statement"],
                          [{"Effect": "Allow", "Action": "dynamodb:GetItem", "Resource": f"arn:aws:dynamodb:{REGION}:{ACCOUNT}:table/{self.INBOX}"}])
-        env_of(cloud)["FACTORY_CHECK_OFTEN"] = "1"                                        # put there by hand (the tool gives it to no floor yet)
+        since = len(cloud.did)
+        code, said = run(cloud, "update", "shop", "--check-often", "on")
+        self.assertEqual((code, did(cloud, since)), (0, ["lambda update-function-configuration"]), said)
+        self.assertEqual(env_of(cloud)["FACTORY_CHECK_OFTEN"], "1")
         listed = run(cloud, "list")[1]
         self.assertIn("told by GitHub  checks often", listed)
         self.assertEqual(run(cloud, "update", "shop", "--decide", "on")[0], 0)            # every other change keeps both, and is not refused for the leave
@@ -2128,7 +2152,7 @@ class ToldByGitHub(unittest.TestCase):
                                    (self.cloud(version="0.145.1"), ("shop", *on), "that came with 0.146.0"),
                                    (Cloud(images=("0.146.0-lambda",)).function(version="0.146.0"), ("shop", *on), "only for a floor that serves"),
                                    (self.cloud(), ("--all", *on), "for floors you name, never for --all."),
-                                   (self.cloud(), ("--all", "--check-often", "off"), "for floors you name, never for --all.")):
+                                   (self.cloud(), ("--all", "--check-often", "on"), "for floors you name, never for --all.")):
             code, said = run(cloud, "update", *argv)
             self.assertEqual((code, cloud.did), (2, []), (argv, said))
             self.assertIn(words, said)

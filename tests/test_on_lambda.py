@@ -924,18 +924,53 @@ class AnAddressOfItsOwn(unittest.TestCase):
         asked = {name for _, name, *_ in self.world.table.asked}
         self.assertTrue(asked and all(name.startswith(NAME + "|") for name in asked), asked)      # everything it keeps is under its own address
 
-    def test_a_request_that_came_by_a_route_of_its_own_is_answered_as_if_nothing_were_there(self):
-        """The front check takes `$default` alone. Whoever would give one question a route of its own on the floor's API
-        (for a limit of its own, say) must change that check, which is a decision of its own, and this test with it: a
-        page takes a 404 on "has this project changed?" to mean the floor is closed to it, and stops updating."""
+    def test_the_version_question_has_a_route_of_its_own_and_every_neighbour_of_it_is_still_shut_out(self):
+        """(0.147.0, the owner's decision) One route beside `$default`: a GET of /api/v1/projects/OWNER/REPO/version, to
+        the letter and asking nothing more. Another route, or anything more by this one, is a decision of its own."""
         mine = next(c for c in self.sign_in()[1][2] if c.startswith("__Host-factory_session=")).split(";")[0]
-        path = f"/api/v1/projects/{SHOP}/version"
-        self.assertEqual(read(self.copy(through_gateway("GET", path, cookies=(mine,))))[0], 200)
+        path, route = f"/api/v1/projects/{SHOP}/version", "GET /api/v1/projects/{owner}/{repo}/version"
+        self.assertEqual(on_lambda.VERSION_ROUTE, route)
+
+        def ask(method="GET", target=path, by=route, stage="$default"):
+            return read(self.copy(through_gateway(method, target, cookies=(mine,), route=by, stage=stage)))
+        plain = ask(by="$default")
+        self.assertEqual(plain[0], 200)
+        self.assertEqual(ask()[:3], plain[:3])                                           # the same question, the same answer
+        for name in ("A-b_9/c.d_e-f", "a" * 39 + "/" + "b" * 100):                       # GitHub's names, whether or not one is served here: the app's own answer
+            self.assertEqual(ask(target=f"/api/v1/projects/{name}/version")[:2], (404, {"error": "This server does not answer for that project."}), name)
         asked = len(self.world.table.asked)
-        for route in ("GET /api/v1/projects/{owner}/{repo}/version", "GET " + path, "ANY /{proxy+}", "GET /api/v1/projects/{proxy+}"):
-            status, said, cookies, _ = read(self.copy(through_gateway("GET", path, cookies=(mine,), route=route)))
-            self.assertEqual((status, said, cookies), (404, {"error": "There is nothing at that address."}, []), route)
-        self.assertEqual(len(self.world.table.asked), asked)                             # none of them reached the app
+        shut = (404, {"error": "There is nothing at that address."}, [])
+        with mock.patch.object(on_lambda, "through", side_effect=AssertionError("it reached the app")):
+            for method in ("POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "get"):
+                self.assertEqual(ask(method)[:3], shut, method)
+            for target in (path + "/", path + "/x", path + "//", "/" + path, path.replace("/version", "//version"), path.replace("/version", "/Version"), path.replace("/api", "/API"),
+                           path.replace("/v1", "/v2"), path + "s", path + ";x", path + "%20", path + "%0a", path + ".", path + "#x", path.replace("example/shop", "example%2Fshop"),
+                           path.replace("example/shop", "example%2fshop"), path.replace("/version", "%2Fversion"), path.replace("version", "%76ersion"), path.replace("example/shop", "example"),
+                           path.replace("example/shop", "example/shop/more"), path.replace("example/shop", "../projects"), path.replace("example/shop", "example/.."), path.replace("example/shop", "example/."),
+                           path.replace("example/shop", "./shop"), path.replace("example/shop", "example/%2e%2e"), path.replace("example/shop", "exam.ple/shop"), path.replace("example/shop", "a" * 40 + "/shop"),
+                           path.replace("example/shop", "example/" + "b" * 101), path.replace("example/shop", "/shop"), path.replace("example/shop", "example/"),
+                           path + "?fresh=1", path + "?watch=1", path + "?x",
+                           *(f"/api/v1/projects/{SHOP}/{what}" for what in ("state", "history", "describe", "access", "cost", "my-requests", "release", "merge")),
+                           "/api/v1/projects", "/api/v1/me", "/api/v1/repositories", "/api/v1/github/events", "/", "/signin/start", "/healthz"):
+                self.assertEqual(ask(target=target)[:3], shut, target)
+            for by in ("GET " + path, "ANY /{proxy+}", "GET /api/v1/projects/{proxy+}", "ANY /api/v1/projects/{owner}/{repo}/version", "POST /api/v1/projects/{owner}/{repo}/version",
+                       route + " ", route.lower(), "GET /api/v1/projects/{owner}/{repo}/state", "GET /api/v1/projects/{a}/{b}/version", "", None):
+                self.assertEqual(ask(by=by)[:3], shut, by)
+            self.assertEqual(ask(stage="prod")[:3], shut)
+            staged = through_gateway("GET", path, cookies=(mine,), route=route)
+            staged["requestContext"]["stage"] = "prod"                                   # (another stage, whatever its path looks like)
+            self.assertEqual(read(self.copy(staged))[:3], shut)
+            twice = through_gateway("GET", path, cookies=(mine,), route=route)            # (AWS says the route twice, and the two must agree)
+            twice["requestContext"]["routeKey"] = "$default"
+            self.assertEqual(read(self.copy(twice))[:3], shut)
+        self.assertEqual(len(self.world.table.asked), asked)
+        elsewhere = read(self.copy(through_gateway("GET", path, cookies=(mine,), route=route, domain="other.example.com")))
+        self.assertEqual(elsewhere[0], 403)                                              # and at the floor's own address only
+
+    def test_the_route_is_not_one_a_function_url_has(self):
+        found = event("GET", f"/api/v1/projects/{SHOP}/version")
+        found["routeKey"] = found["requestContext"]["routeKey"] = on_lambda.VERSION_ROUTE
+        self.assertEqual(on_lambda.front(found, None), (404, "There is nothing at that address."))
 
     def test_a_request_sent_to_any_other_address_is_refused_before_the_app_sees_it_whatever_its_host_header_says(self):
         read(self.copy(through_gateway("GET", "/")))

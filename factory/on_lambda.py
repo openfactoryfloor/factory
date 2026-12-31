@@ -78,7 +78,11 @@ TARGET = re.compile(r"/[!-~]{0,8000}")                   # a path and its questi
 NAME = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]{1,200}")  # a header's name, as HTTP has it
 FUNCTION = re.compile(r"[A-Za-z0-9_-]{1,64}")
 URL_FRONT = re.compile(r"[a-z0-9]{1,64}\.lambda-url\.[a-z]{2}(?:-[a-z]+)+-\d\.on\.aws")     # a function URL's own address, as AWS names it
-DEFAULT = "$default"             # the one route and the one stage a floor is reached by: the path then arrives as it was sent
+DEFAULT = "$default"             # the route and the one stage a floor is reached by: the path then arrives as it was sent
+# (0.147.0, the owner's decision) THE ONE OTHER ROUTE, on an HTTP API: "has this project changed?", which open pages ask
+# every few seconds, so that AWS can hold it to a limit of its own. The route by exactly this name, for exactly these paths.
+VERSION_ROUTE = "GET /api/v1/projects/{owner}/{repo}/version"
+VERSION_PATH = re.compile(r"/api/v1/projects/[A-Za-z0-9_-]{1,39}/[A-Za-z0-9_-][A-Za-z0-9_.-]{0,99}/version")      # GitHub's names: an account's has no dot
 THEIRS = ("date", "content-length", "connection")       # of an answer, what belongs to whoever holds the connection: here that is AWS, which writes its own
 PLAIN = {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "Content-Type": "application/json; charset=utf-8"}
 
@@ -107,8 +111,17 @@ def is_request(event) -> bool:
     return isinstance(http, dict) and event.get("version") == "2.0" and isinstance(event.get("rawPath"), str) and isinstance(http.get("method"), str)
 
 
+def asks_the_version(event: dict) -> bool:
+    """Did this come by VERSION_ROUTE, as only that one question does: a GET, of its path to the letter, asking nothing
+    more? AWS matches a route by the shape of a path alone, so everything is looked at again here. It lets nobody in to
+    anything: the same question by `$default` is answered the same, by the same sign-in and the same door."""
+    context = event["requestContext"]
+    return (context.get("stage") == DEFAULT and event.get("routeKey") == context.get("routeKey") == VERSION_ROUTE and context["http"]["method"] == "GET"
+            and VERSION_PATH.fullmatch(event["rawPath"]) is not None and event.get("rawQueryString") in (None, ""))
+
+
 def front(event: dict, own: str | None) -> tuple[int, str] | None:
-    """Did this request come to this floor's own address, by the one plain way in? None when it did; otherwise
+    """Did this request come to this floor's own address, by the plain way in or by VERSION_ROUTE? None when it did; otherwise
     (the status to answer, why, in words safe to show).
 
     The two fronts hand over events of the same shape, and differ in what is checked here:
@@ -124,7 +137,8 @@ def front(event: dict, own: str | None) -> tuple[int, str] | None:
       stage, routeKey            A function URL has one of each, both `$default`. An HTTP API's `$default` stage
                                  hands the path over as it was sent; any other stage puts its own name in front of
                                  it (`/prod/api/v1/me`), and this is not guessed at: such a request is refused. So is
-                                 one that came by a route other than `$default`, which a floor's API does not have.
+                                 one that came by a route other than `$default`, but for the one question an API may
+                                 have a route for (`asks_the_version`).
     Everything else of the two (the path, the question, the headers, the cookies, the body, who is calling) is
     read the same way, by `as_request`."""
     context = event["requestContext"]
@@ -133,7 +147,7 @@ def front(event: dict, own: str | None) -> tuple[int, str] | None:
         return 400, "That is not a request this server can read."
     gateway = not URL_FRONT.fullmatch(domain.lower())
     stage, route = context.get("stage"), event.get("routeKey", context.get("routeKey"))
-    plain = (stage, route) == (DEFAULT, DEFAULT) if gateway else stage in (None, DEFAULT) and route in (None, DEFAULT)
+    plain = (stage, route) == (DEFAULT, DEFAULT) or asks_the_version(event) if gateway else stage in (None, DEFAULT) and route in (None, DEFAULT)
     if not plain:
         return 404, "There is nothing at that address."
     if own is not None and domain.lower() != own.lower():

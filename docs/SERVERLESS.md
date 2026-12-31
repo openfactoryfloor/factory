@@ -1015,7 +1015,7 @@ On a floor that serves the records, for each project, in this order (the person 
 
 ## Told by GitHub
 
-From 0.146.0, and off unless it is turned on. A floor [serving the records in its store](#serving-the-records-factory_projectsstore) can be told by GitHub when something happens, so that an open page shows it within half a minute or so. **Nothing here has been run against a real GitHub or a real AWS yet**, only against made-up ones in the tests, and `hosting/aws_serverless.py` does not make the parts yet: they are made by hand, as below.
+From 0.146.0, and off unless it is turned on. A floor [serving the records in its store](#serving-the-records-factory_projectsstore) can be told by GitHub when something happens, so that an open page shows it sooner: within seconds where the page asks often (step 10) and the project is quick to read. **Nothing here has been run against a real GitHub or a real AWS yet**, only against made-up ones in the tests, and `hosting/aws_serverless.py` does not make the parts yet: they are made by hand, as below.
 
 **How it goes.** GitHub sends a delivery to `https://FLOOR/api/v1/github/events`. A small function of its own (`factory.github_events.handler`, in the floor's own image) checks it and leaves a mark in a table of its own: "something happened at this repository, at this time". The floor reads the mark when somebody's page asks whether their project has changed, and has GitHub read again, with that person's own access. With no mark, no table or no answer from it, the floor does what it does without any of this.
 
@@ -1056,13 +1056,29 @@ Everything GitHub signed is answered 202, kept or dropped. The function answers 
 2. The webhook's secret: at least 32 random characters, made by whoever runs the floor and put in Secrets Manager. It is not typed after a command.
 3. A role for the function that may do four things and no more: read that secret (and the same name with `-next`), read (`GetItem`) the floor's own table under `FLOOR-HOST|project/` only, read and add by name (`GetItem`, `PutItem`) in the inbox, and write its own log.
 4. The function, from the floor's image with `factory.github_events.handler` as its command: arm64, 256 MB, 10 seconds, 2 copies at most, its log kept 30 days, and the settings above.
-5. A route `POST /api/v1/github/events` on the floor's API leading to it, with a limit of its own (20 a second, 100 at once). `hosting/aws_serverless.py` does not make this route yet: until it does, `create` and `switch` refuse to touch a floor whose API has it. `update` and `list` work.
+5. A route `POST /api/v1/github/events` on the floor's API leading to it, with a limit of its own (20 a second, 100 at once). `hosting/aws_serverless.py` does not make this route, or the one in step 10, yet: until it does, `create` and `switch` refuse to touch a floor whose API has either. `update` and `list` work.
 6. An alarm on the function's log, for the line "unlisted installation created": a metric filter on those words, and an alarm that e-mails whoever runs the floor when it counts one. It says that somebody not on the list has installed the App.
 7. **Look at who has the App installed** (the App's settings on GitHub, and its installations). From the next step the deliveries of every installation arrive here, and each is dropped unless its number is on the list. Check that the list holds yours, and decide whether anybody else should be able to install the App.
 8. On the GitHub App's page: the webhook's address and secret, "Active" ticked, and these events: pull request, pull request review, issues, issue comment, push, status, check suite, workflow run, repository.
 9. `python3 hosting/aws_serverless.py update NAME --github-news on`. The floor's role is given leave to read the inbox and nothing more. `off` puts all of it back.
+10. For an open page that asks every few seconds in place of every half minute (from 0.147.0), on a floor at [an address of its own](#an-address-of-its-own), in this order:
+    1. Move the floor to 0.147.0 or later, **before** the route is made. An earlier version answers "There is nothing at that address" to whatever comes by it, and open pages stop updating by themselves. So the tool refuses to change a floor in any way that leaves it on an earlier version while its API has the route, and `list` says when one is.
+    2. Give "has this project changed?" a route and a limit of its own on the floor's API. The route leads where `$default` leads. `RATE` and `BURST` are yours to choose: 20 a second and 40 at once is some sixty open pages.
+       ```
+       aws apigatewayv2 create-route --api-id API --route-key 'GET /api/v1/projects/{owner}/{repo}/version' --target integrations/INTEGRATION
+       aws apigatewayv2 update-stage --api-id API --stage-name '$default' \
+           --route-settings '{"GET /api/v1/projects/{owner}/{repo}/version": {"ThrottlingRateLimit": RATE, "ThrottlingBurstLimit": BURST}}'
+       ```
+       `--route-settings` is written with the limits of every route that has one, the deliveries' among them. That a route's own limit holds above the whole API's lower one has not been tried on AWS: try it first on an API that does not matter.
+    3. `python3 hosting/aws_serverless.py update NAME --check-often on`. It is refused until the route and its limit are there, because pages asking so often would otherwise use up what the whole floor may be asked.
 
-An open page then asks within half a minute, and shows what happened as soon as GitHub has been read again, rather than when the reading is old enough. **Asking every few seconds is not available yet**, and `update NAME --check-often on` is refused: a few open pages would use up what the whole floor may be asked, and there is no way yet to give that one question a limit of its own. **Do not make a route for it, or any other route that leads to the floor's own function**: the floor answers "There is nothing at that address" to whatever did not come by `$default`, and open pages would stop updating by themselves.
+    **To go back to an earlier version**, in this order: `update NAME --check-often off`; take the route off the API (`aws apigatewayv2 get-routes --api-id API` gives its `RouteId`, then `aws apigatewayv2 delete-route --api-id API --route-id ROUTE`); `update NAME --version VERSION`.
+
+**That is the only other route the floor answers**, and only to a GET of exactly that path, asking nothing more. The answer, the sign-in and who is let in are the same as by `$default`. Make no other route that leads to the floor's own function.
+
+**How soon a change shows.** With all of this on: GitHub's delivery, up to four seconds until the page asks, the time a reading of the project takes, and two or three seconds until the page takes it up. The reading is most of it on a busy project. Changes that follow close on one another wait longer: a reading is made again after a quarter of a minute at the soonest, and never beyond [the share of the allowance](APP.md#githubs-hourly-allowance) it may use. Without GitHub's deliveries it cannot be seconds, however often the page asks: GitHub is then read again only when the reading is a minute old at the least, and five or fifteen where little is happening.
+
+**What a page left open costs.** About a thousand small requests an hour, each some hundredth of a second of the function and five or six reads of the table: with all of it at list prices, around two cents for a working day. Asking costs GitHub nothing. While nothing happens GitHub is read again every five minutes, all of it "not modified", which is not charged to anybody's allowance. On a busy project, a page left open with nobody at it can use up to a fifth of its viewer's allowance an hour, for the eight hours until it stops.
 
 ## What comes next
 

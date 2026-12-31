@@ -17,7 +17,7 @@ import test_listed as tl  # noqa: E402
 import test_on_lambda as lam  # noqa: E402
 import test_read_what_changed as slice_one  # noqa: E402
 import test_refresh_by_itself as refresh  # noqa: E402
-from factory import app, github_events, kept, news, shared, store  # noqa: E402
+from factory import app, github_events, kept, news, on_lambda, shared, store  # noqa: E402
 
 REAL = news.News                 # (whatever a fixture patches later)
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -28,6 +28,8 @@ NEWS = {"FACTORY_GITHUB_NEWS": "dynamodb://factory-floor"}      # (the made-up A
 class Told(tl.Floor):
     """A listed floor on Lambda, as test_listed's, told what GitHub's deliveries marked. Readings bear the time of
     the made-up clock, and each one is of what GitHub then holds (`self.world.read` counts them)."""
+
+    host = lam.HOST
 
     def __init__(self, test, **settings):
         patch = mock.patch.object(news, "News", lambda *a, **k: REAL(*a, clock=lambda: self.wall[0], **k))
@@ -52,7 +54,7 @@ class Told(tl.Floor):
 
     def came(self, moved=False, number=SHOP_ID):
         """A delivery is marked, by the very code the receiver marks with."""
-        news.leave(store.named(NEWS["FACTORY_GITHUB_NEWS"], os.environ, space=lam.HOST), number, self.wall[0], moved)
+        news.leave(store.named(NEWS["FACTORY_GITHUB_NEWS"], os.environ, space=self.host), number, self.wall[0], moved)
 
     def look(self, mine, copy=None):
         """What an open page does at each check: asks for the version; any reading left to be done is then done."""
@@ -168,6 +170,72 @@ class WhenItIsReadAgain(Opened):
         often = Told(self, FACTORY_CHECK_OFTEN="1")
         mine = often.sign_in()[2]
         self.assertIs(often.look(mine)[1]["often"], True)
+
+
+class ByItsOwnRoute(Told):
+    """The same floor at an address of its own, whose API gives "has this project changed?" a route of its own."""
+
+    host = lam.NAME
+
+    def __init__(self, test):
+        def event(method, target, headers=(), body=None, source="203.0.113.9", cookies=()):
+            return lam.through_gateway(method, target, headers, body, source, cookies, route=on_lambda.VERSION_ROUTE if target.endswith("/version") else "$default")
+        patch = mock.patch.object(lam, "event", event)
+        patch.start()
+        test.addCleanup(patch.stop)
+        super().__init__(test, FACTORY_HOSTED=lam.OWN_ADDRESS, FACTORY_CHECK_OFTEN="1")
+
+    def github(self):
+        """How many questions GitHub has been asked, of every kind."""
+        return len(self.gh.asked) + len(self.gh.user) + len(self.world.gh.asked) + len(self.world.read)
+
+
+class TheVersionByItsOwnRoute(unittest.TestCase):
+    def setUp(self):
+        self.floor = ByItsOwnRoute(self)
+        self.mine = self.floor.sign_in()[2]
+        self.floor.later(1)
+        self.floor.about(self.mine, SHOP, "state")
+        self.floor.copy(tl.named(SHOP))
+        self.floor.later(1)
+        self.floor.look(self.mine)
+
+    def test_asked_every_few_seconds_it_asks_github_nothing_while_nothing_has_changed(self):
+        self.floor.came()                                                         # told once, and read since
+        self.floor.later(20)
+        self.floor.look(self.mine)
+        self.floor.later(3)
+        _, was = self.floor.look(self.mine)
+        asked, stored = self.floor.github(), len(self.floor.world.table.asked)
+        for _ in range(80):                                                       # four minutes of an open page
+            self.floor.later(3)
+            self.assertEqual(self.floor.about(self.mine, SHOP, "version"), (200, was))
+        self.assertEqual(self.floor.github(), asked)
+        self.assertLessEqual(len(self.floor.world.table.asked) - stored, 80 * 8)
+
+    def test_a_change_shows_at_the_second_ask_after_a_delivery(self):
+        was = self.floor.look(self.mine)[1]["version"]
+        self.floor.later(20)
+        self.floor.came()
+        self.floor.later(3)
+        self.floor.look(self.mine)
+        self.floor.later(3)
+        self.assertNotEqual(self.floor.look(self.mine)[1]["version"], was)
+
+    def test_it_says_nothing_to_somebody_not_signed_in_nor_of_a_project_they_cannot_reach(self):
+        for cookie in (None, "__Host-factory_session=" + "x" * 43):
+            answers = [self.floor.about(cookie, name, "version") for name in (SHOP, tl.UNSEEN, tl.NOTHING)]
+            self.assertEqual([a[0] for a in answers], [401] * 3)
+            self.assertEqual(answers[1:], answers[:1] * 2)                          # the same, of a project here and of none
+        self.floor.gh.rights[tl.UNSEEN] = "gone"
+        asked = self.floor.github()
+        self.assertEqual(self.floor.about(self.mine, tl.UNSEEN, "version"), self.floor.about(self.mine, tl.NOTHING, "version"))
+        self.assertEqual(self.floor.about(self.mine, tl.UNSEEN, "version"), tuple(tl.NOT_HERE))
+        self.assertLessEqual(self.floor.github() - asked, 3)
+        self.floor.gh.rights[SHOP] = "gone"                                       # and once access is taken away
+        self.floor.came(moved=True)
+        self.floor.later(3)
+        self.assertEqual(self.floor.about(self.mine, SHOP, "version"), tuple(tl.NOT_HERE))
 
 
 class WhoMayLook(Opened):
@@ -312,7 +380,7 @@ class Settings(unittest.TestCase):
 
 @unittest.skipUnless(refresh.NODE, "no node here")
 class ThePage(unittest.TestCase):
-    def test_it_asks_every_few_seconds_while_in_use_only_where_the_server_says_it_may(self):
+    def test_it_asks_every_few_seconds_somebody_at_it_or_not_only_where_the_server_says_it_may(self):
         script = """
           const said = %s;
           answerVersion = () => ({version: "v" + iso(shownAt) + "/", reading: false, failed: false, ...said});
@@ -323,7 +391,7 @@ class ThePage(unittest.TestCase):
           console.log(JSON.stringify([used, checks.length]));"""
         used, quiet = refresh.run_node(script % '{often: true}')
         self.assertTrue(14 <= used <= 21, used)
-        self.assertTrue(18 <= quiet <= 21, quiet)
+        self.assertTrue(140 <= quiet <= 201, quiet)                                # a floor on a wall, nobody touching it, keeps up as well
         used, quiet = refresh.run_node(script % '{}')
         self.assertTrue(1 <= used <= 3, used)
         self.assertTrue(3 <= quiet <= 6, quiet)

@@ -733,6 +733,28 @@ class Looking(Case):
         self.agents.offers = {"set_up": "https://account.example.com/add"}
         self.assertEqual(self.look("projects/example/nothing/state", key)[1]["link"], "https://account.example.com/add?repository=example%2Fnothing")
 
+    def test_pictures_are_a_link_and_an_agents_look_is_never_written_down_as_its_persons(self):
+        from factory import hoppers, intake
+        key, head = self.connect(), "c" * 40
+        pr = {"number": 7, "head": {"sha": head}, "base": {"ref": "main"}}
+        of = (5, "factory-pictures-1-" + "a" * 16)
+        path = f"projects/{tl.SHOP}/changes/7/pictures?head={head}"
+        real = agents.LookHub.get
+        get = lambda hub, asked, *a, **k: pr if asked == "pulls/7" else real(hub, asked, *a, **k)      # noqa: E731
+        with mock.patch.object(agents.LookHub, "get", get), mock.patch.object(hoppers, "built_for", return_value=3), mock.patch.object(intake, "pictures_from", return_value=of), \
+                mock.patch.object(intake, "fetch_pictures", side_effect=AssertionError("fetched")), \
+                mock.patch.dict(app.Projects.pictures_kept, {(tl.SHOP, *of): (time.monotonic(), [{"file": "after-1.png", "when": "after", "n": 1, "png": b"a person's"}])}):
+            self.assertEqual(self.look(path, key), (200, {"why": agents.PICTURES_THERE, "link": f"{lam.OWN_ADDRESS}/#{tl.SHOP}/changes"}))
+            said = self.mcp("tools/call", {"name": "change_pictures", "arguments": {"project": tl.SHOP, "change": 7, "head": head}}, key)[1]["result"]
+            self.assertEqual((said["isError"], agents.PICTURES_THERE in said["content"][0]["text"]), (False, True))
+            mine = self.agents._floors(self.agents._find(shared.name_of(key))).opened(tl.SHOP)[0]
+            self.assertNotIn("pictures", mine._pictures(tl.SHOP, mine.hubs[tl.SHOP], {}, {"id": ME}, pr))      # one of their own requests', which goes the same way
+        self.assertEqual(self.rows("pictures/"), {})
+        for wrong in ("", "?head=" + "c" * 39, f"?head={head}&head={head}", f"?head={head}&x=1"):
+            self.assertEqual(self.look(f"projects/{tl.SHOP}/changes/7/pictures{wrong}", key)[0], 400, wrong)
+        for given in ({"project": tl.SHOP, "change": 7}, {"project": tl.SHOP, "request": 7, "head": head}):
+            self.assertIn("error", self.mcp("tools/call", {"name": "change_pictures", "arguments": given}, key)[1])
+
     def test_only_what_the_page_may_ask_with(self):
         key = self.connect()
         for path in (f"projects/{tl.SHOP}/state?watch=1", f"projects/{tl.SHOP}/state?fresh=2", f"projects/{tl.SHOP}/state?fresh=1&fresh=1", f"projects/{tl.SHOP}/cost?x=1", "projects?after=x", "repositories?back=1", "me?x=1"):

@@ -280,6 +280,12 @@ class ThePage(unittest.TestCase):
             out = shell.run_node(self.SHOW % """goSection("people"); seen.push(els.panel.all().find(n => n.className === "sub").textContent, ...line());""", **shell.EVERY, me=me, repos=repos)
             self.assertEqual((out["seen"], out["asked"]), (["Access is managed on GitHub."], []))
 
+    def test_an_organisations_page_is_in_the_menu_only_when_it_has_something_to_say(self):
+        for roles, menu in ((True, ["All projects", "People and roles"]), (False, ["All projects", "Floor"])):
+            out = shell.run_node("""showSection("home"); console.log(JSON.stringify(els.sections.all().filter(n => n.tag === "a").map(n => n.textContent).slice(0, 2)));""",
+                                 **shell.EVERY, me={**self.ME, "roles": roles}, repos=self.REPOS)
+            self.assertEqual(out, menu)
+
 
 if __name__ == "__main__":
     unittest.main()

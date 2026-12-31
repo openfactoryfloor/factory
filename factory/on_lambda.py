@@ -83,6 +83,9 @@ DEFAULT = "$default"             # the route and the one stage a floor is reache
 # every few seconds, so that AWS can hold it to a limit of its own. The route by exactly this name, for exactly these paths.
 VERSION_ROUTE = "GET /api/v1/projects/{owner}/{repo}/version"
 VERSION_PATH = re.compile(r"/api/v1/projects/[A-Za-z0-9_-]{1,39}/[A-Za-z0-9_-][A-Za-z0-9_.-]{0,99}/version")      # GitHub's names: an account's has no dot
+# THE TWO WAYS IN FOR A PERSON'S OWN AGENTS (agents.py, docs/YOUR_AGENTS.md), on a floor that lets them in and on no other: the
+# one address MCP is asked at, and the looks by address. Each a route of its own, so that AWS can hold each to a limit.
+AGENT_ROUTES = {"POST /mcp": ("POST", re.compile(r"/mcp")), "GET /agent/{proxy+}": ("GET", re.compile(r"/agent/[A-Za-z0-9._/-]{1,250}"))}
 THEIRS = ("date", "content-length", "connection")       # of an answer, what belongs to whoever holds the connection: here that is AWS, which writes its own
 PLAIN = {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "Content-Type": "application/json; charset=utf-8"}
 
@@ -120,9 +123,18 @@ def asks_the_version(event: dict) -> bool:
             and VERSION_PATH.fullmatch(event["rawPath"]) is not None and event.get("rawQueryString") in (None, ""))
 
 
-def front(event: dict, own: str | None) -> tuple[int, str] | None:
+def asks_as_an_agent(event: dict) -> bool:
+    """Did this come by one of AGENT_ROUTES, to that route's own address to the letter? Looked at again here, as the version's is."""
+    context = event["requestContext"]
+    method, path = AGENT_ROUTES.get(event.get("routeKey") if isinstance(event.get("routeKey"), str) else "", (None, None))
+    return (method is not None and context.get("stage") == DEFAULT and context.get("routeKey") == event["routeKey"] and context["http"]["method"] == method
+            and path.fullmatch(event["rawPath"]) is not None and (method == "GET" or event.get("rawQueryString") in (None, "")))
+
+
+def front(event: dict, own: str | None, agents: bool = False) -> tuple[int, str] | None:
     """Did this request come to this floor's own address, by the plain way in or by VERSION_ROUTE? None when it did; otherwise
-    (the status to answer, why, in words safe to show).
+    (the status to answer, why, in words safe to show). `agents`: the floor lets agents in (`--agents on`), so AGENT_ROUTES are
+    ways in too, and the only ways to those addresses: asked for by `$default`, which has no limit of their own, they are not there.
 
     The two fronts hand over events of the same shape, and differ in what is checked here:
 
@@ -147,11 +159,13 @@ def front(event: dict, own: str | None) -> tuple[int, str] | None:
         return 400, "That is not a request this server can read."
     gateway = not URL_FRONT.fullmatch(domain.lower())
     stage, route = context.get("stage"), event.get("routeKey", context.get("routeKey"))
-    plain = (stage, route) == (DEFAULT, DEFAULT) or asks_the_version(event) if gateway else stage in (None, DEFAULT) and route in (None, DEFAULT)
+    plain = (stage, route) == (DEFAULT, DEFAULT) or asks_the_version(event) or (agents and asks_as_an_agent(event)) if gateway else stage in (None, DEFAULT) and route in (None, DEFAULT)
     if not plain:
         return 404, "There is nothing at that address."
     if own is not None and domain.lower() != own.lower():
         return 403, "This server answers at its own address only."
+    if agents and (event["rawPath"] == "/mcp" or event["rawPath"].startswith("/agent/")) and not (gateway and asks_as_an_agent(event)):
+        return (405, "Send questions here with POST.") if event["rawPath"] == "/mcp" and context["http"]["method"] != "POST" else (404, "There is nothing at that address.")
     return None
 
 
@@ -276,10 +290,10 @@ def as_result(wrote: bytes) -> dict:
     return {"statusCode": int(status.group(1)), "headers": headers, "cookies": cookies, "body": base64.b64encode(body).decode("ascii"), "isBase64Encoded": True}
 
 
-def answer(handler, event: dict, own: str | None = None) -> dict:
+def answer(handler, event: dict, own: str | None = None, agents: bool = False) -> dict:
     """One request's event, from either front, answered by the handler (one made by `in_process`). `own`: this
     floor's own address (its name), which the event must say it was sent to (`front`)."""
-    wrong = front(event, own)
+    wrong = front(event, own, agents)
     if wrong:
         return said(*wrong)
     try:
@@ -450,14 +464,17 @@ class Copy:
             return {"factory": "refused"}
         if not self.ready():
             return not_now(event)
-        wrong = front(event, self.host)
+        agents = getattr(self.signins, "agents", None) is not None
+        wrong = front(event, self.host, agents)
+        if wrong and wrong[0] == 405:                    # (an MCP client asks once whether it may listen: no, and nothing is wrong)
+            return said(*wrong, Allow="POST")
         if wrong:                                        # never handed to the app: said once in the log, as it is a front set up wrongly or a way in that should be shut
             self._tell(f"front {wrong[0]}", "A request was refused before the app saw it: AWS says it was sent to another address than this floor's own, or came by a stage "
                                             "or a route other than $default. If this floor has an address of its own, its API's own address should be switched off (docs/SERVERLESS.md).")
             return said(*wrong)
         self.wanted = set()
         try:
-            found = answer(self.handler, event, self.host)
+            found = answer(self.handler, event, self.host, agents)
         except Exception as e:  # noqa: BLE001  the handler answers for everything it knows; this is what it does not
             self.say(f"A request could not be answered ({type(e).__name__}).")
             found = said(500, "Something went wrong here.")

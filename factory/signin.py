@@ -164,3 +164,24 @@ def renew(client_id: str, refresh_token: str, secret: str | None = None, opener=
     `secret` is for a token that came by one click; one that came by a code is renewed without."""
     fields = {"client_id": client_id, "grant_type": "refresh_token", "refresh_token": refresh_token, **({"client_secret": secret} if secret else {})}
     return _pair(_post(TOKEN, fields, opener, "renew the sign-in"))
+
+
+def revoke(client_id: str, secret: str, token: str, opener=straight) -> None:
+    """End ONE token, for good. Never the person's whole permission for the app (`/grant`), which would sign them out
+    everywhere. SignInError when GitHub could not be asked; a token GitHub does not know any more is ended already."""
+    known = base64.b64encode(f"{client_id}:{secret}".encode("ascii")).decode("ascii")
+    req = urllib.request.Request(f"https://api.github.com/applications/{urllib.parse.quote(client_id, safe='')}/token", method="DELETE",
+                                 data=json.dumps({"access_token": token}).encode(),
+                                 headers={"Authorization": f"Basic {known}", "Accept": "application/vnd.github+json", "Content-Type": "application/json",
+                                          "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "factory"})
+    try:
+        with opener(req, timeout=10):
+            return
+    except urllib.error.HTTPError as e:
+        code = e.code
+        e.close()
+        if code in (404, 422):
+            return
+    except Exception:  # noqa: BLE001  nothing of what was sent is repeated
+        pass
+    raise SignInError("GitHub could not be asked to end that access just now.") from None

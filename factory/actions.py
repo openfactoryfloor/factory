@@ -1,8 +1,8 @@
 """Everything a floor's web page can do, on one list (tests/test_actions.py holds the page and the server to it).
 
-The aim: whatever a person can do on the page, their own agent can do too, except what is a person's alone. Today
-this is a list and nothing more. Nothing that runs reads it, no agent can reach a hosted floor with it, and it
-changes nothing on any floor. An agent's way in, when there is one, is made from it.
+The aim: whatever a person can do on the page, their own agent can do too, except what is a person's alone. On a
+floor that lets agents in (agents.py, off unless whoever runs it turns it on) an agent is given exactly the `look`
+actions here, but for the request door's. On every other floor nothing that runs reads this list.
 
 WHAT IS COVERED: every address the floor's own server answers (app.py), and the one address that a function beside a
 hosted floor answers in its place (github_events.py). An account service's own addresses are not here.
@@ -13,6 +13,7 @@ Each action is one address, and of one kind:
   look    changes nothing
   ask     asks for work, or takes back what the person asked for
   decide  changes what becomes of somebody's change
+  agent   an agent's own way in, by its key. It opens `look` actions and nothing else; a person's sign-in never opens it
   person  a person's alone, on the page or on GitHub: no agent route, and `why` says why, from PERSONS below
 
 `agent` is the name an agent will call it by. A new button on the page needs one, or needs to be a person's: with
@@ -21,10 +22,11 @@ from __future__ import annotations
 
 from typing import NamedTuple
 
-OPEN, GITHUB, LOOK, ASK, DECIDE, PERSON = KINDS = ("open", "github", "look", "ask", "decide", "person")
+OPEN, GITHUB, LOOK, ASK, DECIDE, AGENT, PERSON = KINDS = ("open", "github", "look", "ask", "decide", "agent", "person")
 
 # Why something is a person's. The test holds this list to the word, so that a new reason is seen in review.
 IDENTITY = "Only the person can say who they are, on GitHub."
+THEIR_AGENTS = "Only the person can let an agent in, say where it may look, or turn it off."
 THEIR_CODE = "It ends a sign-in that the person began with a code."
 THEIR_BROWSER = "It ends the person's own sign-in, in their own browser. An agent has none."
 HELD = "The release is held so that a person decides."
@@ -32,7 +34,7 @@ OTHERS_WORDS = "The request may be somebody else's words, and starting it gives 
 ASKED_FOR = "A person merges what the Request page or an agent asked for."
 RISKY = "The project's rules call the change risky."
 OUTSIDER = "The change's author cannot write to the project."
-PERSONS = (IDENTITY, THEIR_CODE, THEIR_BROWSER, HELD, OTHERS_WORDS, ASKED_FOR, RISKY, OUTSIDER)
+PERSONS = (IDENTITY, THEIR_AGENTS, THEIR_CODE, THEIR_BROWSER, HELD, OTHERS_WORDS, ASKED_FOR, RISKY, OUTSIDER)
 
 
 class Action(NamedTuple):
@@ -66,6 +68,16 @@ ACTIONS = (
     Action(PERSON, "POST", "/api/v1/sign-in", "Begin signing in with a code.", why=IDENTITY),
     Action(PERSON, "POST", "/api/v1/sign-in/check", "Has the code been typed in yet?", why=THEIR_CODE),
     Action(PERSON, "POST", "/api/v1/sign-out", "Sign out.", why=THEIR_BROWSER),
+
+    # A person's own agents, on a floor that lets them in (agents.py).
+    Action(PERSON, "GET", "/api/v1/agents", "The person's agents.", why=THEIR_AGENTS),
+    Action(PERSON, "POST", "/api/v1/agents/start", "Begin connecting an agent.", why=THEIR_AGENTS),
+    Action(PERSON, "GET", "/signin/agent", "Go to GitHub to show who is connecting it.", why=IDENTITY),
+    Action(PERSON, "POST", "/api/v1/agents/finish", "Be given its key, once.", why=THEIR_AGENTS),
+    Action(PERSON, "POST", "/api/v1/agents/limit", "Say which organisations it may look in.", why=THEIR_AGENTS),
+    Action(PERSON, "POST", "/api/v1/agents/off", "Turn one off.", why=THEIR_AGENTS),
+    Action(AGENT, "POST", "/mcp", "What an agent asks, by MCP."),
+    Action(AGENT, "GET", "/agent/NAME", "The same looks by address: /agent/... for the page's /api/v1/..."),
 
     # Looking.
     Action(LOOK, "GET", "/api/v1/projects", "List the projects.", agent="list_projects"),

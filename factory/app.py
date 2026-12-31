@@ -33,6 +33,7 @@ them on as data, and the page shows them as text: it never builds a page out of 
 from __future__ import annotations
 
 import argparse
+import calendar
 import collections
 import concurrent.futures
 import datetime
@@ -1619,6 +1620,14 @@ class Floors:
                 self.me = self._whoami()
             return self.me
 
+    def way(self):
+        """How this person's own questions reach GitHub (their list of repositories). An agent's floors have another (agents.py)."""
+        return Renewing(kept.Keepalive(), self)
+
+    def office_token(self) -> str:
+        """The token the role office is shown. (An agent's floors hold none: theirs is had for each question.)"""
+        return self.token
+
     def login(self) -> dict | None:
         try:
             return self.whoami()
@@ -1795,7 +1804,7 @@ class Floors:
                 self.reach_asks, self.reach_going = self.reach_asks + 1, True
             with self.making:                            # (made once, under the lock a renewal takes, so it has the token held now)
                 if self.user_hub is None:
-                    self.user_hub = reach.UserHub(self.token, opener=Renewing(kept.Keepalive(), self))
+                    self.user_hub = reach.UserHub(self.token, opener=self.way())
                 hub = self.user_hub
             try:
                 found = reach.reachable(hub)
@@ -2039,7 +2048,7 @@ class Floors:
                     self.listing_back = (self.clock(), None)      # counted whether GitHub answers or not
                 with self.making:                        # (made once, under the lock a renewal takes, so it has the token held now)
                     if self.listing_hub is None:
-                        self.listing_hub = reach.UserHub(self.token, opener=Renewing(kept.Keepalive(), self))
+                        self.listing_hub = reach.UserHub(self.token, opener=self.way())
                     hub = self.listing_hub
                 try:
                     found = reach.reachable(hub)
@@ -2093,7 +2102,7 @@ class Floors:
         with self.roles_lock:                            # (one at a time for a session: a page that asks twice asks the office once)
             held = self.roles_held.get(number)
             if held is None or not 0 <= self.clock() - held[0] < (roles.UNKNOWN_SECONDS if held[1] == roles.UNKNOWN else roles.KEPT_SECONDS):
-                found = self.roles.ask(number, name, self.token)
+                found = self.roles.ask(number, name, self.office_token())
                 held = self.roles_held[number] = (self.clock(), found)
         return {"account": name, "role": held[1]}
 
@@ -3195,6 +3204,18 @@ SIGN_IN_SAID = {
 }
 
 
+# The same visit back from GitHub, when it was to connect an agent (agents.back). Nobody is signed in or out by it.
+AGENT_SAID = {
+    "": (200, "Done on GitHub", ["Going back to your factory…"]),
+    "expired": (400, "No agent was connected", ["It was used already, or took longer than ten minutes. Begin again."]),
+    "mismatch": (400, "No agent was connected", ["What came back from GitHub does not match what this browser began."]),
+    "refused_there": (403, "No agent was connected", ["It was cancelled on GitHub."]),
+    "refused": (403, "No agent was connected", ["GitHub would not finish it. Begin again."]),
+    "somebody_else": (403, "No agent was connected", ["github.com is signed in as somebody else. Switch account there, then begin again."]),
+    "unreachable": (503, "No agent was connected", ["GitHub could not be asked. Try again in a moment."]),
+}
+
+
 # THE PROJECT ASKED FOR, on a floor that signs people in by itself. A link to one floor (`/#OWNER/REPO`) that begins
 # a sign-in by itself carries its fragment through the redirects (a browser keeps it when a redirect's Location has
 # none), to the page GitHub sends the browser back to, when GitHub sends it back at once; that page then goes to
@@ -3305,6 +3326,11 @@ def handler(projects: Projects | None, page: bytes, signins: SignIns | None = No
     # Does a restart leave people signed in? Said in /me, and nowhere else. (`shared`: sessions are in a store all copies share: shared.py.)
     kept_in = bool(signins is not None and (getattr(signins, "staying", None) is not None or getattr(signins, "shared", False)))
     attempt_cookie = "__Host-" + ATTEMPT_COOKIE
+    # A person's own agents, let in to look (agents.py): None on every floor but one started with `--agents on`, and then
+    # nothing below that asks for them does anything.
+    agents = getattr(signins, "agents", None) if one_click else None
+    if agents is not None:
+        by_records["agents"] = True
 
     class Handler(http.server.BaseHTTPRequestHandler):
         server_version, sys_version = "factory", ""      # it does not say what it is built with
@@ -3443,11 +3469,22 @@ def handler(projects: Projects | None, page: bytes, signins: SignIns | None = No
                     return self._said(503, "Nobody can be signed in just now", [str(e)], (("/", "Back to the factory"),), cookie="" if was else None, more=(self._attempt(), *self._rest()))
                 self._cookie = "" if was else None
                 return self._send(302, "text/plain; charset=utf-8", b"", (("Location", there), ("Referrer-Policy", "no-referrer"), self._attempt(held)))
+            if where == "/signin/agent":
+                # The one trip that shows it is the person who connects an agent. Pressed for on this server's own page
+                # a moment ago (agents.py), or nothing happens: the page is shown.
+                going = None if (self.headers.get("Sec-Fetch-Site") or "").lower() == "cross-site" else agents.go(self._sid())
+                more = (("Location", going[1]), self._attempt(going[0])) if going else (("Location", "/"),)
+                return self._send(302, "text/plain; charset=utf-8", b"", (("Referrer-Policy", "no-referrer"), *more))
             try:
                 sent = urllib.parse.parse_qs(query, keep_blank_values=True, max_num_fields=12)
             except ValueError:
                 sent = {}
             one = lambda name: sent[name][0] if len(sent.get(name) or []) == 1 else None      # noqa: E731
+            held = self._held(attempt_cookie)
+            if agents is not None and (held or "").startswith("a."):      # (a sign-in's own never has a dot in it: agents.ATTEMPT)
+                how = agents.back(held, one("state"), one("code"), "error" in sent)
+                code, title, words = AGENT_SAID.get(how, AGENT_SAID["expired"])
+                return self._said(code, title, words, (("/", "Back to the factory"),), go="" if how else "/#/agents", more=() if how == "mismatch" else (self._attempt(),))
             how, sid, name = signins.came_back(self._held(attempt_cookie), one("state"), one("code"), refused="error" in sent)
             # The attempt is over, however it went: except when the visit did not carry the attempt's own state.
             # Then it may not be GitHub's way back at all, and the browser keeps what ties it to its attempt.
@@ -3500,6 +3537,10 @@ def handler(projects: Projects | None, page: bytes, signins: SignIns | None = No
             if not site.named(self.headers.get("Host")):
                 return self._send(403, "text/plain; charset=utf-8", b"This server answers at its own address only.\n" if site.hosted else b"This server answers on this machine only.\n")
             where, _, query = self.path.partition("?")
+            if agents is not None and (where == "/mcp" or where.startswith("/agent/")):
+                return self._agent("GET", where, query)
+            if self._two():
+                return self._json(400, {"error": "Show a key or a sign-in, not both."})
             if where in ("/", "/index.html"):
                 # On a floor that signs people in by itself: a person's own visit to "/" (not /index.html), from a
                 # browser that brings no cookie of the sign-in's at all (no session, no attempt, nothing that says to
@@ -3529,7 +3570,7 @@ def handler(projects: Projects | None, page: bytes, signins: SignIns | None = No
                     return self._by_itself()
                 except Exception:  # noqa: BLE001  whatever went wrong (the store could not be asked, say): the page, with its button
                     return self._send(200, "text/html; charset=utf-8", page, self._rest())
-            if one_click and where in ("/signin/start", "/signin/callback"):
+            if one_click and where in ("/signin/start", "/signin/callback") or agents is not None and where == "/signin/agent":
                 try:
                     return self._one_click(where, query)
                 except Exception:  # noqa: BLE001  whatever went wrong, it is said in words, and nothing of it is repeated
@@ -3545,6 +3586,8 @@ def handler(projects: Projects | None, page: bytes, signins: SignIns | None = No
                     return self._json(200, {"login": None, "where": "sign-in", "may": [], "sign_in": True, "signed_in": False, "let_in": signins.let_in or None,
                                             "one_click": one_click, "sign_ins_kept": kept_in, **self._lasting(None), "factory_version": __version__, "read_only": True, **by_records}, **done)
                 return self._json(401, {"error": "Sign in with GitHub to see this.", "sign_in": True})
+            if agents is not None and where == "/api/v1/agents":
+                return self._json(*agents.press(self._sid(), mine, "", {}))
             extra = ()
             try:
                 code, body = answer(mine, self.path, self.headers, guide, offers)
@@ -3559,6 +3602,26 @@ def handler(projects: Projects | None, page: bytes, signins: SignIns | None = No
             if code == 401 and signins is not None:      # the sign-in was ended (GitHub says no to every project): the cookie names nothing now
                 return self._json(code, body, cookie="", more=self._ended())
             self._send(code, "application/json; charset=utf-8", json.dumps(body).encode(), extra)
+
+        def _two(self) -> bool:
+            """A request that shows an agent's key and a person's sign-in at once is nobody's: refused, whichever is good."""
+            return agents is not None and self._sid() is not None and any("off_agent_" in one for one in self.headers.get_all("Authorization") or [])
+
+        def _agent(self, method: str, where: str, query: str) -> None:
+            """An agent's own way in, by its key and nothing else (agents.py). It opens the looks on factory/actions.py's list."""
+            def read(n: int) -> bytes:
+                if self.connection is None:              # (handed over whole, as on AWS Lambda: there is nothing to wait for)
+                    return self.rfile.read(n)
+                try:
+                    return self._read_by(BODY_SECONDS)(n)
+                finally:
+                    self.connection.settimeout(self.timeout)
+            self.close_connection = True                 # (what is not read of a body is never read as another request)
+            try:
+                code, body, more = agents.serve(method, where, query, self.headers, self._caller(), read, self._carries(site.cookie, attempt_cookie))
+            except Exception:  # noqa: BLE001  in fixed words: nothing of it is repeated
+                code, body, more = 503, {"error": "Your factory could not work that out. Try again shortly."}, ()
+            self._send(code, "application/json; charset=utf-8", b"" if body is None else json.dumps(body).encode(), tuple(more))
 
         def _read_by(self, seconds: float):
             """A reader for a body that must all arrive within `seconds` in all, however slowly it trickles: each
@@ -3648,6 +3711,12 @@ def handler(projects: Projects | None, page: bytes, signins: SignIns | None = No
             job = JOB.fullmatch(self.path.split("?", 1)[0])
             if job and job.group("cancel"):
                 return self._request_job(job.group("project"), int(job.group("number")), True)
+            where = self.path.split("?", 1)[0].rstrip("/")
+            if agents is not None and where == "/mcp" and site.named(self.headers.get("Host")):
+                return self._agent("POST", self.path.partition("?")[0], self.path.partition("?")[2])
+            if self._two():
+                self.close_connection = True
+                return self._json(400, {"error": "Show a key or a sign-in, not both."})
             # Deciding. Only from this server's own page: the address must be this machine's, the request must say
             # it comes from this page's own origin, and it must carry a header that a page on another website
             # cannot send without asking first (which this server never grants).
@@ -3658,7 +3727,6 @@ def handler(projects: Projects | None, page: bytes, signins: SignIns | None = No
                 length = int(self.headers.get("Content-Length") or 0)
             except ValueError:
                 length = -1
-            where = self.path.split("?", 1)[0].rstrip("/")
             if ASKS.fullmatch(where):
                 return self._ask(where, length)
             if not 0 <= length <= 4096:
@@ -3695,6 +3763,8 @@ def handler(projects: Projects | None, page: bytes, signins: SignIns | None = No
             mine = self._mine()
             if mine is None:
                 return self._json(401, {"error": "Sign in with GitHub first.", "sign_in": True})
+            if agents is not None and where in ("/api/v1/agents/start", "/api/v1/agents/finish", "/api/v1/agents/off", "/api/v1/agents/limit"):
+                return self._json(*agents.press(self._sid(), mine, where.rpartition("/")[2], sent))
             try:
                 code, body = act(mine, self.path, self.headers, sent)
             except Exception as e:  # noqa: BLE001  it may or may not have been sent: say so, never just hang up
@@ -3873,6 +3943,9 @@ def build(argv: list[str] | None = None, sharing: dict | None = None, proxied: b
                         "that sets the factory up in a repository, where \"Set it up\" hands over, the repository named only as a hint (default: the page shows the steps "
                         "to set it up by a pull request)")
     parser.add_argument("--bind", metavar="IP", default="", help="with --hosted: the address to listen on (default: every address). Without --hosted the app listens on 127.0.0.1 only.")
+    parser.add_argument("--agents", metavar="on|off", default=os.environ.get("FACTORY_AGENTS", ""), help="with --projects store and one-click sign-in: `on` lets each person "
+                        "connect their own agents (Claude, Codex), which may look at what that person may see and do nothing else (docs/YOUR_AGENTS.md; default: off). "
+                        "FACTORY_AGENTS_SINCE, a time as 2027-01-31T09:00:00Z, refuses every agent connected before it")
     parser.add_argument("--sign-in-auto", metavar="on|off", default=os.environ.get("FACTORY_SIGN_IN_AUTO", ""), help="on a hosted floor that signs people in with one click: `on` "
                         "begins that sign-in by itself when a person arrives with no sign-in here, in place of showing the button (default: off). docs/APP.md, \"Signing in by itself\"")
     args = parser.parse_args(argv)
@@ -3899,6 +3972,9 @@ def build(argv: list[str] | None = None, sharing: dict | None = None, proxied: b
         print("--projects (or FACTORY_PROJECTS) is `store`, or not given at all. Nothing was started.", file=sys.stderr)
         return 2
     by_records = args.projects == "store"
+    if args.agents not in ("", "on", "off"):
+        print("--agents (or FACTORY_AGENTS) is `on` or `off`. Nothing was started.", file=sys.stderr)
+        return 2
     if args.sign_in_auto not in ("", "on", "off"):
         print("--sign-in-auto (or FACTORY_SIGN_IN_AUTO) is `on` or `off`. Nothing was started.", file=sys.stderr)
         return 2
@@ -4043,6 +4119,18 @@ def build(argv: list[str] | None = None, sharing: dict | None = None, proxied: b
               "client secret (FACTORY_SIGN_IN_SECRET or FACTORY_SIGN_IN_SECRET_FROM). A floor that signs people in with a code, or one on your own machine, has nothing to "
               "begin by itself. Nothing was started.", file=sys.stderr)
         return 2
+    agents_since = 0
+    if args.agents == "on":
+        if not (by_records and site.hosted and args.sign_in and secret):
+            print("--agents on (or FACTORY_AGENTS=on) is only for a hosted floor whose projects are records in its store (--projects store) and that signs people in with one click. "
+                  "Nothing was started.", file=sys.stderr)
+            return 2
+        try:
+            since = os.environ.get("FACTORY_AGENTS_SINCE", "")
+            agents_since = calendar.timegm(time.strptime(since, "%Y-%m-%dT%H:%M:%SZ")) if since else 0
+        except ValueError:
+            print("FACTORY_AGENTS_SINCE is a time as 2027-01-31T09:00:00Z. Nothing was started.", file=sys.stderr)
+            return 2
     projects, why_not = ([], "") if by_records else find_projects(args.repo, os.environ)
     if len(projects) > 1 and not site.hosted:
         print("Several projects go with --hosted. On your own machine the app shows one: give one --repo.", file=sys.stderr)
@@ -4159,6 +4247,9 @@ def build(argv: list[str] | None = None, sharing: dict | None = None, proxied: b
                                      let_in=args.let_in, secret=secret, places=places, serving=serving, say=lambda text: print(f"The store: {text}", file=sys.stderr, flush=True),
                                      **({"listed": True, "reaching": reaching} if by_records else {}), **({"news": told} if told is not None else {}), listing=listing, **(sharing or {}))
             signins.roles = asks_roles
+            if args.agents == "on":
+                from . import agents                     # noqa: PLC0415  loaded only by a floor that lets agents in
+                signins.agents = agents.Agents(signins, "https://" + site.host, guide=args.setup_guide, offers=offers, since=agents_since)
             return handler(None, page, signins, site, shared.Callers(table), **({"door": intake.Door("", hosted=True)} if args.intake else {}), **how), signins
         if args.sign_in:
             signins = SignIns(args.sign_in, project if len(projects) == 1 else projects, args.decide, let_in=args.let_in if site.hosted else "", history=history, secret=secret,

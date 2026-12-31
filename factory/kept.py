@@ -181,12 +181,17 @@ class Keepalive:
                 pass
         self.local.held = {}
 
+    @staticmethod
+    def otherwise(req, timeout: float):
+        """The ordinary way, which follows a redirect. (An agent's way follows none: agents.Straight.)"""
+        return urllib.request.urlopen(req, timeout=timeout)
+
     def __call__(self, req, timeout: float = 60):
         url = urllib.parse.urlsplit(req.full_url)
         # Anything but a plain read, and any machine that reaches the network through a proxy (which `urlopen`
         # knows how to use and this does not), goes the ordinary way.
         if req.get_method() != "GET" or url.scheme not in ("http", "https") or (urllib.request.getproxies().get(url.scheme) and not urllib.request.proxy_bypass(url.hostname or "")):
-            return urllib.request.urlopen(req, timeout=timeout)
+            return self.otherwise(req, timeout)
         path = (url.path or "/") + ("?" + url.query if url.query else "")
         for attempt in (1, 2):
             conn = self._connection(url.scheme, url.netloc, timeout, fresh=attempt == 2)
@@ -203,7 +208,7 @@ class Keepalive:
                     raise urllib.error.URLError(e) from e
         if resp.status in (301, 302, 303, 307, 308):
             try:
-                return urllib.request.urlopen(req, timeout=timeout)
+                return self.otherwise(req, timeout)
             except urllib.error.HTTPError as e:
                 raise review_gate.quiet(e) from None
         if resp.status >= 400 or resp.status == 304:

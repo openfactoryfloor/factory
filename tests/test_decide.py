@@ -1,12 +1,13 @@
 """Deciding from the app: off unless switched on, one request once, as the person, and only what makes sense."""
 import io
 import json
+import re
 import unittest
 import urllib.error
 
 from unittest import mock
 
-from factory import app, config, decide, release_gate
+from factory import app, config, decide, release_gate, review_gate
 import made_up_http as httperror
 
 RULES = """
@@ -64,9 +65,29 @@ class Hub:
         self.said = {"permissions": {"push": True, "pull": True} if rights is None else rights, "archived": archived}
 
     def get(self, path):
-        if path.startswith("issues/"):                   # a request, as GitHub has it now: open, in its hopper, unchanged since the reading
+        if re.fullmatch(r"issues/[0-9]+", path):           # a request, as GitHub has it now: open, in its hopper, unchanged since the reading
             return {"number": int(path.split("/")[1]), "state": "open", "labels": [{"name": "feature"}], "updated_at": "2026-01-04T00:00:00Z"}
-        return self.said
+        return self.said if path == "" else as_shown(path)
+
+    def pages(self, path, limit):
+        return self.get(path)
+
+
+def as_shown(path):
+    """(0.159.6) What GitHub says now of change 12, at the version `report` shows, which has passed (decide.change_now, tested on
+    a made-up project in tests/test_read_what_changed.py). Nothing for what is not there."""
+    when, bot = "2026-01-04T00:00:00Z", {"login": "github-actions[bot]", "type": "Bot", "id": 41898282}
+    record = {"id": 1, "created_at": when, "updated_at": when, "user": {"login": "carol", "type": "User", "id": 9}, "author_association": "COLLABORATOR",
+              "html_url": "", "body": f"<!-- independent-review sha={HEAD} verdict=pass -->\n\n**In short**\n- Looked at it.\n"}
+    bare = path.split("?")[0]
+    if bare.startswith("issues/") and bare.endswith("/comments"):
+        return [record]
+    return {"pulls/12": {"number": 12, "state": "open", "title": "A change", "created_at": when, "updated_at": when, "merged_at": None, "closed_at": None, "draft": False, "labels": [], "html_url": "",
+                         "user": {"login": "alice", "type": "User", "id": 7}, "head": {"sha": HEAD, "ref": "change-12"}, "base": {"ref": "main"}, "body": "", "mergeable": True},
+            "pulls/12/commits": [{"sha": HEAD, "commit": {"committer": {"date": when}}, "author": {"login": "alice", "type": "User"}}],
+            f"commits/{HEAD}/statuses": [{"id": 1, "created_at": when, "updated_at": when, "state": "success", "description": f"Review record for {HEAD[:7]} says pass",
+                                          "context": review_gate.CONTEXT, "target_url": "", "creator": bot}],
+            f"commits/{HEAD}/check-runs": {"total_count": 0, "check_runs": []}}.get(bare, [])
 
 
 def setUpModule():
@@ -76,14 +97,6 @@ def setUpModule():
     held = mock.patch.object(decide, "_release_now", lambda gh, cfg, line_id, shown: {"what": "held", "carries": [7, 9]})
     held.start()
     unittest.addModuleCleanup(held.stop)
-    as_shown()
-
-
-def as_shown():
-    # (0.159.6) The same of a change to be merged (decide.change_now), and tested in the same place.
-    now = mock.patch.object(decide, "change_now", lambda gh, cfg, report, number: next((c for c in report["open"] if c["number"] == number), {}))
-    now.start()
-    unittest.addModuleCleanup(now.stop)
 
 
 HEAD = "a" * 40

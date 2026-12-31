@@ -1200,7 +1200,7 @@ The last makes the table, gives the floor's role and the function's leave to get
 | `asked` | What would not have been shown until GitHub had answered |
 | `later` | What changed on GitHub again before the reading, after the last delivery about it |
 | `behind` | From 0.160.0: GitHub's answer was older than its own delivery, by GitHub's own times. What its answer does not list has no time, and is `different`. `behind 104, 107`, after `better`, gives GitHub's numbers for them. The same number in two readings more than a minute apart needs a cause: the script below lists those |
-| `untold` | What changed with no delivery to say so |
+| `untold` | What changed with no delivery to say so. From 0.160.5 also what GitHub says otherwise with no later time, where the feed changed nothing and no delivery told of the thing. GitHub does that by itself: it takes a merged change off its runs |
 | `better` | What would have looked better than GitHub says. **This must be 0** |
 | `saw` | From 0.160.0: what the reading shows to have happened, in the fixed words of `SAW` in `factory/feed.py`. Left out when there is nothing |
 

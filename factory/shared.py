@@ -1077,6 +1077,9 @@ class SignIns(app.SignIns):
             return 1
         finally:
             held.give_back()
+            measure, room.measure = room.measure, None
+            if measure is not None:                      # (after the lease: a reading asked for meanwhile is not held up by it)
+                quietly(measure)
 
     def lasting(self, sid: str | None = None) -> tuple[int, bool]:
         """As app.SignIns.lasting. With a store a restart never signs anybody out: (seconds, True)."""
@@ -1550,6 +1553,7 @@ class Room(app.Room):
         self.kept_as = kept_as or project
         self.key, self.kick, self.woke = "room/" + self.kept_as, (lambda: None), threading.Event()
         self.say, self.told = say or (lambda text: None), None      # the server's log, and what was last said there (`tell`)
+        self.measure = None          # what to say of the reading that has just ended, once its lease is given back; only where readings are measured (measure.py)
         self.copies = None           # copied.Copies, on a floor that keeps the stored copy (0.155.0)
         self.news = None             # news.News, on a floor that GitHub's deliveries are marked for (0.146.0)
         self.later = False           # True: nothing is read from GitHub inside a request. Every reading, the first and "Read again" too, is left as a job
@@ -1866,7 +1870,7 @@ class Projects(app.Projects):
             return report
         everybodys = self.standing in ("admin", "write")
         began = room.clock()
-        gather = (lambda *a, **k: app.status.gather(app.kept.Reading(self.hubs[project]), *a, **k)) if room.copies is None or not everybodys else self._through_the_copy(project)
+        gather = (lambda *a, **k: app.status.gather(self._to_draw(project, app.kept.Reading(self.hubs[project]), a, k), *a, **k)) if room.copies is None or not everybodys else self._through_the_copy(project)
         report = self._ask(project, "report", work)
         tag = room.history.save()
         held = self.kept.get((project, "report"))
@@ -1884,6 +1888,14 @@ class Projects(app.Projects):
             quietly(lambda: room.alter(share))
             self.shared_one = report
         return report
+
+    def _to_draw(self, project: str, reading, a: tuple, k: dict, copy=None):
+        """The reading, as it is. Where readings are measured, what it is made with is held until it has been drawn once more
+        from its own answers (measure.py), as a copy of the server that had worked out none of the open changes would."""
+        if app.kept.measuring():
+            self.to_draw = lambda: (reading, a, {n: v for n, v in k.items() if n not in ("progress", "remembered")},
+                                    {n: v for n, v in self._settled(project).items() if n != "open"}, copy)
+        return reading
 
     def _through_the_copy(self, project: str):
         """status.gather, for a reading made through the stored copy (copied.py): what GitHub's lists show to have moved
@@ -1908,13 +1920,15 @@ class Projects(app.Projects):
                     reading.look(now, room.news.numbers_since(self.repository[0], at - copied.LATE) if room.news is not None and not late else None)
                 else:
                     reading.look_whole()
-                report = app.status.gather(reading, cfg, *a, **k)
+                report = app.status.gather(self._to_draw(project, reading, (cfg, *a), k, lambda: (reading.next_copy(), copied)), cfg, *a, **k)
             finally:                                     # what it cost is this reading's, beside the factory file's own question
                 with main.tally:
                     main.counts, main.allowance = {n: main.counts[n] + hub.counts[n] for n in main.counts}, hub.allowance or main.allowance
                     for kind, (paid, free) in (hub.kinds or {}).items():
                         was = (main.kinds if main.kinds is not None else {}).setdefault(kind, [0, 0])
                         was[0], was[1] = was[0] + paid, was[1] + free
+                    for kind, more in (hub.spent or {}).items() if main.spent is not None else ():
+                        main.spent[kind] = [x + y for x, y in zip(main.spent.get(kind, (0, 0.0, 0)), more)]
             answers = reading.next_copy()
             if not part or late or answers != held:
                 quietly(lambda: room.copies.write(self, project, answers, whole if part else now, now))
@@ -2090,8 +2104,15 @@ class Projects(app.Projects):
             # ago (before somebody decided something, or before they pressed "Read again" on another copy) is not
             # handed out in its place.
             self.kept.pop((project, "report"), None)
+            clock = None
+            if app.kept.measuring():
+                from . import measure                    # (loaded only then)
+                clock, self.to_draw = measure.Clock(), None
             try:
                 report = self._read(project, progress)
+                if clock is not None:
+                    took, to_draw, self.to_draw = clock.took(), self.to_draw, None
+                    room.measure = lambda: measure.reading(room.say, project, took, self.hubs[project], to_draw() if to_draw is not None else None)
             except app.CannotAnswer as e:
                 why, sort = str(e), kind_of(e)
             except Exception as e:  # noqa: BLE001  a reading left to be done must not take the server down

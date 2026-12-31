@@ -265,12 +265,30 @@ class KeptHub(review_gate.GitHub):
         self.counts, self.allowance, self.tally = {"asked": 0, "free": 0, "paid": 0}, None, threading.Lock()
         # (0.143.0) path_kind -> [charged, free], since start_counting; None (nothing counted) unless `measuring`
         self.kinds: dict[str, list[int]] | None = {} if measuring() else None
+        self.spent: dict[str, list] | None = {} if measuring() else None      # likewise: path_kind -> [sent, seconds, failed] (measure.py)
 
     def start_counting(self) -> None:
         with self.tally:
             self.counts = {"asked": 0, "free": 0, "paid": 0}
             if self.kinds is not None:
-                self.kinds = {}
+                self.kinds, self.spent = {}, {}
+
+    def _timed(self, kind: str, ask):
+        """`ask()`, counted under its kind with how long it took."""
+        began, failed = time.perf_counter(), 1
+        try:
+            found = ask()
+            failed = 0
+            return found
+        finally:
+            took = time.perf_counter() - began
+            with self.tally:
+                held = self.spent.setdefault(kind, [0, 0.0, 0])
+                held[0], held[1], held[2] = held[0] + 1, held[1] + took, held[2] + failed
+
+    def graphql(self, query: str, variables: dict) -> dict:
+        ask = lambda: review_gate.GitHub.graphql(self, query, variables)      # noqa: E731
+        return ask() if self.spent is None else self._timed("graphql", ask)
 
     def _note(self, headers, free: bool, path: str = "") -> None:
         with self.tally:
@@ -301,6 +319,9 @@ class KeptHub(review_gate.GitHub):
     def conditional(self, path: str, accept: str = "application/vnd.github+json") -> tuple[bytes, bool, str | None]:
         """(the answer, whether GitHub said anything new, GitHub's tag for that very answer): False when it answered
         "not modified" to the tag kept, and the tag is then the one kept with the answer handed back."""
+        return self._conditional(path, accept) if self.spent is None else self._timed(path_kind(path), lambda: self._conditional(path, accept))
+
+    def _conditional(self, path: str, accept: str) -> tuple[bytes, bool, str | None]:
         key = accept + " " + path
         held = self.store.get(key)
         if held is None and self.low():

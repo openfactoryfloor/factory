@@ -23,6 +23,7 @@ PLACES = ("change", "changes", "request", "requests", "comments", "labels", "com
 SAW = ("merged", "sent back", "new version", "released", "branch renamed", "record edited", "record deleted", "from a fork", "request deleted", "labels", "old", "after a quiet day")
 WHEN = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}(?::[0-9]{2})?")
 BEFORE = re.compile(r"([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(?:\.[0-9]{1,6})?(?:Z|\+00:00)? (?:[0-9]{4}/[0-9]{2}/[0-9]{2}/[A-Za-z0-9_.$\[\]-]{1,200} )?(?=Feed of )")
+WRONG_SAID = 30                  # names of what was different, at most, in one line (feed.WRONG_SAID)
 NUMBER = r"(?:0|[1-9][0-9]{0,8})"
 COUNTED = rf"({NUMBER})(?: \(([a-z ]+ [0-9]+(?:, [a-z ]+ [0-9]+)*)\))?"
 LINE = re.compile(rf"Feed of ([1-9][0-9]{{0,17}}), (whole|part): told {COUNTED}, rows ({NUMBER}), missed ([01]); " + ", ".join(f"{name} {COUNTED}" for name in OUTCOMES).replace(f"behind {COUNTED}, ", f"(?:(behind) {COUNTED}, )?")
@@ -55,7 +56,7 @@ def read(line: str) -> dict | None:
     late = [int(n) for n in late.split(", ")] if late else []
     which = [(place, int(n)) for place, n in (one.split(" ") for one in wrong.split(", "))] if wrong else []
     if told is None or saw is None or None in by.values() or old and (saw or late) or late != sorted(set(late)) or by.get("behind") and not late \
-            or which != sorted(set(which)) or not {place for place, _ in which} <= set(by.get("different") or {}) \
+            or which != sorted(set(which)) or len(which) > WRONG_SAID or not {place for place, _ in which} <= set(by.get("different") or {}) \
             or late and not any(by[name] for name in ("behind", "untold", "different")):      # (an answer counts once, by the worst in it: what was behind may be counted in a later one)
         return None
     return {"project": number, "whole": whole == "whole", "told": told, "rows": int(rows), "missed": int(missed), "by": {name: {"all": sum(of.values()), **of} for name, of in by.items()},

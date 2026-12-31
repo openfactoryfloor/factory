@@ -8,6 +8,7 @@ import json
 import os
 import pathlib
 import re
+import shlex
 import subprocess
 import unittest
 from unittest import mock
@@ -2313,6 +2314,204 @@ class AskingForRoles(unittest.TestCase):
         self.assertEqual(roles.FUNCTION.pattern, f"({tool.SERVICE.pattern})-roles")
         self.assertEqual((roles.table_of(self.OFFICE), tool.MARKS), (self.SERVICE, roles.SPACE + "|roleson/"))
         self.assertEqual(set(tool.LEAVES) & {tool.ROLES_LEAVE}, set())                    # `create` never gives it
+
+
+class LettingAgentsIn(unittest.TestCase):
+    """`update NAME --agent-routes`, then `--agents on|off` (FACTORY_AGENTS: docs/YOUR_AGENTS.md): two routes of their own,
+    whose limits a person gives by hand, and nothing on until all of it is there."""
+
+    ON, OFF, ROUTES = ("update", "shop", "--agents", "on"), ("update", "shop", "--agents", "off"), ("update", "shop", "--agent-routes")
+    AGAIN = ("create", "shop", "--projects", "store", "--client-id", "Iv23abcdefgh", "--version", "0.160.0", "--address", ADDRESS, "--zone", ZONE)
+    OTHER = "POST /api/v1/github/events"
+
+    def setUp(self):
+        self.really = tool.AGENTS_SINCE
+        patch = mock.patch.object(tool, "AGENTS_SINCE", "0.160.0")
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def cloud(self, *more):
+        """A finished floor of the records' kind at an address of its own, signing in by one click."""
+        cloud = Cloud(images=("0.159.0-lambda", "0.160.0-lambda", "0.161.0-lambda"))
+        code, said = run(cloud, *self.AGAIN, "--secret", "floor/sign-in", *more)
+        self.assertEqual(code, 0, said)
+        return cloud
+
+    def api(self, cloud):
+        return next(iter(cloud.apis.values()))
+
+    def by_hand(self, cloud, said):
+        """The command the tool printed, run as a person would: AWS then has exactly the limits it was given, and no other."""
+        (line,) = [one.strip() for one in said.splitlines() if one.strip().startswith("aws apigatewayv2 update-stage")]
+        words = shlex.split(line)
+        self.assertEqual(words[:7], ["aws", "apigatewayv2", "update-stage", "--api-id", self.api(cloud)["ApiId"], "--stage-name", "$default"])
+        self.assertEqual((words[7], len(words)), ("--route-settings", 9))
+        self.api(cloud)["stages"][0]["RouteSettings"] = json.loads(words[8])
+        return json.loads(words[8])
+
+    def ready(self):
+        cloud = self.cloud()
+        code, said = run(cloud, *self.ROUTES)
+        self.assertEqual(code, 0, said)
+        self.by_hand(cloud, said)
+        return cloud
+
+    def refused(self, cloud, *argv, words):
+        since, before = len(cloud.did), cloud.state()
+        code, said = run(cloud, *argv)
+        self.assertEqual((code, did(cloud, since), cloud.state()), (2, [], before), said)
+        self.assertIn(words, said)
+        self.assertIn("othing was", said)
+
+    def test_the_routes_then_their_limits_by_hand_then_on_and_off(self):
+        cloud = self.cloud()
+        before, since, target = dict(env_of(cloud)), len(cloud.did), self.api(cloud)["routes"][0]["Target"]
+        self.refused(cloud, *self.ON, words="has no route `POST /mcp` and no route `GET /agent/{proxy+}`")
+        code, said = run(cloud, *self.ROUTES)
+        self.assertEqual((code, did(cloud, since)), (0, ["apigatewayv2 create-route"] * 2), said)
+        self.assertEqual([(r["RouteKey"], r["Target"], r["AuthorizationType"]) for r in self.api(cloud)["routes"]], [(key, target, "NONE") for key in ("$default", "POST /mcp", "GET /agent/{proxy+}")])
+        self.assertEqual(env_of(cloud), before)
+        self.assertIn("may drop the limits of routes it is not given", said)
+        self.refused(cloud, *self.ON, words="no limits of their own on shop")
+        limits = self.by_hand(cloud, said)
+        self.assertEqual(limits, {key: {"ThrottlingRateLimit": 2, "ThrottlingBurstLimit": 10} for key in tool.AGENT_ROUTES})
+        since = len(cloud.did)
+        code, said = run(cloud, *self.ROUTES)            # all there: nothing more to make, and it says what is next
+        self.assertEqual((code, did(cloud, since)), (0, []), said)
+        self.assertIn("Next: update shop --agents on", said)
+        self.assertNotIn("lets agents in", run(cloud, "list")[1])
+        code, said = run(cloud, *self.ON)
+        self.assertEqual((code, did(cloud, since), env_of(cloud)), (0, ["lambda update-function-configuration"], {**before, "FACTORY_AGENTS": "on"}), said)
+        self.assertIn("lets agents in", run(cloud, "list")[1])
+        since = len(cloud.did)
+        self.assertEqual((run(cloud, *self.ON)[0], did(cloud, since)), (0, []))
+        code, said = run(cloud, *self.OFF)
+        self.assertEqual((code, did(cloud, since), env_of(cloud)), (0, ["lambda update-function-configuration"], before), said)
+        self.assertIn(f"factory.agents --store dynamodb://{TABLE} --hosted {ADDRESS} off all", said)
+        self.assertEqual(run(cloud, *self.OFF)[0], 0)
+        self.assertNotIn("off all", run(cloud, *self.OFF)[1])
+
+    def test_with_agents_on_every_other_change_goes_and_keeps_them(self):
+        cloud = self.ready()
+        self.assertEqual(run(cloud, *self.ON)[0], 0)
+        env_of(cloud)["FACTORY_AGENTS_SINCE"] = "2027-01-31T09:00:00Z"      # put there by hand: kept, and sent back
+        for argv in (("update", "shop", "--version", "0.161.0"), ("update", "shop", "--decide", "on"), ("update", "shop", "--version", "0.160.0", "--decide", "off"), self.AGAIN):
+            code, said = run(cloud, *argv)
+            self.assertEqual(code, 0, said)
+            self.assertEqual((env_of(cloud)["FACTORY_AGENTS"], env_of(cloud)["FACTORY_AGENTS_SINCE"], len(self.api(cloud)["routes"])), ("on", "2027-01-31T09:00:00Z", 3))
+        self.refused(cloud, "update", "shop", "--version", "0.159.0", words="Give --agents off as well")
+        self.refused(cloud, "update", "shop", "--secret", "none", words="Give --agents off as well")
+        self.assertEqual(run(cloud, "update", "shop", "--version", "0.159.0", "--agents", "off")[0], 0)
+
+    def test_stopped_between_the_two_routes_the_same_words_carry_on(self):
+        cloud = self.cloud()
+        cloud.stops_at = len(cloud.did) + 1
+        self.assertEqual(run(cloud, *self.ROUTES)[0], 2)
+        self.assertEqual(len(self.api(cloud)["routes"]), 2)
+        self.refused(cloud, *self.ON, words="has no route `GET /agent/{proxy+}`")
+        self.refused(cloud, *self.AGAIN, words="POST /mcp")
+        since = len(cloud.did)
+        code, said = run(cloud, *self.ROUTES)
+        self.assertEqual((code, did(cloud, since)), (0, ["apigatewayv2 create-route"]), said)
+        self.by_hand(cloud, said)
+        self.assertEqual(run(cloud, *self.ON)[0], 0)
+
+    def test_the_printed_command_carries_every_limit_there_is(self):
+        cloud = self.cloud()
+        theirs = {self.OTHER: {"ThrottlingRateLimit": 20.0, "ThrottlingBurstLimit": 100, "DetailedMetricsEnabled": False}, "GET /it's": {"ThrottlingRateLimit": 1.0, "ThrottlingBurstLimit": 1}}
+        self.api(cloud)["stages"][0]["RouteSettings"] = {**theirs, "POST /mcp": {"ThrottlingRateLimit": 1.0, "ThrottlingBurstLimit": 3}}
+        limits = self.by_hand(cloud, run(cloud, *self.ROUTES)[1])
+        self.assertEqual(limits, {**theirs, "POST /mcp": {"ThrottlingRateLimit": 1.0, "ThrottlingBurstLimit": 3}, "GET /agent/{proxy+}": {"ThrottlingRateLimit": 2, "ThrottlingBurstLimit": 10}})
+        self.assertEqual(run(cloud, *self.ON)[0], 0)     # other routes with limits do not stand in its way
+
+    def test_a_limit_is_both_numbers_and_under_the_whole_floors(self):
+        good = {"ThrottlingRateLimit": 2, "ThrottlingBurstLimit": 10}
+        for wrong in (None, {}, {"ThrottlingRateLimit": 2}, {"ThrottlingBurstLimit": 10}, {**good, "ThrottlingRateLimit": 5.0}, {**good, "ThrottlingBurstLimit": 25}, {**good, "ThrottlingRateLimit": 0},
+                      {**good, "ThrottlingBurstLimit": 0}, {**good, "ThrottlingRateLimit": True}, {**good, "ThrottlingRateLimit": "2"}, {**good, "DataTraceEnabled": True}):
+            for key in tool.AGENT_ROUTES:
+                cloud = self.ready()
+                self.api(cloud)["stages"][0]["RouteSettings"][key] = wrong
+                with self.subTest(wrong=wrong, key=key):
+                    self.refused(cloud, *self.ON, words="no limits of their own on shop")
+                    self.refused(cloud, *self.AGAIN, words="stage $default")
+
+    def test_create_and_switch_take_exactly_the_two_and_no_other(self):
+        fine = self.ready()
+        self.assertEqual(run(fine, *self.AGAIN)[0], 0)
+        code, said = run(fine, "switch", "shop", "--zone", ZONE)
+        self.assertEqual(code, 0, said)
+        self.assertIn("leads to the floor shop already", said)
+        limits = {"ThrottlingRateLimit": 2, "ThrottlingBurstLimit": 10}
+
+        def with_route(key, **more):
+            return lambda a: a["routes"].append({"RouteId": "r9", "RouteKey": key, "Target": a["routes"][0]["Target"], "AuthorizationType": "NONE", **more})
+        for words, change in (("GET /admin", with_route("GET /admin")), (tool.VERSION_ROUTE, with_route(tool.VERSION_ROUTE)), ("POST /mcp", with_route("POST /mcp")),
+                              ("POST /mcp", lambda a: a["routes"].pop()), ("GET /agent", lambda a: a["routes"].pop(1)),
+                              ("GET /agent/{proxy+}", lambda a: a["routes"].pop(0)), ("POST /mcp", lambda a: a["routes"][1].update(Target="integrations/other")),
+                              ("POST /mcp", lambda a: a["routes"][1].update(AuthorizationType="AWS_IAM")), ("ANY /mcp", lambda a: a["routes"][1].update(RouteKey="ANY /mcp")),
+                              ("stage $default", lambda a: a["stages"][0]["RouteSettings"].update({"$default": limits})), ("stage $default", lambda a: a["stages"][0].update(RouteSettings={})),
+                              ("stage $default", lambda a: a["stages"][0].update(AccessLogSettings={"DestinationArn": "x"}))):
+            cloud = self.ready()
+            change(self.api(cloud))
+            for argv in (self.AGAIN, ("switch", "shop", "--zone", ZONE)):
+                with self.subTest(words=words, argv=argv[0]):
+                    self.refused(cloud, *argv, words=words if not words.startswith("stage") else "stage $default")
+        bare = self.cloud()                              # without the routes, their limits are nothing this tool gives
+        self.api(bare)["stages"][0]["RouteSettings"] = {key: limits for key in tool.AGENT_ROUTES}
+        self.refused(bare, *self.AGAIN, words="stage $default")
+
+    def test_a_route_that_is_there_and_leads_elsewhere_is_refused_and_not_made_again(self):
+        for more in ({"Target": "integrations/other"}, {"AuthorizationType": "AWS_IAM"}, {"Target": None}):
+            cloud = self.ready()
+            self.api(cloud)["routes"][1].update(more)
+            for argv in (self.ON, self.ROUTES):
+                self.refused(cloud, *argv, words="not leading where $default leads")
+        cloud = self.cloud()
+        del self.api(cloud)["routes"][0]
+        self.refused(cloud, *self.ROUTES, words="no one place where $default leads")
+
+    def test_what_else_would_not_work_is_refused(self):
+        def at_its_url():
+            return stored(Cloud(images=("0.160.0-lambda",)), version="0.160.0", FACTORY_SIGN_IN_SECRET_FROM=SECRET)
+        given = Cloud(images=("0.160.0-lambda",)).function(version="0.160.0")
+        by_code = self.ready()
+        self.assertEqual(run(by_code, "update", "shop", "--secret", "none")[0], 0)
+        self.refused(at_its_url(), *self.ON, words="no API in front of it")
+        self.refused(at_its_url(), *self.ROUTES, words="no API in front of it")
+        self.refused(given, *self.ON, words="only for a floor that serves")
+        self.refused(by_code, *self.ON, words="signs people in with one click")
+        self.refused(self.ready(), "update", "shop", "--secret", "none", "--agents", "on", words="signs people in with one click")
+        cloud = self.ready()
+        since, before = len(cloud.did), cloud.state()
+        code, said = run(cloud, "update", "--all", "--agents", "on")
+        self.assertEqual((code, did(cloud, since), cloud.state(), "never for --all" in said), (2, [], before, True), said)
+        for argv in (("update", "--all", "--agent-routes"), ("update", "shop", "till", "--agent-routes"), (*self.ROUTES, "--agents", "on"), (*self.ROUTES, "--version", "0.161.0"), ("update", "--agent-routes")):
+            self.refused(self.ready(), *argv, words="--agent-routes goes by itself")
+        old = self.ready()
+        self.assertEqual(run(old, "update", "shop", "--version", "0.159.0")[0], 0)
+        self.refused(old, *self.ON, words="came with 0.160.0")
+        self.refused(old, *self.ROUTES, words="came with 0.160.0")
+        self.assertEqual(run(old, *self.ON, "--version", "0.160.0")[0], 0)
+        with mock.patch.object(tool, "AGENTS_SINCE", ""):      # as it is until it has its number
+            self.refused(self.cloud(), *self.ON, words="does not say yet which version")
+            self.refused(self.cloud(), *self.ROUTES, words="does not say yet which version")
+
+    def test_back_on_a_list_it_goes_too_and_says_what_is_left_to_end(self):
+        cloud = self.ready()
+        self.assertEqual(run(cloud, *self.ON)[0], 0)
+        code, said = run(cloud, "update", "shop", "--projects", "list", "--repo", "example/shop")
+        self.assertEqual(code, 0, said)
+        self.assertNotIn("FACTORY_AGENTS", env_of(cloud))
+        self.assertIn("loses FACTORY_AGENTS", said)
+        self.assertIn("off all", said)
+
+    def test_it_is_the_apps_own_and_the_list_of_asks_is_as_it_was(self):
+        import factory
+        from factory import on_lambda
+        self.assertEqual(sorted(tool.AGENT_ROUTES), sorted(on_lambda.AGENT_ROUTES))
+        self.assertTrue(not self.really or tool.version_of(self.really) <= tool.version_of(factory.__version__), "the version that has it, or none until it has its number")
+        self.assertNotIn("update-stage", tool.ASKS["apigatewayv2"])
+        self.assertNotIn("delete-route", tool.ASKS["apigatewayv2"])
 
 
 class TheListingsLinks(unittest.TestCase):

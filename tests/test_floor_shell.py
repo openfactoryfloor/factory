@@ -307,7 +307,7 @@ console.log(JSON.stringify({seen, links: els.sections.children.length, asked}));
         self.assertEqual(out["seen"]["changes"], ["example / shop", "Changes"])
         self.assertEqual({k: v[1] for k, v in out["seen"].items()}, {"floor": "Floor", "requests": "Requests", "changes": "Changes", "releases": "Releases",
                                                                      "numbers": "Numbers and cost", "settings": "Project settings"})
-        self.assertEqual(out["links"], 11)                                 # (0.145.3) the organisation's heading and its three, the project's heading and its six
+        self.assertEqual(out["links"], 9)                                  # the organisation's heading and its one, the project's heading and its six
         self.assertEqual(out["asked"], ["my-requests"])                    # the person's requests, when Requests opens; never the cost
 
     def test_changes_are_a_table_with_who_made_each_its_pill_and_the_action_that_fits(self):
@@ -343,7 +343,7 @@ const counts = els.sections.children.map(li => li.text());
 console.log(JSON.stringify({said, where, counts, pushed}));""", **EVERY)
         self.assertEqual(out["said"], ["1 change is ready to merge #13", "1 change needs a person's review #14", "A release is held on “web” #9 touches payments"])
         self.assertEqual(out["where"], ["changes", "changes", "releases"])
-        self.assertEqual(out["counts"], ["example", "All projects 3", "People and roles", "Plan and billing", "shop", "Floor", "Requests", "Changes 2", "Releases 1", "Numbers and cost", "Project settings"])
+        self.assertEqual(out["counts"], ["example", "All projects 3", "shop", "Floor", "Requests", "Changes 2", "Releases 1", "Numbers and cost", "Project settings"])
 
     def test_releases_say_what_is_held_and_how_the_last_went_and_release_through_the_gate(self):
         out = run_node("""showSection("releases"); const text = els.panel.text(); const b = els.panel.all().find(n => n.tag === "button"); b.click();
@@ -494,7 +494,7 @@ console.log(JSON.stringify({orgs, projects, own, foot, footName}));""", **EVERY,
         self.assertEqual(out["own"]["list"], ["notes · no factory", "Connect this account"])      # the picker's last entry: the way to add it
         self.assertEqual(out["own"]["head"], ["someone"])
         self.assertEqual(out["own"]["rows"], ["notes Add factory"])
-        self.assertEqual(out["own"]["menu"], ["someone", "All projects", "People and roles", "Plan and billing"])
+        self.assertEqual(out["own"]["menu"], ["someone", "All projects"])
         self.assertTrue(out["own"]["noProject"])                                               # the foot says nothing of the last project
 
     def test_choosing_a_repository_with_no_factory_shows_set_up_and_the_menu_has_only_that(self):
@@ -510,13 +510,13 @@ choose("project-pick", "northgate/storefront");
 console.log(JSON.stringify({there, after, docs, gone}));""", **EVERY, floors=floors, repos=self.REPOS, me={"login": "someone", "sign_in": True, "signed_in": True})
         t = out["there"]
         self.assertEqual((t["org"], t["project"]), ("example", "blog"))      # both pickers say where you are
-        self.assertEqual(t["menu"], ["example", "All projects 3", "People and roles", "Plan and billing", "blog", "Add factory"])  # only that item (the 3: what waits on the shop), until it is set up
+        self.assertEqual(t["menu"], ["example", "All projects 3", "blog", "Add factory"])  # only that item (the 3: what waits on the shop), until it is set up
         self.assertEqual(t["head"], ["example / blog", "No factory yet"])
         self.assertEqual((t["section"], t["pushed"][-1]), ("setup", "#example/blog/setup"))      # an address of its own, naming no project
         self.assertEqual(t["link"], "https://account.example.com/setup?repository=example%2Fblog")    # handed over, the repository a hint only
         self.assertIn("Goes to account.example.com", t["text"])                              # where it goes, said before the person leaves
         self.assertTrue(t["noProject"])
-        self.assertEqual(out["after"], {"org": "northgate", "project": "Choose a project", "menu": ["northgate", "All projects", "People and roles", "Plan and billing"], "section": "home", "bare": None})
+        self.assertEqual(out["after"], {"org": "northgate", "project": "Choose a project", "menu": ["northgate", "All projects"], "section": "home", "bare": None})
         self.assertEqual(out["docs"], {"org": "northgate", "project": "docs", "section": "setup"})      # another with no factory: both follow again
         self.assertEqual(out["gone"], ["northgate/storefront"])                               # one with a factory: its floor
 
@@ -527,7 +527,7 @@ choose("project-pick", "example/blog"); choose("org-pick", "northgate");
 const go = h => { location.hash = h; winOn.popstate(); return {org: name("org-pick"), project: name("project-pick"), section, menu: menu(), named: hashParts().name}; };
 console.log(JSON.stringify({back: go("#example/blog/setup"), project: go("#example/shop"), again: go("#example/blog/setup"), gone}));""",
                        **EVERY, floors=floors, repos=self.REPOS, me={"login": "someone", "sign_in": True, "signed_in": True})
-        self.assertEqual(out["back"], {"org": "example", "project": "blog", "section": "setup", "menu": ["example", "All projects 3", "People and roles", "Plan and billing", "blog", "Add factory"], "named": ""})
+        self.assertEqual(out["back"], {"org": "example", "project": "blog", "section": "setup", "menu": ["example", "All projects 3", "blog", "Add factory"], "named": ""})
         self.assertEqual(out["project"]["section"], "floor")
         self.assertEqual(out["project"]["project"], "shop")
         self.assertEqual(out["again"]["section"], "setup")
@@ -708,9 +708,9 @@ for (const s of ["people", "billing"]) { goSection(s); const all = els.panel.all
     at: pushed[pushed.length - 1], here: els.sections.all().filter(n => n.attrs && n.attrs["aria-current"]).map(n => n.textContent), where: els.where.textContent}; }
 console.log(JSON.stringify({seen, asked}));""", **{**EVERY, "ready": ready})
             self.assertEqual(out["seen"]["people"], {"head": ["example", "People and roles", "Access is managed on GitHub."],
-                                                     "blocks": 1, "controls": 0, "at": "#example/-/people", "here": ["People and roles"], "where": "example"})
+                                                     "blocks": 1, "controls": 0, "at": "#example/-/people", "here": [], "where": "example"})
             self.assertEqual(out["seen"]["billing"], {"head": ["example", "Plan and billing", "No plan on this floor."],
-                                                      "blocks": 1, "controls": 0, "at": "#example/-/billing", "here": ["Plan and billing"], "where": "example"})
+                                                      "blocks": 1, "controls": 0, "at": "#example/-/billing", "here": [], "where": "example"})
             self.assertEqual(out["asked"], [])
 
     def test_an_organisations_two_pages_have_addresses_no_repository_can_take(self):
@@ -729,7 +729,7 @@ showSection("floor"); const seen = [go("#northgate/-/people"), go("#example/-/bi
 choose("project-pick", "example/blog"); goSection("people"); const bareToo = {section, bare, at: pushed[pushed.length - 1], menu: menu()};
 console.log(JSON.stringify({seen, bareToo, gone}));""", **EVERY, floors=[{"id": "example/shop"}, {"id": "northgate/storefront"}], repos=self.REPOS, me={"login": "someone", "sign_in": True, "signed_in": True})
         self.assertEqual(out["seen"], [{"org": "northgate", "section": "people", "head": ["northgate", "People and roles"]}, {"org": "example", "section": "billing", "head": ["example", "Plan and billing"]}])
-        self.assertEqual(out["bareToo"], {"section": "people", "bare": "example/blog", "at": "#example/-/people", "menu": ["example", "All projects 3", "People and roles", "Plan and billing", "blog", "Add factory"]})
+        self.assertEqual(out["bareToo"], {"section": "people", "bare": "example/blog", "at": "#example/-/people", "menu": ["example", "All projects 3", "blog", "Add factory"]})
         self.assertEqual(out["gone"], [])                                                     # nothing is reloaded for them
 
     def test_an_address_names_a_project_and_only_a_known_section(self):

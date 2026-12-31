@@ -1106,6 +1106,34 @@ PICTURES_SAME = ("Made by the change's own app on a test machine. The pictures a
                  "They show what it looks like, not that it is right.")
 
 
+NO_PICTURES = "No pictures for this version."
+PUSHED_WITH = re.compile(r"Pushed by the builder, run ([1-9][0-9]{0,15}), (factory-pictures-[1-3]-[0-9a-f]{16})")      # (builder.PUSHED_WITH)
+
+
+def factorys_run(gh, run: int, branch: str) -> bool:
+    """Is workflow run `run` the factory's own builder: its workflow by its path, of this repository and not of a copy
+    of it, on the default branch, and started as the builder is (on its schedule, or by name)? A run started by
+    somebody's pull request can keep an artifact under any name, so an artifact's name alone proves nothing."""
+    found = gh.get(f"actions/runs/{run}")
+    if not isinstance(found, dict) or found.get("id") != run:
+        return False
+    ours = [str(((found.get(key) or {}).get("full_name")) or "").lower() == gh.repo.lower() for key in ("repository", "head_repository")]
+    return all(ours) and str(found.get("path") or "").split("@")[0] == PAGE_WORKFLOW and found.get("event") in ("schedule", "workflow_dispatch") \
+        and bool(branch) and found.get("head_branch") == branch
+
+
+def of_this_commit(gh, head: str, pics: dict) -> bool:
+    """Are these pictures of exactly commit `head`? Only by the builder's own word, on that very commit, set with the
+    workflow's own token as it pushed it (builder.mark_pushed): the pull request's description can be edited, and a
+    commit pushed later by anybody has no such word."""
+    from . import events
+    listed = gh.get(f"commits/{head}/statuses?per_page=100")
+    if not isinstance(listed, list) or not events.pushed_mark(listed):
+        return False
+    word = PUSHED_WITH.fullmatch(str(next(s for s in listed if isinstance(s, dict) and s.get("context") == events.PUSHED_CONTEXT).get("description") or ""))
+    return bool(word) and (int(word.group(1)), word.group(2)) == (pics.get("run"), pics.get("name"))
+
+
 def open_pictures(data: bytes, allowed: list[str]) -> list[dict]:
     """The PNGs in an artifact's zip, read strictly and bounded: at most twelve entries, each named as the builder
     names them and among those its pull request lists, each at most PICTURE_MOST unpacked (by the zip's word and by
@@ -1139,9 +1167,23 @@ def open_pictures(data: bytes, allowed: list[str]) -> list[dict]:
         return []
 
 
+def pictures_at(gh, cfg: dict, pr: dict, head: str, words: dict) -> dict:
+    """`pictures_of` a built pull request, only from the factory's own run; with `head` where they are of exactly that
+    commit. `words`: its description as `built_words` read it."""
+    pics = words["pictures"]
+    try:
+        if not factorys_run(gh, pics["run"], str((pr.get("base") or {}).get("ref") or "")):
+            return {"why": NO_PICTURES}
+        exact = bool(re.fullmatch(r"[0-9a-f]{40}", head)) and of_this_commit(gh, head, pics)
+    except urllib.error.HTTPError as e:
+        return {"why": "GitHub would not show this run's pictures to you." if e.code in (401, 403, 404, 410) else "GitHub could not be read just now."}
+    return {**pictures_of(gh, cfg, words), **({"head": head} if exact else {})}
+
+
 def pictures_of(gh, cfg: dict, built: dict) -> dict:
-    """The pictures for the Request page, with the person's own GitHub access: {"pictures": [...], "words"} or
-    {"why"}. The artifact is found by the run and the name the pull request gives, its size asked first, and its zip
+    """The pictures of a built change, with the person's own GitHub access: {"pictures": [...], "words"} or
+    {"why"}. Each has its SHA-256, taken here from the bytes just opened.
+    Whose run it is, and which commit they are of, the caller asks first (factorys_run, of_this_commit). The artifact is found by the run and the name the pull request gives, its size asked first, and its zip
     fetched through GitHub's redirect by this server (never handed to the browser), bounded, and opened strictly."""
     import base64
     pics = (built or {}).get("pictures")
@@ -1167,7 +1209,7 @@ def pictures_of(gh, cfg: dict, built: dict) -> dict:
         return {"why": "The pictures could not be read as the builder keeps them, so they are not shown."}
     pages = ((((hoppers.settings(cfg) or {}).get("builder") or {}).get("show") or {}).get("pages")) or []
     words = " ".join([PICTURES_SAME if pics.get("same") else PICTURES_WORDS, *missing])
-    return {"words": words, "same": bool(pics.get("same")), "pictures": [{"when": p["when"], "page": pages[p["n"] - 1] if p["n"] <= len(pages) else None,
+    return {"words": words, "same": bool(pics.get("same")), "pictures": [{"file": p["file"], "sha256": hashlib.sha256(p["png"]).hexdigest(), "when": p["when"], "page": pages[p["n"] - 1] if p["n"] <= len(pages) else None,
                                                     "png": base64.b64encode(p["png"]).decode()} for p in opened]}
 
 

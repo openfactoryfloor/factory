@@ -57,7 +57,7 @@ import urllib.parse
 import urllib.request
 import webbrowser
 
-from . import __version__, config, cost, decide, describe, keep, kept, kms, review_gate, served, signin, status, stay, themes
+from . import __version__, config, cost, decide, describe, hoppers, keep, kept, kms, review_gate, served, signin, status, stay, themes
 from . import history as kept_history
 
 PROJECT = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9_.-]{0,99}/[A-Za-z0-9_-][A-Za-z0-9_.-]{0,99}")
@@ -119,6 +119,8 @@ ASKS = re.compile(r"/api/v1/projects/(?P<project>[^/]+/[^/]+)/my-requests(?:/(?P
 # The conversation before building (intake.Talks), read by short polls: what is new since a turn and a character.
 TALK_READ = re.compile(r"/api/v1/projects/(?P<project>[^/]+/[^/]+)/my-requests/(?P<number>[1-9][0-9]{0,8})/talk")
 PICTURES = re.compile(r"/api/v1/projects/(?P<project>[^/]+/[^/]+)/my-requests/(?P<number>[1-9][0-9]{0,8})/pictures")
+CHANGE_PICTURES = re.compile(r"/api/v1/projects/(?P<project>[^/]+/[^/]+)/changes/(?P<number>[1-9][0-9]{0,8})/pictures")      # of the exact version `head` names
+PICTURES_NOTED_SECONDS = 3600     # how long the fingerprints of the pictures a person was given are kept, for the note of their decision
 LOCAL_HOSTS = ("127.0.0.1", "localhost", "[::1]")
 # A hosted server's own address: https, a name (not a bare number), nothing after it. The proxy in front holds the certificate.
 ADDRESS = re.compile(r"https://((?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?(?::\d{1,5})?)/?")
@@ -1109,9 +1111,41 @@ class Projects:
             try:
                 if self.turns[0] != turn:
                     report, cfg = self._report(project), self._config(project)
-                return self._decide(project, what, asked, report, cfg, gh)
+                done = self._decide(project, what, asked, report, cfg, gh)
             finally:
                 self.turns[0] += 1
+        return self._noted(project, gh, done, asked)
+
+    def _pictures_seen(self, project: str, number: int, head) -> dict | None:
+        """The fingerprints this floor took of the pictures it gave this person of exactly this version of a change
+        (`_pictures`), or None. Never raises: nothing about pictures may stand in a decision's way."""
+        try:
+            held = self._shared_store().get(self._pictures_name(project, self.login(), number, head))
+            if held is None or not decide.picture_lines(held.value):      # (what cannot be said is not seen: found here, before anything is decided)
+                return None
+            return held.value
+        except Exception:  # noqa: BLE001
+            return None
+
+    def _pictures_name(self, project: str, me: dict | None, number: int, head) -> str:
+        who = (me or {}).get("id")
+        if type(who) is not int and self.room is not None:
+            raise ValueError("whose page it was is not known")      # (a floor for one person alone may not know their number)
+        return f"pictures/{project.lower()}/{who or 0}/{int(number)}/{head}"
+
+    def _noted(self, project: str, gh, done: dict, asked: dict) -> dict:
+        """After a merge, and only where the page had pictures: the note of them, as the person (decide.note_pictures).
+        The merge is done whatever becomes of the note; `pictures_noted` says whether it was added."""
+        if done.get("did") != "merge" or not (isinstance(asked.get("pictures"), str) and decide.release_gate.SHA.fullmatch(asked["pictures"])):
+            return done
+        seen = self._pictures_seen(project, done["change"], done["head"]) if asked["pictures"] == done["head"] else None
+        try:
+            if seen is None and asked["pictures"] == done["head"]:
+                raise decide.Refused("what was on the page is not known here now")
+            decide.note_pictures(gh, done["change"], done["head"], seen, (self.login() or {}).get("login"), self.opener)
+        except Exception:  # noqa: BLE001  the merge is done: whatever goes wrong with its note is said, and no more
+            return {**done, "pictures_noted": False}
+        return {**done, "pictures_noted": True}
 
     def _decide(self, project: str, what: str, asked: dict, report: dict, cfg: dict, gh) -> dict:
         """One decision, in its turn (`act` holds the lock), on the reading and the factory file given."""
@@ -1148,7 +1182,17 @@ class Projects:
                 note = {"item": number, "step": "asked_unbin", "change" if done["change"] else "request": number}
             elif what in ("send-back", "bin"):
                 me = (self.login() or {}).get("login")
-                done = (decide.send_back if what == "send-back" else decide.to_the_bin)(gh, cfg, report, number, asked.get("reason"), me, self.opener)
+                if what == "send-back":
+                    # The note of the pictures goes at the end of the one comment. Where the page had some of this very
+                    # version and their fingerprints are not known here, nothing is said of them, and the page says so.
+                    shown = asked.get("pictures")
+                    seen = self._pictures_seen(project, number, version) if isinstance(shown, str) and shown == version else None
+                    say = isinstance(shown, str) and bool(shown) and (seen is not None or shown != version)
+                    done = decide.send_back(gh, cfg, report, number, asked.get("reason"), me, self.opener, pictures=decide.picture_lines(seen) if say else None)
+                    if shown:
+                        done["pictures_noted"] = say
+                else:
+                    done = decide.to_the_bin(gh, cfg, report, number, asked.get("reason"), me, self.opener)
                 note = {"change": number, "step": "asked_send_back" if what == "send-back" else "asked_bin", "why": " ".join(str(asked.get("reason") or "").split())[:200],
                         **({"head": version} if version else {})}
             elif what == "merge":
@@ -1293,6 +1337,9 @@ class Projects:
         """The conversations, in the store the copies of this floor share (a hosted floor's table), else, on a floor that
         truly has none, this process's own."""
         from . import intake
+        return intake.Talks(self._shared_store(), project)
+
+    def _shared_store(self):
         from . import store as stores
         shared = self.talk_store
         if shared is None:
@@ -1301,7 +1348,7 @@ class Projects:
                 if _LOCAL_TALKS is None:
                     _LOCAL_TALKS = stores.Memory()
                 shared = _LOCAL_TALKS
-        return intake.Talks(shared, project)
+        return shared
 
     def _hand_over(self, project: str, number: int, value: dict) -> None:
         """The conversation's newest reply, open and empty, handed to the engine to write."""
@@ -1345,35 +1392,70 @@ class Projects:
                 raise decide.Refused("That is not one of your requests.")
             built = [p for p in page._built(gh, number) if isinstance(p, dict)]
             newest = max(built, key=lambda p: (p.get("state") == "open", p.get("number") or 0), default=None)
-            words = intake.built_words((newest or {}).get("body"))
-            pics = words.get("pictures") or {}
-            key = (project, pics.get("run"), pics.get("name"), tuple(pics.get("files") or ()))
-            now = time.monotonic()
-            with Projects.pictures_lock:
-                # What has outlived its time is let go at every ask, whoever asks, so large answers do not linger.
-                Projects.pictures_kept = {k: v for k, v in Projects.pictures_kept.items() if now - v[0] < Projects.PICTURES_KEPT_SECONDS}
-                held = Projects.pictures_kept.get(key)
-                if held:
-                    return held[1]                       # the same run's same pictures, asked again soon: nothing asked of GitHub
-                if me["id"] in Projects.pictures_fetching:
+            return self._pictures(project, gh, cfg, me, newest or {}, False)
+        except (urllib.error.URLError, OSError, ValueError) as e:
+            raise CannotAnswer("GitHub could not be read just now. Try again in a moment.") from e
+
+    def change_pictures(self, project: str, number: int, head: str) -> dict:
+        """The pictures of change `number` at exactly the version `head`, for the window it is decided in. Anybody GitHub
+        lets read the project may look; the change is read with their own access first, every time."""
+        from . import intake
+        if project not in self.hubs:
+            raise NotFound(project)
+        gh = self.hubs[project]
+        try:
+            pr = gh.get(f"pulls/{number}")
+            if not isinstance(pr, dict) or str((pr.get("head") or {}).get("sha") or "").lower() != head or hoppers.built_for(pr, gh.repo) is None:
+                return {"why": intake.NO_PICTURES}
+            return self._pictures(project, gh, self._config(project), self.login() or {}, pr, True)
+        except (urllib.error.URLError, OSError, ValueError) as e:
+            raise CannotAnswer("GitHub could not be read just now. Try again in a moment.") from e
+
+    def _pictures(self, project: str, gh, cfg: dict, me: dict, pr: dict, exact: bool) -> dict:
+        """The pictures a built change's description names, only from the factory's own run. `head` is in the answer when
+        they are of exactly the version the change stands at now, by the builder's own word on it; with `exact`, any
+        others are none. Their fingerprints are then written down for this person (`_pictures_seen`), and no picture is."""
+        from . import intake
+        words, who = intake.built_words(pr.get("body")), int(me.get("id") or 0)
+        pics, head = words.get("pictures") or {}, str((pr.get("head") or {}).get("sha") or "").lower()
+        now = time.monotonic()
+        with Projects.pictures_lock:
+            # What has outlived its time is let go at every ask, whoever asks, so large answers do not linger.
+            Projects.pictures_kept = {k: v for k, v in Projects.pictures_kept.items() if now - v[0] < Projects.PICTURES_KEPT_SECONDS}
+        if not pics:
+            return {"why": intake.NO_PICTURES} if exact else intake.pictures_of(gh, cfg, words)
+        key = (project, pics["run"], pics["name"], tuple(pics["files"]), head)
+        with Projects.pictures_lock:
+            held = Projects.pictures_kept.get(key)
+            if not held:
+                if who in Projects.pictures_fetching:
                     raise decide.Refused("Your other pictures are still being fetched. Try again when they have come.")
                 if not Projects.PICTURES_AT_ONCE.acquire(blocking=False):
                     raise decide.Refused("Pictures are being fetched for other people just now. Try again in a moment.")
-                Projects.pictures_fetching.add(me["id"])
+                Projects.pictures_fetching.add(who)
+        if held:
+            answer = held[1]                             # the same version's same pictures, asked again soon: GitHub is not asked for them
+        else:
             try:
-                answer = intake.pictures_of(gh, cfg, words)
+                answer = intake.pictures_at(gh, cfg, pr, head, words)
             finally:
                 with Projects.pictures_lock:
-                    Projects.pictures_fetching.discard(me["id"])
+                    Projects.pictures_fetching.discard(who)
                 Projects.PICTURES_AT_ONCE.release()
             if "pictures" in answer:
                 with Projects.pictures_lock:
                     if len(Projects.pictures_kept) >= Projects.PICTURES_KEPT_MOST:
                         Projects.pictures_kept.pop(min(Projects.pictures_kept, key=lambda k: Projects.pictures_kept[k][0]))
                     Projects.pictures_kept[key] = (now, answer)
-            return answer
-        except (urllib.error.URLError, OSError, ValueError) as e:
-            raise CannotAnswer("GitHub could not be read just now. Try again in a moment.") from e
+        if exact and "head" not in answer:
+            return {"why": intake.NO_PICTURES}
+        if "head" in answer and "pictures" in answer:
+            try:
+                self._shared_store().put(self._pictures_name(project, me, pr["number"], head),
+                                         {"run": pics["run"], "marks": [[p["file"], p["sha256"]] for p in answer["pictures"]]}, time.time() + PICTURES_NOTED_SECONDS)
+            except Exception:  # noqa: BLE001  the pictures are shown all the same: a decision's note then says nothing of them
+                pass
+        return answer
 
     def talk_read(self, project: str, number: int, turn: int, at: int) -> dict:
         page, gh, cfg, me, talks, value = self._talking(project, number)
@@ -1430,20 +1512,21 @@ class Projects:
             try:
                 if self.turns[0] != turn:
                     page, gh, cfg, change = self._fresh(project, number, head, merging)
-                return page, gh, change, self._decide(project, what, {**asked, "change": change["number"]}, {"open": [change]}, cfg, gh)
+                done = self._decide(project, what, {**asked, "change": change["number"]}, {"open": [change]}, cfg, gh)
             finally:
                 self.turns[0] += 1
+        return page, gh, change, self._noted(project, gh, done, asked)
 
-    def accept_request(self, project: str, number: int, head) -> dict:
+    def accept_request(self, project: str, number: int, head, pictures=None) -> dict:
         """Merge one of the person's requests' built change, at exactly the head the page showed them: read afresh
         there and then, so the person presses once and is never sent to read the project again."""
-        *_, done = self._decide_now(project, "merge", number, head, True, {})
+        *_, done = self._decide_now(project, "merge", number, head, True, {"pictures": pictures})
         return {**done, "said": "Merged. It is done."}
 
-    def send_back_request(self, project: str, number: int, reason, head=None) -> dict:
+    def send_back_request(self, project: str, number: int, reason, head=None, pictures=None) -> dict:
         """Send one of the person's requests' built change back with their words, at the head the page showed, and
         start the builder for it by name: the floor's own send-back, in the person's name, on the change read afresh."""
-        page, gh, change, done = self._decide_now(project, "send-back", number, head, False, {"reason": reason})
+        page, gh, change, done = self._decide_now(project, "send-back", number, head, False, {"reason": reason, "pictures": pictures})
         try:
             branch = str((gh.get("") or {}).get("default_branch") or "main")
         except Exception:  # noqa: BLE001
@@ -2400,13 +2483,16 @@ def answer(projects: Projects, path: str, headers, guide: str = SETUP_GUIDE, off
             return 401, {"error": str(e), "sign_in": True, "ended": e.ended}
         except CannotAnswer as e:
             return 503, {"error": str(e)}
-    shown = PICTURES.fullmatch(path)
+    shown = PICTURES.fullmatch(path) or CHANGE_PICTURES.fullmatch(path)
     if shown and PROJECT.fullmatch(shown["project"]):
+        of = urllib.parse.parse_qs(query or "").get("head") or []
+        if shown.re is CHANGE_PICTURES and not (len(of) == 1 and decide.release_gate.SHA.fullmatch(of[0])):
+            return 400, {"error": "Which version of that change is not known."}
         try:
             name = shown["project"]
             if isinstance(projects, Floors):
                 projects, name = projects.opened(name)
-            return 200, projects.request_pictures(name, int(shown["number"]))
+            return 200, projects.request_pictures(name, int(shown["number"])) if shown.re is PICTURES else projects.change_pictures(name, int(shown["number"]), of[0])
         except NotFound:
             return 404, {"error": "This server does not answer for that project."}
         except SignedOut as e:
@@ -2506,9 +2592,9 @@ def ask(projects: Projects, path: str, headers, body: bytes) -> tuple[int, dict]
         if isinstance(projects, Floors):
             projects, name = projects.opened(name)
         if route["number"] and route["what"] == "send-back":
-            return 200, projects.send_back_request(name, int(route["number"]), asked.get("reason"), asked.get("head"))
+            return 200, projects.send_back_request(name, int(route["number"]), asked.get("reason"), asked.get("head"), asked.get("pictures"))
         if route["number"] and route["what"] == "accept":
-            return 200, projects.accept_request(name, int(route["number"]), asked.get("head"))
+            return 200, projects.accept_request(name, int(route["number"]), asked.get("head"), asked.get("pictures"))
         if route["number"] and route["what"] == "talk":
             return 200, projects.talk_say(name, int(route["number"]), asked.get("text"))
         if route["number"] and route["what"] == "go":

@@ -177,7 +177,7 @@ class OnlyYourOwn(unittest.TestCase):
             def _built(self, gh, number):
                 raise AssertionError("not asked")
         me = {"id": 1, "login": "alice"}
-        stub = type("S", (), {"_asking": lambda self, project: (Page(), Hub(), CFG, me)})()
+        stub = type("S", (app.Projects,), {"__init__": lambda self: None, "_asking": lambda self, project: (Page(), Hub(), CFG, me)})()
         with self.assertRaises(decide.Refused):
             app.Projects.request_pictures(stub, "example/shop", 5)
         self.assertEqual(Hub.asked, ["issues/5"])
@@ -319,6 +319,8 @@ class TheSecondReview(unittest.TestCase):
         body = builder.PICTURES_SAID.format(run=9, name=f"factory-pictures-1-{sha}", files="before-1.png,after-1.png", flags="")
 
         class Hub:
+            repo = "example/shop"
+
             def __init__(self):
                 self.asked = []
 
@@ -326,14 +328,17 @@ class TheSecondReview(unittest.TestCase):
                 self.asked.append(path)
                 if path.startswith("issues/"):
                     return {"number": 5, "user": {"id": 1}}
+                if path == "actions/runs/9":
+                    return {"id": 9, "path": ".github/workflows/factory-builder.yml", "event": "workflow_dispatch", "head_branch": "main",
+                            "repository": {"full_name": "example/shop"}, "head_repository": {"full_name": "example/shop"}}
                 return {"artifacts": [{"id": 3, "name": f"factory-pictures-1-{sha}", "size_in_bytes": 10, "expired": False}]}
 
             def redirected(self, path, most, seconds=90):
                 self.asked.append(path)
                 return zipped({"before-1.png": png(), "after-1.png": png()})
         hub = Hub()
-        page = type("P", (), {"_built": lambda self, gh, n: [{"number": 6, "state": "open", "body": body}]})()
-        stub = type("S", (), {"_asking": lambda self, project: (page, hub, CFG, {"id": 1, "login": "alice"})})()
+        page = type("P", (), {"_built": lambda self, gh, n: [{"number": 6, "state": "open", "body": body, "base": {"ref": "main"}, "head": {"sha": ""}}]})()
+        stub = type("S", (app.Projects,), {"__init__": lambda self: None, "_asking": lambda self, project: (page, hub, CFG, {"id": 1, "login": "alice"})})()
         app.Projects.pictures_kept.clear()
         taken = [app.Projects.PICTURES_AT_ONCE.acquire(blocking=False) for _ in range(2)]
         try:
@@ -389,14 +394,14 @@ class TheFollowUp(unittest.TestCase):
         from factory import app
         app.Projects.pictures_kept.clear()
         app.Projects.pictures_kept.update({("old", i, "n", ()): (-10_000.0, {"pictures": ["big"]}) for i in range(3)})
-        stub = type("S", (), {"_asking": lambda self, project: (type("P", (), {"_built": lambda s, g, n: []})(), type("H", (), {"get": lambda s, p: {"number": 5, "user": {"id": 1}}})(), CFG, {"id": 1, "login": "a"})})()
+        stub = type("S", (app.Projects,), {"__init__": lambda self: None, "_asking": lambda self, project: (type("P", (), {"_built": lambda s, g, n: []})(), type("H", (), {"get": lambda s, p: {"number": 5, "user": {"id": 1}}})(), CFG, {"id": 1, "login": "a"})})()
         app.Projects.request_pictures(stub, "example/shop", 5)
         self.assertEqual(app.Projects.pictures_kept, {})
         self.assertLessEqual(app.Projects.PICTURES_KEPT_MOST, 4)
 
     def test_one_place_for_each_person(self):
         from factory import app, decide
-        stub = type("S", (), {"_asking": lambda self, project: (type("P", (), {"_built": lambda s, g, n: []})(), type("H", (), {"get": lambda s, p: {"number": 5, "user": {"id": 1}}})(), CFG, {"id": 1, "login": "a"})})()
+        stub = type("S", (app.Projects,), {"__init__": lambda self: None, "_asking": lambda self, project: (type("P", (), {"_built": lambda s, g, n: [{"number": 6, "body": builder.PICTURES_SAID.format(run=9, name="factory-pictures-1-" + "b" * 16, files="after-1.png", flags="")}]})(), type("H", (), {"get": lambda s, p: {"number": 5, "user": {"id": 1}}})(), CFG, {"id": 1, "login": "a"})})()
         app.Projects.pictures_kept.clear()
         app.Projects.pictures_fetching.add(1)
         try:

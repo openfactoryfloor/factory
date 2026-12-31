@@ -268,7 +268,7 @@ class Runs(unittest.TestCase):
             self.assertEqual(out["at"][1:], [10, 20, 30, 30], out)                 # twice as long each time, up to half an hour
             self.assertEqual(out["text"], "could not check just now: trying again in 30 minutes")
             self.assertEqual((out["kept"], out["drawn"]), ([{"number": 1}], 0))     # what is shown is kept
-            self.assertTrue(all(w.startswith("Could not check for a newer reading just now: ") for w in out["words"]), out["words"])
+            self.assertTrue(all(w.startswith("Could not update: ") for w in out["words"]), out["words"])
             self.assertEqual((out["back"], out["cleared"]), ("while this tab is in front", ""))
             self.assertLessEqual(out["next"], 3)                                    # and back to its own pace
 
@@ -426,10 +426,10 @@ class Runs(unittest.TestCase):
           }
           console.log(JSON.stringify(got));
         """)
-        self.assertEqual(out[0], "Could not check for a newer reading just now: The server could not be reached, or its answer could not be read. What is shown is kept, and it is asked again in 10 minutes.")
+        self.assertEqual(out[0], "Could not update: No answer from the server. Trying again in 10 minutes.")
         self.assertEqual(out[1], out[0])                                           # never the browser's parser message
-        self.assertEqual(out[2], "Could not check for a newer reading just now: This floor cannot answer just now. What is shown is kept, and it is asked again in 10 minutes.")
-        self.assertEqual(out[3], "Could not check for a newer reading just now: GitHub could not be reached. What is shown is kept, and it is asked again in 10 minutes.")
+        self.assertEqual(out[2], "Could not update: This floor cannot answer just now. Trying again in 10 minutes.")
+        self.assertEqual(out[3], "Could not update: GitHub could not be reached. Trying again in 10 minutes.")
 
     def test_a_newer_kept_reading_beside_a_failure_is_taken_up_and_the_failure_still_said(self):
         out = run_node("""
@@ -555,7 +555,7 @@ class Stamped(unittest.TestCase):
         self.assertEqual(seen["at1h"], ["Updated 1 hour ago"] * 2)
         self.assertEqual(seen["at2h"], ["Updated 2 hours ago"] * 2)
         self.assertEqual(seen["at1d"], ["Updated " + out["made"]] * 2)          # a day old: its day and clock time
-        self.assertEqual(seen["gaveUp"][0], "Updated " + out["made"] + " · no newer reading came · Refresh to try again")
+        self.assertEqual(seen["gaveUp"][0], "Updated " + out["made"] + " · not updated · press Refresh")
         self.assertEqual(out["asked"], 0)                                      # nothing asked of anything to say it
 
 

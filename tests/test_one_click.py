@@ -767,7 +767,7 @@ class OverTheWire(unittest.TestCase):
         self.standings["R"] = "read"
         pair_, shown, _, _ = self.begin(forwarded="203.0.113.12")
         self.gh.answers = [pair("R")]
-        self.refusal(*self.ask("GET", back(code="the-code", state=shown["state"]), cookies=[pair_]), 403, "GitHub knows you as @person-R, but does not say you may work on this project")
+        self.refusal(*self.ask("GET", back(code="the-code", state=shown["state"]), cookies=[pair_]), 403, "You are @person-R on GitHub. You need access to this project on GitHub.")
         # GitHub would not say whether they are
         self.signins.standing = lambda mine: (_ for _ in ()).throw(OSError("no answer"))
         pair_, shown, _, _ = self.begin(forwarded="203.0.113.13")

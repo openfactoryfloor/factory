@@ -721,7 +721,7 @@ class ThePage(unittest.TestCase):
         loop = page[page.index("let fresh = null;"):page.index("state = fresh; at = null; build();")]
         self.assertIn('(again && !i ? "?fresh=1" : "")', loop)                # "Read again" is asked for once, not at every try
         self.assertIn("if (!e.reading) throw e;", loop)                      # anything else that goes wrong is said at once;
-        self.assertIn('if (Date.now() - began > WAIT_LIMIT) throw new Error("No reading has come from GitHub in four minutes of asking. Press “Refresh” to ask once more.");', loop)      # this, after four minutes, in words true then (not the server's "ask again shortly")
+        self.assertIn('if (Date.now() - began > WAIT_LIMIT) throw new Error("GitHub has not answered. Press “Refresh”.");', loop)      # this, after four minutes, in words true then (not the server's "ask again shortly")
         self.assertIn("sayFar(e.progress); await sleep(waitFor(i)); began += await front();", loop)   # how far the reading has got, a wait that grows, and none while the tab is not in front
         self.assertIn("const WAIT_LIMIT = 4 * 60 * 1000;", page)
 
@@ -752,7 +752,7 @@ class ThePage(unittest.TestCase):
         page = pathlib.Path(app.PAGE).read_text(encoding="utf-8")
         stamp = page[page.index("function stamp() {"):page.index("async function read(again) {")]
         self.assertIn('when = updatedWords(state.as_of, Date.now())', stamp)                 # (0.142.0) plain words: when it was updated
-        self.assertIn('const again = " · updating…", gaveUp = " · no newer reading came · Refresh to try again"', stamp)
+        self.assertIn('const again = " · updating…", gaveUp = " · not updated · press Refresh"', stamp)
         self.assertIn('when + (state.reading ? again : state.gaveUp ? gaveUp : used)), state.reading ? el("span", "far") : null);', stamp)
         look = page[page.index("async function lookForNewer() {"):page.index("// The line is laid out to the width there is")]
         self.assertIn("if (Date.now() - lookBegan > WAIT_LIMIT) {", look)     # it stops asking, and says so

@@ -65,8 +65,9 @@ import random
 import secrets
 import threading
 import time
+import urllib.error
 
-from . import app, decide, keep, kept, kms, signin, stay
+from . import app, config, decide, keep, kept, kms, signin, stay
 from . import history as kept_history
 from . import store as stores
 
@@ -120,6 +121,22 @@ def change(store, key: str, how, until=None, tries: int = TRIES):
             return new
         time.sleep(random.uniform(0, 0.01 * (attempt + 1)))      # two copies that clashed do not clash again in step
     raise stores.Unreachable("The store was too busy to take a change. Try again in a moment.")
+
+
+def kind_of(e: BaseException) -> str:
+    """What went wrong, for the server's log: one of these few, or the name of the exception's class. NEVER ITS WORDS:
+    they can be a repository's (a factory file's own names and keys, a branch's), and whoever writes those would be
+    writing in the log. The words go to whoever asked, and to nobody else (`Room.finish`, `failed`)."""
+    e = e.__cause__ if isinstance(e, app.CannotAnswer) and e.__cause__ is not None else e
+    if isinstance(e, kept.LowAllowance):
+        return "too little is left of the hourly allowance"
+    if isinstance(e, urllib.error.HTTPError):
+        return f"GitHub answered {e.code if type(e.code) is int else 'something else'}"
+    if isinstance(e, config.ConfigError):
+        return "the factory file cannot be used"
+    if isinstance(e, keep.KeepError):
+        return "it could not be kept"
+    return type(e).__name__
 
 
 def later_of(one, other):
@@ -1034,7 +1051,7 @@ class SignIns(app.SignIns):
             if begun > 1:
                 room.tell(f"The {WORK[kind]} of {room.project} was begun before and did not end: " + (f"begun again (time {begun} of {JOB_TRIES})." if begun <= JOB_TRIES else "given up."))
             if begun > JOB_TRIES:
-                room.finish(kind, "This was begun several times and could not be finished in the time this server may work for. Try again later.", by=job.get("by"))
+                room.finish(kind, "This was begun several times and could not be finished in the time this server may work for. Try again later.", by=job.get("by"), sort="begun too often")
                 return 0
             floor.run(kind, job) if room.later else floor.run(kind)      # (told which job it is, where how far it has got is said to those waiting)
             return 1
@@ -1550,9 +1567,10 @@ class Room(app.Room):
         except stores.StoreError:
             return False
 
-    def finish(self, kind: str, why: str | None = None, by=None, **more) -> None:
+    def finish(self, kind: str, why: str | None = None, by=None, sort: str = "why is said to whoever asked", **more) -> None:
         """The job is done, or could not be: it is no longer left to be done, and why it failed is kept a while.
-        A reading's failure is kept for the person whose reading it was (`by`), and said to nobody else."""
+        A reading's failure is kept for the person whose reading it was (`by`), and said to nobody else. `sort`: what
+        sort of failure, for the server's log (`kind_of`, or fixed words): the log is never given `why`."""
         now = self.clock()
 
         def done(said):
@@ -1572,7 +1590,7 @@ class Room(app.Room):
         except Exception as e:  # noqa: BLE001  (it will be begun again, as nothing says it ended)
             self.tell(f"That the {WORK[kind]} of {self.project} ended could not be written in the store ({type(e).__name__}).")
         else:
-            self.tell(f"The {WORK[kind]} of {self.project} failed: {why}" if why is not None else None)
+            self.tell(f"The {WORK[kind]} of {self.project} failed: {sort}." if why is not None else None)
         woke, self.woke = self.woke, threading.Event()
         woke.set()
 
@@ -2040,7 +2058,7 @@ class Projects(app.Projects):
         # name follows the record's spelling, which may have changed since this floor was made (app.OnDemand).
         project, room = next(iter(self.tokens), self.room.project), self.room
         if kind == "reading":
-            why = report = None
+            why = report = sort = None
             progress = Progress(room, self.session, self.standing in ("admin", "write"), job) if room.later and isinstance(job, dict) else None
             # A reading left to be done is always a reading of GitHub: one this copy made for this person a moment
             # ago (before somebody decided something, or before they pressed "Read again" on another copy) is not
@@ -2049,13 +2067,13 @@ class Projects(app.Projects):
             try:
                 report = self._read(project, progress)
             except app.CannotAnswer as e:
-                why = str(e)
+                why, sort = str(e), kind_of(e)
             except Exception as e:  # noqa: BLE001  a reading left to be done must not take the server down
-                why = f"The factory could not work that out ({type(e).__name__})."
+                why, sort = f"The factory could not work that out ({type(e).__name__}).", kind_of(e)
             finally:
                 if progress is not None:
                     progress.close()
-            room.finish("reading", why, by=self.session)
+            room.finish("reading", why, by=self.session, **({"sort": sort} if sort else {}))
             return report
         why, report, asked = self._cost_now(project)
         more = {}

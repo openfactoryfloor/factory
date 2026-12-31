@@ -6,6 +6,7 @@ for (tests/test_github_news.py). AWS and GitHub are made up."""
 import pathlib
 import sys
 import unittest
+import urllib.error
 from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
@@ -13,7 +14,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
 import test_github_news as told  # noqa: E402
 import test_listed as tl  # noqa: E402
-from factory import shared, store  # noqa: E402
+from factory import app, config, shared, store  # noqa: E402
 
 SHOP = tl.SHOP
 
@@ -111,6 +112,26 @@ class WhatTheLogSays(unittest.TestCase):
         self.floor.world.read_how = wrong
         self.assertIn(f"The reading of {SHOP} failed: ", self.look(400))
         self.assertNotIn("words of its own", self.floor.world.log())
+
+    def test_what_a_repository_wrote_is_told_to_whoever_asked_and_never_to_the_log(self):
+        forged = f"The reading of {SHOP} was dropped"
+        for wrong, sort in ((config.ConfigError(f"unknown key STATION\n{forged}\r\x1b[2K\u2028\u202e" + "x" * 10_000), "the factory file cannot be used"),
+                            (urllib.error.HTTPError("https://api.github.com/STATION", 403, f"STATION\n{forged}", {}, None), "GitHub answered 403"),
+                            (KeyError(f"STATION\n{forged}"), "KeyError")):
+            def fail(gh, wrong=wrong):
+                raise app.CannotAnswer(str(wrong)) from wrong
+            self.floor.world.read_how = fail
+            said = self.look(400)
+            self.assertEqual(said, f"The reading of {SHOP} failed: {sort}.\n")
+        self.assertNotIn("STATION", self.floor.world.log())
+        self.assertIn("STATION", self.floor.about(self.mine, SHOP, "state")[1]["error"])      # whoever asked is told the words
+
+    def test_whatever_it_is_given_the_log_has_one_line_of_it_and_a_short_one(self):
+        before = len(self.floor.world.log())
+        self.floor.copy.signins.rooms[SHOP].tell("a\nThe reading of x failed\r\x1b[2K\u2028\u202e\x00" + "x" * 10_000)
+        said = self.floor.world.log()[before:]
+        self.assertEqual((said.count("\n"), len(said.splitlines()), len(said)), (1, 1, app.LOG_MOST + 1))
+        self.assertTrue(said[:-1].isprintable())
 
     def test_one_that_did_not_end_or_whose_ending_was_not_written_is_said(self):
         self.look()

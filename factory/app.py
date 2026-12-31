@@ -101,6 +101,7 @@ KEPT_SECONDS = 300               # how long an answer worked out from GitHub is 
 # last one cost: a reading that GitHub answers "not modified" costs nothing, one that has to read everything does.
 # WHAT IS KEPT IS FOR SHOWING: no deciding route decides on a kept reading alone (decide.py, "what is decided on").
 QUICK_SECONDS, QUIET_SECONDS, READING_SHARE = 60, 900, 0.2
+LOG_MOST = 500                   # characters of one line in the log (log_line)
 VERSION_EVERY = 2                # one session's "has it changed?" is answered at most this often; sooner, from memory
 COST_SECONDS = 3600              # how long a cost report is handed out again: it is several hundred questions to GitHub, sometimes far more
 COST_DAYS = 7                    # how far back the app's cost report looks
@@ -409,6 +410,13 @@ def every_one(serving) -> tuple:
     if type(serving) is not served.Fixed:
         raise TypeError("Only the fixed list of projects given at start can be walked; this walk has not been made for any other.")
     return serving.names
+
+
+def log_line(text) -> None:
+    """One line in the server's log, whatever it is given: what does not print (a line break, a control or a
+    direction character) is a space, and it is LOG_MOST characters at most. So nothing said there can look like
+    another line."""
+    print("".join(c if c.isprintable() else " " for c in str(text)[:LOG_MOST]), file=sys.stderr, flush=True)
 
 
 def kept_name(entry) -> str:
@@ -4262,7 +4270,7 @@ def build(argv: list[str] | None = None, sharing: dict | None = None, proxied: b
                 how["auto_callers"] = shared.Callers(table, most=AUTO_MOST, kind="auto-caller/")
         if table is not None:
             signins = shared.SignIns(args.sign_in, () if by_records else project if len(projects) == 1 else projects, table, locker, "https://" + site.host, deciding=args.decide,
-                                     let_in=args.let_in, secret=secret, places=places, serving=serving, say=lambda text: print(text, file=sys.stderr, flush=True),
+                                     let_in=args.let_in, secret=secret, places=places, serving=serving, say=log_line,
                                      **({"listed": True, "reaching": reaching} if by_records else {}), **({"news": told} if told is not None else {}), **({"copies": copies} if copies is not None else {}), listing=listing, **(sharing or {}))
             signins.roles = asks_roles
             return handler(None, page, signins, site, shared.Callers(table), **({"door": intake.Door("", hosted=True)} if args.intake else {}), **how), signins

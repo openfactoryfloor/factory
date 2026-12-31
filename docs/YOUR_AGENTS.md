@@ -26,6 +26,10 @@ It cannot ask for work, merge, reject, release or give a go-ahead. When somethin
 
 **What it reads goes to whoever makes it.** If your project is private, that is private work going to them.
 
+**It may use a tenth of your GitHub allowance: 500 questions in any hour**, for all your agents together, however many there are and however often they ask. GitHub gives you 5,000 for everything you do. Past the tenth an agent is told when to ask again, and your own page goes on.
+
+**So what it is told may be older than your page.** It is given the newest reading there is, yours included. When that is old, one is made for it: five minutes after the last at the soonest, and later when the last one was dear. A project too big for the tenth is read for it only when you open its page. It never has the cost worked out: it is given what the page last showed.
+
 **Titles and names are other people's words.** Each answer by MCP says so first. An agent that does as a title tells it is a risk of the agent's own, and looking is all it could do here.
 
 ## Keep it to some organisations
@@ -67,8 +71,10 @@ For a floor at [an address of its own](SERVERLESS.md#an-address-of-its-own). Age
 3. **Give them their limits, by hand, once.** The tool may not change a stage, so it prints the command. It looks like this:
    ```
    aws apigatewayv2 update-stage --api-id API --stage-name '$default' \
-       --route-settings '{"POST /mcp": {"ThrottlingRateLimit": 2, "ThrottlingBurstLimit": 10}, "GET /agent/{proxy+}": {"ThrottlingRateLimit": 2, "ThrottlingBurstLimit": 10}}'
+       --route-settings '{"POST /mcp": {"ThrottlingRateLimit": 2, "ThrottlingBurstLimit": 5}, "GET /agent/{proxy+}": {"ThrottlingRateLimit": 1, "ThrottlingBurstLimit": 3}}'
    ```
+   So few at once because a floor runs five copies at most, and people's pages need some of them. Five lets an agent begin, which is about three quick questions.
+
    **Changing a stage may drop the limits of routes left out of it.** The command as printed carries every limit there is now: run it as printed, soon after it is printed. Then look that every route still has its limit: `aws apigatewayv2 get-stages --api-id API`. None of this has been tried on AWS: try it first on an API that does not matter.
 4. Let agents in. It is refused until all of that is there:
    ```
@@ -91,6 +97,7 @@ No new table, key or permission is needed. Every other `update` goes on as befor
 | `agentpass-renewing/…`, `agentpass-refused/…` | As `renewing/` and `refused/`, for it |
 | `agentsall` | A hash and an ending for each agent: 1,000 at most on a floor |
 | `agentspeople` | The number of everybody who connected one, for six months: 5,000 at most. `off all` goes by it |
+| `agentspent/PERSON` | How many questions that person's agents had GitHub charge for, by the minute, for the last hour |
 | `agenttrips/PERSON` | When GitHub made a token for this person in the last hour |
 | `connecting/HASH`, `agentattempt/HASH` | An agent being connected, ten minutes at most: its name, and for a moment the pair and the verifier, both **locked** |
 | `agentfresh/PERSON/PROJECT` | For a minute: a new reading was asked for |
@@ -99,6 +106,7 @@ No new table, key or permission is needed. Every other `update` goes on as befor
 - **The floor cannot write for an agent.** What answers it holds a word in place of a token. The token is put on in one place, which sends a `GET` to `api.github.com` and refuses everything else, GraphQL and redirects included.
 - **So two things differ from the page.** An agent is told whether there are pictures and given a link, never a picture: which ones the page showed *you* is written down with what you decide, and an agent's look must never pass for yours. And a reading made for an agent lacks what only GraphQL says, so it is kept apart (`agents.reading.json`), never shown to people and never put in the project's history. An agent is given a person's reading when that is the newer.
 - **Connecting is held to three an hour**, and refused when GitHub has already made six tokens for the person in the hour. GitHub drops the oldest past ten, which would sign somebody out. Nothing an agent does begins a trip through GitHub.
-- **An agent may ask 60 times a minute and 1,000 an hour**, and have one new reading a minute for each project, whoever's agent asks for that person. The first two are counted by each copy of the function alone, so with several copies running the true limit is higher; the routes' own limits hold for all.
+- **An agent may ask 60 times a minute and 1,000 an hour**, and "Read again" once a minute for each project, if [the tenth](#what-it-can-do) allows it. The first two are counted by each copy of the function alone, so with several copies running the true limit is higher; the routes' own limits hold for all.
+- **The tenth is counted in the floor's store, before GitHub is asked**, so it holds for every copy and every agent of that person. Readings leave a hundred of the 500 for the rest. An answer of "not modified" is free, as it is at GitHub. When the store cannot be asked, nothing is asked of GitHub.
 - **A key and a sign-in in one request are refused**, and so is a request from another website's page.
 - **Turning off a person's last agent** also ends that one token at GitHub, never their permission for the app.

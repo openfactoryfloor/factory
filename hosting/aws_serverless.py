@@ -218,7 +218,9 @@ ROLES_LEAVE = "read-role-marks"                  # as NEWS_LEAVE: `create` does 
 AGENTS = "FACTORY_AGENTS"                        # its one value here is `on`: off is the setting taken away
 AGENTS_SINCE = "0.157.0"
 AGENT_ROUTES = ("POST /mcp", "GET /agent/{proxy+}")      # as factory/on_lambda.py names them
-AGENT_LIMITS = {"ThrottlingRateLimit": 2, "ThrottlingBurstLimit": 10}      # what the printed command gives each: any that is under the whole floor's (RATE, BURST) is taken
+AGENT_LIMITS = {"POST /mcp": {"ThrottlingRateLimit": 2, "ThrottlingBurstLimit": 5},      # what the printed command gives each. At once: few, because COPIES
+                "GET /agent/{proxy+}": {"ThrottlingRateLimit": 1, "ThrottlingBurstLimit": 3}}      # run at once and people's pages need them too. Any under the whole floor's (RATE, BURST) is taken
+BOTH_LIMITS = ("ThrottlingRateLimit", "ThrottlingBurstLimit")
 # THE REPOSITORIES LISTING'S TWO LINKS (`update NAME --app-slug SLUG` / `--account ADDRESS`, from 0.144.0: docs/APP.md,
 # "Every repository you can reach"). The GitHub App's slug, for GitHub's page to install it on another account; and an
 # account service's setup page, where "Set it up" hands over. Each held to the app's own form (`slug_fits`,
@@ -517,9 +519,9 @@ def agents_run(name: str, version: str) -> None:
 
 def agent_limited(limits) -> bool:
     """A limit of its own, on how many a second and how many at once, both under the whole floor's: and no other setting."""
-    if not isinstance(limits, dict) or any(v for k, v in limits.items() if k not in AGENT_LIMITS):
+    if not isinstance(limits, dict) or any(v for k, v in limits.items() if k not in BOTH_LIMITS):
         return False
-    rate, burst = (limits.get(k) for k in AGENT_LIMITS)
+    rate, burst = (limits.get(k) for k in BOTH_LIMITS)
     return all(type(n) in (int, float) and n > 0 for n in (rate, burst)) and rate < RATE and burst < BURST
 
 
@@ -546,7 +548,7 @@ def limits_by_hand(api: dict) -> str | None:
     held = next((s.get("RouteSettings") or {} for s in api["stages"] if s.get("StageName") == DEFAULT), {})
     if all(agent_limited(held.get(key)) for key in AGENT_ROUTES):
         return None
-    whole = {**held, **{key: held[key] if agent_limited(held.get(key)) else AGENT_LIMITS for key in AGENT_ROUTES}}
+    whole = {**held, **{key: held[key] if agent_limited(held.get(key)) else AGENT_LIMITS[key] for key in AGENT_ROUTES}}
     return f"aws apigatewayv2 update-stage --api-id {api['id']} --stage-name '{DEFAULT}' --route-settings {shlex.quote(json.dumps(whole))}"
 
 

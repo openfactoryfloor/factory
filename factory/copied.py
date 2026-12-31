@@ -78,6 +78,14 @@ JOBS = re.compile(r"actions/runs/(\d+)/jobs\?.*")
 BY_IDS = re.compile(rf"compare/{SHA}\.\.\.{SHA}|contents/[^?]+\?ref={SHA}")      # what two commits, or a file at one, are: named by whole ids, it cannot change
 
 
+def _runs(lists) -> dict:
+    """{a run's number: {(its status, its attempt)}} as these lists of runs have it."""
+    found = {}
+    for one in [one for said in lists for one in json.loads(said).get("workflow_runs") or []]:
+        found.setdefault(one.get("id"), set()).add((one.get("status"), one.get("run_attempt")))
+    return found
+
+
 def due(now: float, whole: float, at: float, told: bool = False) -> tuple[bool, bool]:
     """(whether a reading may ask only what moved, whether it is one that puts the whole one off). A whole one is due
     WHOLE_SECONDS after the last. But the first after a while waits for the lists alone, as somebody is waiting for
@@ -166,11 +174,11 @@ class Reading(kept.Reading):
     for is handed on cut to them, whether GitHub gave it just now or before, so that a page is the same either way.
     `held`: the copy's answers. `touched`: what is asked again; None while everything is, as in a whole reading."""
 
-    OWN = (*kept.Reading.OWN, "held", "touched", "got", "used", "listed")
+    OWN = (*kept.Reading.OWN, "held", "touched", "got", "used", "listed", "ended_then")
 
     def __init__(self, hub, held: dict):
         super().__init__(hub)
-        self.held, self.touched, self.got, self.used, self.listed = held, None, {}, set(), ((), {})
+        self.held, self.touched, self.got, self.used, self.listed, self.ended_then = held, None, {}, set(), ((), {}), None
 
     def ask_again(self, pool) -> None:
         """Ask what was held and is to be asked again, side by side, so that the reading finds it answered."""
@@ -238,19 +246,24 @@ class Reading(kept.Reading):
 
     def ended(self, path: str) -> bool:
         """Are these the jobs held of a run that has ended, in the attempt GitHub's own list says, in THIS reading, that it is
-        in? An attempt that has ended never changes (events.run_jobs). A line's last release is looked for in the jobs of
+        in, and that the last reading had it in too (`had_ended`)? An attempt that has ended never changes (events.run_jobs). A line's last release is looked for in the jobs of
         up to a hundred such runs (release.last_release_and_since), and a whole reading asked for each one again."""
         named = JOBS.fullmatch(path)
-        if named is None or path not in self.held:
+        if named is None or path not in self.held or not self.had_ended(path):
             return False
         lists = tuple(name for name, said in list(self.got.items()) if name.partition("?")[0].endswith("/runs") and said is not self.held.get(name))      # (GitHub's answers of now, new or "not modified")
         if self.listed[0] != lists:
-            found = {}
-            for one in [one for name in lists for one in json.loads(self.got[name][1]).get("workflow_runs") or []]:
-                found.setdefault(one.get("id"), set()).add((one.get("status"), one.get("run_attempt")))
-            self.listed = (lists, found)
+            self.listed = (lists, _runs(self.got[name][1] for name in lists))
         said, jobs = self.listed[1].get(int(named.group(1)), ()), json.loads(self.held[path][1]).get("jobs")
         return isinstance(jobs, list) and bool(jobs) and all(job.get("status") == "completed" for job in jobs) and said == {("completed", max(job.get("run_attempt") or 0 for job in jobs))}
+
+    def had_ended(self, path: str) -> bool:
+        """Did GitHub's lists, as the last reading left them, already have the run of these jobs ended in the attempt held? If not,
+        what is held may be from while it was going, when one job had ended and the next was not there yet: it is asked once more."""
+        if self.ended_then is None:
+            self.ended_then = _runs(said[1] for name, said in list(self.held.items()) if name.partition("?")[0].endswith("/runs"))
+        jobs = json.loads(self.held[path][1]).get("jobs") or []
+        return self.ended_then.get(int(JOBS.fullmatch(path).group(1)), ()) == {("completed", max((job.get("run_attempt") or 0 for job in jobs), default=0))}
 
     def final(self, path: str, still=None):
         """As kept.Reading.final: what cannot change is not asked again once it is held, in a whole reading either."""
@@ -259,7 +272,7 @@ class Reading(kept.Reading):
             return json.loads(self._once((JSON, name), lambda: self._asked(name, path, fields, False)))
         have = self.held.get(path)
         found = json.loads(have[1]) if have is not None else None
-        if found is not None and (still is None or still(found)):
+        if found is not None and (still is None or still(found)) and (JOBS.fullmatch(path) is None or self.had_ended(path)):
             return json.loads(self._once((JSON, path), lambda: self._asked(path, path, None, False)))
         return self.get(path)
 

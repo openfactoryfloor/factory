@@ -102,6 +102,10 @@ What was decided is added to the kept history as a step (`asked_release` with `l
 
 A hosted server will fill the same two answers from a sign-in with GitHub in place of the machine's own access. Nothing else about the API changes.
 
+## Every address, on one list
+
+`factory/actions.py` lists every address a floor answers, what it does, and whether it is for looking, asking, deciding, or a person alone. The tests hold the page and the server to it, so a new button cannot be added without saying whether a person's own agent may do the same. It is a list only: no agent can sign in to a hosted floor today.
+
 ## The request door
 
 `POST /api/v1/projects/OWNER/REPO/requests`, with `--intake` on a server on your own machine: another program files one request into a hopper with a key of its own (`Authorization: Bearer off_intake_...`), and one issue is opened that waits for a person's go-ahead. It is deliberately not taken the way the deciding routes are: it ignores cookies, does not ask about `Host`, `Origin` or `X-Factory`, and gives no permission to any other website. [The request door](REQUESTS.md) has the body, every answer and why.

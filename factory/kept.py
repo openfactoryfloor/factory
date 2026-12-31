@@ -372,7 +372,7 @@ class Reading:
         return getattr(self.hub, name)
 
     def __setattr__(self, name, value):                  # anything else said of the reading is said of the hub it reads through
-        if name in Reading.OWN:
+        if name in type(self).OWN:
             object.__setattr__(self, name, value)
         else:
             setattr(self.hub, name, value)

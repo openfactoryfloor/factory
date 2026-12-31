@@ -453,7 +453,7 @@ class WhatIsKept(unittest.TestCase):
         floor = Floor()
         floor.reading()
         item = floor.table.get(KEY)
-        self.assertEqual(item.until, floor.clock() + 14 * 86_400)      # as docs/SERVERLESS.md and the hosting tool say
+        self.assertEqual(item.until, floor.clock() + 14 * 86_400)      # as docs/SERVERLESS.md and the hosting tool say. (With the feed: tests/test_feed.py)
         self.assertEqual(sorted(item.value), ["answers", "at", "format", "of", "whole"])
         copied.remove(floor.table, 1)
         self.assertFalse(floor.table.there(KEY))
@@ -602,7 +602,7 @@ class Settings(unittest.TestCase):
         tables["dynamodb://b"].put(KEY, {"format": 1})
         made = lambda where, environ, space=None: tables[where]      # noqa: E731
         with mock.patch("builtins.print"):
-            self.assertEqual(served.main(["--store", "dynamodb://a", "--hosted", "https://floor.example", "--copy", "dynamodb://b", "remove", mb.SHOP], environ={}, make=made), 0)
+            self.assertEqual(served.main(["--store", "dynamodb://a", "--hosted", "https://floor.example", "--copy", "dynamodb://b", "remove", mb.SHOP], environ={}, make=made, sleep=lambda seconds: None), 0)
         self.assertFalse(tables["dynamodb://a"].there(served.key(mb.SHOP)) or tables["dynamodb://b"].there(KEY))
 
 

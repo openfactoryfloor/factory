@@ -594,7 +594,11 @@ class ARecordThatCannotBeRead(Clocked):
                 out, err = io.StringIO(), io.StringIO()
                 with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
                     got = served.main(list(argv), environ=command.ENV, make=lambda *a, **k: self.dynamo)
-                self.assertEqual((got, out.getvalue().strip(), err.getvalue()), (code, words, ""), (what, argv))
+                self.assertEqual((got, out.getvalue().strip()), (code, words), (what, argv))
+                if argv[0] == "show":
+                    self.assertEqual(err.getvalue(), "")
+                else:                                    # no table of copies was given: what may be left is said
+                    self.assertIn("No table was given for its stored copy", err.getvalue())
             self.assertNotIn(NAME, self.table.items, what)
 
 
@@ -647,7 +651,7 @@ class TheCommandsAccess(unittest.TestCase):
         self.assertEqual((how["timeout"], how["check"], how["capture_output"]), (served.ASK_SECONDS, False, True))
         self.assertEqual(how["env"]["AWS_PROFILE"], "made-up-profile")                           # the profile counts as it does for aws itself
         self.assertNotIn("AWS_SECRET_ACCESS_KEY", how["env"])
-        self.assertEqual([one[0] for one in table.asked], ["PutItem"])
+        self.assertEqual([one[0] for one in table.asked], ["GetItem", "PutItem"])      # (first: was the record another repository's?)
         for one in (out, err, repr(made[0]), str(made[0]), repr(made[0].access), repr(served.command_access(self.ENV, aws))):
             for secret in (SECRET, TOKEN):
                 self.assertNotIn(secret, one)

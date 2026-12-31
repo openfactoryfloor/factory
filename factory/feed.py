@@ -1,0 +1,749 @@
+"""The feed: what GitHub's deliveries say of a project, cut to the fields the stored copy keeps, in a table of its own
+(`--feed`, docs/SERVERLESS.md, "The feed").
+
+SHADOW ONLY. The receiver (github_events.py) writes rows here, and the floor folds them into the stored copy (copied.py)
+and COMPARES what that makes with what GitHub then says. Nothing is shown from the feed, and nothing is decided from it.
+
+THE RULE. A delivery alone may make a change look worse or the same. Anything that makes it look better (passed,
+reviewed, the builder's word, ready to merge, the go-ahead given) is shown only after GitHub has been asked about that
+very thing. So a row may change only what is on PATCHES, and `fold` refuses it wherever there is a doubt. What is
+refused, and every other delivery, is a NEED: a number to ask GitHub about.
+
+WHAT IS KEPT, in the feed's own table. N is GitHub's number for the repository.
+
+    fed/N        of      [the project's name in small letters, whether it is public], as the delivery said
+                 rows    what the deliveries said, each one of PATCHES, with `i`: a number of its own, later ones higher
+                 needs   {"changes" | "requests" | "comments" | "commits" | "runs": [[number, i]]}, numbers only
+                 told    {kind of delivery: how many}, since the floor last took them
+                 minute, hour    [when it began, how many were kept since]
+                 missed  when one could not be kept, or null
+    watched/N    {"at": seconds}: when somebody GitHub lets in, who may write, last had the project read here, to the day
+
+A row holds titles, labels, states, usernames, numbers, times, commit ids, branch names, a fork's name and links, and the factory's own
+marks: never a description, a comment, code, a commit's message or an e-mail address. tests/test_feed.py holds every
+field to the letter.
+
+HOW LONG. fields.DAYS after `watched/N`, and a row is written only while that stands. The receiver removes both at once
+when the App or the repository is taken away, and whoever takes a project off the floor removes them with its copy
+(copied.remove). Whoever reads an item checks its end date (store.py): AWS removes what has lapsed days late.
+
+EVERY ROW IS TREATED AS HOSTILE when it is read, whoever wrote it: what is not exactly of its form is no row, and a feed
+that cannot be read is no feed, never an error.
+
+WHAT IS GONE STAYS GONE. A record edited or deleted counts no longer, whatever comes after it. So its row is left there
+when the others are taken out, until a whole reading has asked GitHub everything (`Feed.against`).
+
+It never loads the stored copy: it is handed what of it it needs.
+"""
+from __future__ import annotations
+
+import collections
+import concurrent.futures
+import datetime
+import json
+import re
+import time
+import urllib.parse
+
+from . import review_gate
+from . import store as stores
+from .fields import CHANGE, DAYS, OTHER, REQUEST, TITLE, change_bones, merges, pick, request_bones
+
+OFF, SHADOW = MODES = ("off", "shadow")                  # `on` comes later, and is refused until then
+# THE FIXED LIST of what a row may be, and what each may change. tests/test_feed.py holds it to the letter.
+PATCHES = {
+    "change": ("pulls/N", "pulls?", "issues?"),          # a change, and its row in the lists
+    "request": ("issues/N", "issues?"),                  # a request, the same
+    "tip": ("branches/B",),                              # the main branch's newest commit
+    "merged": ("final commits/SHA",),                    # which change a commit merged: "(#N)"
+    "gone": ("issues/N/comments", "issues/comments/ID", "issues/N", "issues?"),      # a comment edited or deleted, a request deleted
+}
+KINDS = ("change", "review", "request", "comment", "push", "status", "suite", "run")      # of deliveries, by the body's own shape
+HEADERS = {"pull_request": "change", "pull_request_review": "review", "issues": "request", "issue_comment": "comment", "push": "push", "status": "status", "check_suite": "suite", "workflow_run": "run"}
+NEEDS = ("changes", "requests", "comments", "commits", "runs")
+ASKED = ("mergeable", "mergeable_state")                 # of a change: never taken from a delivery, as "it does not clash" makes it look better
+LISTED = tuple(name for name in CHANGE if name not in (*ASKED, "commits", "merged_by"))      # what GitHub's lists of changes say of each
+
+LARGEST = 40_000                 # bytes of one `fed/N`: past these nothing is added until the floor has taken some
+ROW = 4_000                      # bytes of one row
+BODY = 65_536                    # characters of a description: GitHub lets nobody write a longer one, so a longer one is not looked at
+A_MINUTE, AN_HOUR = 60, 600      # deliveries kept for one repository: every one is a write that is paid for
+FOR_ONE = 3_000                  # an hour, for one installation, counted by each copy of the receiver for itself
+MOST = 200                       # numbers of one kind needed: past these it is full
+AGAIN = 600                      # seconds: that something could not be kept is written down no more often than this
+MANY_LABELS = 20                 # on one thing: with more, GitHub is asked
+SETTLING = 60                    # seconds GitHub's answers may run behind its deliveries, and clocks differ
+DAY = 86_400
+TRIES = 4
+
+SHA = re.compile(r"[0-9a-f]{40}")
+TIME = re.compile(r"20[0-9]{2}-[01][0-9]-[0-3][0-9]T[0-2][0-9]:[0-5][0-9]:[0-6][0-9]Z")
+LOGIN = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_-]{0,98}(?:\[bot\])?")
+NAME = re.compile(r"[a-z0-9_.-]{1,100}/[a-z0-9_.-]{1,100}")
+MERGES = re.compile(r"\(#[1-9][0-9]{0,8}\)")
+CLOSES = re.compile(r"closes #[0-9]{1,9}")
+
+KEPT, NOT_LISTED, UNWATCHED, MINUTE, HOUR, INSTALLATION, FULL, CLASHED, DOWN, REMOVED = WORDS = (
+    "kept", "not on its lists", "nobody has looked", "past the minute's share", "past the hour's share", "past the installation's share", "full",
+    "another was writing it", "could not be kept", "removed")
+
+
+def _stamp(at: float) -> str:
+    return datetime.datetime.fromtimestamp(max(at, 0), datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _at(row, *names):
+    """What is at the end of these names, or None."""
+    for name in names:
+        row = row.get(name) if isinstance(row, dict) else None
+    return row
+
+
+# ── the form of a row ─────────────────────────────────────────────────────────────────────────────────────────────
+def _number(value) -> bool:
+    return type(value) is int and 0 < value < 10 ** 18
+
+
+def _words(most: int):
+    return lambda value: isinstance(value, str) and len(value) <= most
+
+
+def _like(shape):
+    return lambda value: isinstance(value, str) and shape.fullmatch(value) is not None
+
+
+def _or_none(right):
+    return lambda value: value is None or right(value)
+
+
+def _in(*values):
+    return lambda value: isinstance(value, str) and value in values
+
+
+def _bones(cut):
+    """Only the factory's own marks: what is left of a description once it is cut."""
+    return lambda value: value is None or isinstance(value, str) and cut(value) == value
+
+
+def _all(right, least: int, most: int):
+    return lambda value: isinstance(value, list) and least <= len(value) <= most and all(right(one) for one in value)
+
+
+def _object(form: dict):
+    """These names and no others, each right. One that ends in "?" may be left out."""
+    how = {name.rstrip("?"): right for name, right in form.items()}
+    must = {name for name in form if not name.endswith("?")}
+    return lambda value: isinstance(value, dict) and must <= set(value) <= set(how) and all(how[name](one) for name, one in value.items())
+
+
+_flag = lambda value: type(value) is bool                # noqa: E731
+_none = lambda value: value is None or value == {}       # noqa: E731  (only whether there is one)
+_user = _object({"login": _like(LOGIN), "type": _words(20), "id": _number})
+_dated = {"number": _number, "state": _in("open", "closed"), "title": _words(TITLE), "html_url": _words(300), "created_at": _like(TIME), "updated_at": _like(TIME),
+          "closed_at": _or_none(_like(TIME)), "labels": _all(_object({"name": _words(TITLE)}), 0, MANY_LABELS), "user": _user}
+_change = _object({**_dated, "merged_at": _or_none(_like(TIME)), "draft": _flag, "merge_commit_sha": _or_none(_like(SHA)), "commits?": lambda value: type(value) is int and 0 <= value < 10 ** 6,
+                   "auto_merge": _none, "merged_by?": _or_none(_user), "body": _bones(change_bones), "base": _object({"ref": _words(TITLE)}),
+                   "head": _object({"sha": _like(SHA), "ref": _words(TITLE), "repo?": _or_none(_object({"full_name": _words(201)}))})})
+_request = _object({**_dated, "state_reason?": _or_none(_in("completed", "not_planned", "duplicate", "reopened")), "body": _bones(request_bones)})
+FORMS = {
+    "change": _object({"kind": _in("change"), "i": _number, "value": _change, "marks": _bones(request_bones)}),
+    "request": _object({"kind": _in("request"), "i": _number, "value": _request}),
+    "tip": _object({"kind": _in("tip"), "i": _number, "branch": _words(TITLE), "before": _like(SHA), "after": _like(SHA), "at": _number}),
+    "merged": _object({"kind": _in("merged"), "i": _number, "commits": _all(lambda one: isinstance(one, list) and len(one) == 2 and _like(SHA)(one[0]) and _like(MERGES)(one[1]), 1, 50)}),
+    "gone": _object({"kind": _in("gone"), "i": _number, "what": _in("comment", "request"), "n": _number, "on": _number}),
+}
+
+
+def fits(row, of) -> bool:
+    """Is this exactly a row, of this repository? What it links to is the change or the request itself, there."""
+    kind = row.get("kind") if isinstance(row, dict) else None
+    if not isinstance(kind, str) or kind not in FORMS or not FORMS[kind](row) or len(json.dumps(row)) > ROW:
+        return False
+    if kind not in ("change", "request"):
+        return True
+    value = row["value"]
+    return value["html_url"].lower() == f"https://github.com/{of[0]}/{'pull' if kind == 'change' else 'issues'}/{value['number']}" \
+        and (value["state"] == "open") == (value["closed_at"] is None) and not (value.get("merged_at") and value["state"] == "open")
+
+
+# ── what a delivery says ──────────────────────────────────────────────────────────────────────────────────────────
+Said = collections.namedtuple("Said", "kind of rows needs")
+
+
+def shape(event) -> str | None:
+    """Which kind of delivery this is, by what is in it. (GitHub's signature does not cover the header that says so.)"""
+    if not isinstance(event, dict):
+        return None
+    has = {name for name in ("pull_request", "review", "issue", "comment", "thread", "workflow_run", "check_suite") if name in event}
+    if not all(isinstance(event[name], dict) for name in has):
+        return None
+    kinds = {frozenset(("pull_request",)): "change", frozenset(("pull_request", "review")): "review", frozenset(("issue",)): "request", frozenset(("issue", "comment")): "comment",
+             frozenset(("workflow_run",)): "run", frozenset(("check_suite",)): "suite"}
+    if has:
+        return kinds.get(frozenset(has))
+    if isinstance(event.get("commits"), list) and isinstance(event.get("ref"), str) and "after" in event:
+        return "push"
+    return "status" if "sha" in event and "context" in event else None
+
+
+def rows(name: str, event) -> Said | None:
+    """What of this delivery is kept: rows, each cut by the fields of the answer it changes, and the numbers GitHub is to
+    be asked about. None when it is not one of KINDS, is not what its header says, or names no repository."""
+    kind, where = shape(event), event.get("repository") if isinstance(event, dict) else None
+    if kind is None or HEADERS.get(name) != kind or not NAME.fullmatch(str(_at(where, "full_name")).lower()):
+        return None
+    of, action, out, needs = [where["full_name"].lower(), where.get("private") is False and where.get("visibility", "public") == "public"], event.get("action"), [], {}
+
+    def need(what: str, number) -> None:
+        if (_like(SHA) if what == "commits" else _number)(number):
+            needs.setdefault(what, []).append(number)
+
+    def add(row: dict) -> bool:
+        right = fits({**row, "i": 1}, of)
+        out.extend([row] if right else [])
+        return right
+    if kind == "change":
+        given = event["pull_request"]
+        if len(str(given.get("body") or "")) > BODY:
+            need("changes", given.get("number"))
+            return Said(kind, of, out, needs)
+        cut = {name_: value for name_, value in pick(given, CHANGE).items() if name_ not in ASKED}
+        if not add({"kind": "change", "value": cut, "marks": request_bones(given.get("body"))}) or action in ("labeled", "unlabeled", "synchronize", "reopened", "ready_for_review"):
+            need("changes", given.get("number"))
+    elif kind == "review":
+        need("changes", event["pull_request"].get("number"))
+    elif kind == "request":
+        given = event["issue"]
+        if action in ("deleted", "transferred"):
+            add({"kind": "gone", "what": "request", "n": given.get("number"), "on": given.get("number")})
+            need("requests", given.get("number"))
+        elif "pull_request" in given or len(str(given.get("body") or "")) > BODY or not add({"kind": "request", "value": pick(given, REQUEST)}) or action in ("labeled", "unlabeled", "reopened"):
+            need("requests", given.get("number"))
+    elif kind == "comment":
+        on, comment = event["issue"].get("number"), event["comment"]
+        if action in ("edited", "deleted"):              # with a mark of the factory's in it or without: it may have had one
+            add({"kind": "gone", "what": "comment", "n": comment.get("id"), "on": on})
+            need("comments", on)
+        elif isinstance(comment.get("body"), str) and "<!--" in comment["body"]:
+            need("comments", on)
+    elif kind == "push":
+        need("commits", event["after"])
+        if isinstance(where.get("default_branch"), str) and event["ref"] == "refs/heads/" + where["default_branch"]:
+            add({"kind": "tip", "branch": where["default_branch"], "before": event.get("before"), "after": event["after"], "at": where.get("pushed_at")})
+            merged = [[one.get("id"), merges(one.get("message"))] for one in event["commits"] if isinstance(one, dict)]
+            add({"kind": "merged", "commits": [one for one in merged if one[1]][-50:]})      # (none: not a row)
+    elif kind == "status":
+        need("commits", event["sha"])
+    elif kind == "suite":
+        need("commits", event["check_suite"].get("head_sha"))
+    elif kind == "run":
+        need("commits", event["workflow_run"].get("head_sha"))
+        need("runs", event["workflow_run"].get("id"))
+    return Said(kind, of, out, needs)
+
+
+# ── keeping it ────────────────────────────────────────────────────────────────────────────────────────────────────
+Fed = collections.namedtuple("Fed", "of rows needs told missed")
+NOTHING = Fed(None, [], {}, {}, None)
+
+
+def _time(value, now: float) -> bool:
+    return type(value) in (int, float) and 0 < value <= now + SETTLING
+
+
+def parsed(value, now: float) -> Fed | None:
+    """What an item holds: each row and number that is exactly of its form. None when the item is not a feed."""
+    of = _at(value, "of")
+    if not (isinstance(of, list) and len(of) == 2 and _like(NAME)(of[0]) and type(of[1]) is bool) or len(json.dumps(value)) > LARGEST + 100:
+        return None
+    given, needs, told = value.get("rows"), value.get("needs"), value.get("told")
+    if not isinstance(given, list) or not isinstance(needs, dict) or not isinstance(told, dict):
+        return None
+    latest, numbers = (now + SETTLING) * 1_000_000, {}
+    for what in NEEDS:
+        pairs = needs.get(what)
+        right = _like(SHA) if what == "commits" else _number
+        good = [pair for pair in pairs if isinstance(pair, list) and len(pair) == 2 and right(pair[0]) and _number(pair[1])][:MOST] if isinstance(pairs, list) else []
+        if good:
+            numbers[what] = good
+    return Fed(of, [row for row in given if fits(row, of) and row["i"] <= latest], numbers, {kind: told[kind] for kind in KINDS if _number(told.get(kind))},
+               value.get("missed") if _time(value.get("missed"), now) else None)
+
+
+def key(number: int) -> str:
+    return f"fed/{number}"
+
+
+def watched(number: int) -> str:
+    return f"watched/{number}"
+
+
+def _get(store, name: str):
+    """The item, None when there is none, and False when what is there cannot be a value of ours."""
+    try:
+        return store.get(name)
+    except stores.Unreachable as e:
+        if not e.unusable:
+            raise
+        return False
+
+
+def leave(store, number: int, said: Said, now: float) -> str:
+    """Add what a delivery said to the repository's feed. -> one of WORDS. Nothing is kept unless somebody let in has
+    looked within the ceiling. Three reads and at most one write, but where another copy writes at the same moment.
+
+    WHAT IS TAKEN AWAY MEANWHILE stays away: `remove` lets go of `watched/N` first, and that is looked at again here once
+    the row is written. So either that sees this row, or this sees that it is gone and takes the row back out."""
+    def looked():
+        at = _at((_get(store, watched(number)) or stores.Item({}, None, None)).value, "at")
+        return at if _time(at, now) and at + DAYS * DAY > now else None
+    for _ in range(TRIES):
+        at = looked()
+        if at is None:
+            return UNWATCHED
+        item = _get(store, key(number))
+        if item is False:
+            store.delete(key(number))
+            item = None
+        held = item.value if item is not None else {}
+        base = parsed(held, now) if item is not None else NOTHING
+        missed = base.missed if base is not None else now
+        if base is None or item is not None and base.of != said.of:      # another name, or seen by other people: what was said before is of something else
+            base, missed = NOTHING, now
+        i = max([int(now * 1_000_000), *(row["i"] + 1 for row in base.rows), *(pair[1] + 1 for pairs in base.needs.values() for pair in pairs)])
+        counts, why = {}, None
+        for name, seconds, most, word in (("minute", 60, A_MINUTE, MINUTE), ("hour", 3600, AN_HOUR, HOUR)):
+            began = held.get(name)
+            if not (isinstance(began, list) and len(began) == 2 and _time(began[0], now) and type(began[1]) is int and 0 <= now - began[0] < seconds):
+                began = [now, 0]
+            counts[name], why = began, why or (word if began[1] >= most else None)
+        needs = {what: dict(map(tuple, pairs)) for what, pairs in base.needs.items()}
+        for what, found in said.needs.items():
+            needs.setdefault(what, {}).update(dict.fromkeys(found, i))
+        value = {"of": said.of, "rows": base.rows + [{**row, "i": i + n} for n, row in enumerate(said.rows)], "needs": {what: [list(pair) for pair in pairs.items()] for what, pairs in needs.items()},
+                 "told": {**base.told, said.kind: base.told.get(said.kind, 0) + 1}, "missed": missed, **{name: [began, n + 1] for name, (began, n) in counts.items()}}
+        if why is None and (len(json.dumps(value)) > LARGEST or any(len(pairs) > MOST for pairs in needs.values())):
+            why = FULL
+        if why is not None:                              # what is there stays, and is never emptied to make room
+            if base is not NOTHING and missed is not None and now - missed < AGAIN:
+                return why
+            value = {"of": said.of, "rows": base.rows, "needs": base.needs, "told": base.told, "missed": now, **counts}
+        until = at + DAYS * DAY
+        if (store.put_new(key(number), value, until=until) if item is None else store.put_if(key(number), value, item.version, until=until)) is not None:
+            try:
+                still = looked() is not None
+            except stores.StoreError:                    # it cannot be told: the row goes all the same, and GitHub is asked as if it had been missed
+                store.delete(key(number))
+                raise
+            if not still:
+                store.delete(key(number))
+                return UNWATCHED
+            return why or KEPT
+    return CLASHED
+
+
+def remove(store, number: int) -> None:
+    """All there is of a repository here: the App or the repository was taken away, or the project was. In this order (`leave`)."""
+    store.delete(watched(number))
+    store.delete(key(number))
+
+
+class Taking:
+    """The receiver's side: which deliveries are kept, for the installations and accounts on both lists and no others."""
+
+    def __init__(self, store, installations, accounts, say, keeping: bool = True):
+        self.store, self.installations, self.accounts, self.say, self.keeping = store, frozenset(installations), frozenset(accounts), say, keeping
+        self.counted = {}                                # {an installation on the list: [when its hour began, how many]}
+
+    def _share(self, installation: int, now: float) -> bool:
+        """Is any of this hour's share left? In this copy's own memory: the receiver is held to two copies."""
+        began, n = self.counted.get(installation, (now, 0))
+        began, n = (began, n) if 0 <= now - began < 3600 else (now, 0)
+        self.counted[installation] = (began, n + 1)
+        return n < FOR_ONE
+
+    def wants(self, event: dict) -> bool:
+        """Is anything of this delivery's repository kept: is the feed on, and are both its numbers on their lists?"""
+        installation, account = _at(event, "installation", "id"), _at(event, "repository", "owner", "id")
+        return self.keeping and _number(installation) and installation in self.installations and _number(account) and account in self.accounts
+
+    def take(self, name: str, event: dict, number: int, now: float) -> bool:
+        """Keep what is to be kept of one delivery, for the repository of this number. -> was it kept? It never raises: a
+        feed that cannot be written leaves the marks (news.py) as they always were."""
+        kind = shape(event) if self.keeping else None
+        if kind is None or HEADERS.get(name) != kind:
+            return False
+        said = None
+        if not self.wants(event):                        # both of these before anything is made of what it holds
+            word = NOT_LISTED
+        elif not self._share(event["installation"]["id"], now):
+            word = INSTALLATION
+        else:
+            said = rows(name, event)
+            if said is None or not (said.rows or said.needs):
+                return False
+            try:
+                word = leave(self.store, number, said, now)
+            except stores.StoreError:
+                word = DOWN
+        self.say(f"feed: {kind}: {word}" + (f" ({len(said.rows)} rows, {sum(map(len, said.needs.values()))} numbers)" if word == KEPT else ""))
+        return word == KEPT
+
+    def drop(self, numbers) -> None:
+        """The App, or these repositories, were taken away: nothing of them is kept here any longer. It may raise, and
+        the delivery is then taken whole when it is sent again. Several at a time: an account may have thousands."""
+        if len(numbers) < 2:
+            for number in numbers:
+                remove(self.store, number)
+        else:
+            with concurrent.futures.ThreadPoolExecutor(8) as several:
+                for _ in several.map(lambda number: remove(self.store, number), numbers):
+                    pass
+        self.say(f"feed: {REMOVED} ({len(numbers)} repositories)")
+
+
+# ── folding it ────────────────────────────────────────────────────────────────────────────────────────────────────
+class Listed:
+    """One of GitHub's lists of changes or requests, by the question that asks for it: which it holds, in what order."""
+
+    def __init__(self, path: str):
+        """ValueError for a question whose filter is not known here."""
+        self.what, _, query = path.partition("?")
+        asked = urllib.parse.parse_qsl(query, keep_blank_values=True, strict_parsing=True)
+        q = dict(asked)
+        known = {"state", "sort", "direction", "per_page", "page", *(("labels", "creator", "since") if self.what == "issues" else ())}
+        if self.what not in ("pulls", "issues") or len(q) != len(asked) or set(q) - known:
+            raise ValueError("not a list known here")
+        self.state, self.sort, self.size, self.page = q.get("state", "open"), q.get("sort", "created"), int(q.get("per_page", "30")), int(q["page"]) if "page" in q else None
+        self.labels, self.creator, self.since = [one.lower() for one in q.get("labels", "").split(",") if one], q.get("creator", "").lower(), q.get("since", "")
+        if self.state not in ("open", "closed", "all") or self.sort not in ("created", "updated") or q.get("direction", "desc") != "desc" or not 0 < self.size <= 100:
+            raise ValueError("not a list known here")
+        self.name = (self.what, *sorted((k, v) for k, v in q.items() if k != "page"))      # the same for every page of it
+
+    def holds(self, row: dict) -> bool:
+        return self.state in ("all", row.get("state")) and labelled(row).issuperset(self.labels) and (not self.creator or str(_at(row, "user", "login")).lower() == self.creator) \
+            and str(row.get("updated_at") or "") >= self.since
+
+    def order(self, row: dict) -> tuple:
+        return str(row.get(self.sort + "_at") or ""), row.get("number") or 0
+
+
+def labelled(row: dict) -> set:
+    return {str(_at(one, "name")).lower() for one in row.get("labels") or []}
+
+
+class _View:
+    """The copy's answers with what the rows changed. `asked`: the questions whose answer is no longer known."""
+
+    def __init__(self, answers: dict):
+        self.answers, self.now, self.asked, self.read = answers, {}, set(), {}
+
+    def get(self, path: str):
+        if path in self.now:
+            return self.now[path]
+        if path in self.asked or path not in self.answers:
+            return None
+        if path not in self.read:
+            self.read[path] = json.loads(self.answers[path][1])
+        return self.read[path]
+
+    def put(self, path: str, value) -> None:
+        self.now[path] = value
+
+    def drop(self, *names) -> None:
+        """These are to be asked of GitHub: a question, or (a name that ends in a slash) every one that begins so."""
+        for path in self.answers:
+            if any(path == name or name.endswith("/") and path.startswith(name) for name in names):
+                self.asked.add(path)
+                self.now.pop(path, None)
+
+    def lists(self, what: str) -> list[list]:
+        """Every list of these that is held, each as [(Listed, path)] of its pages in order."""
+        found = {}
+        for path in [path for path in self.answers if path.startswith(what + "?") and path not in self.asked]:
+            try:
+                one = Listed(path)
+                found.setdefault(one.name, []).append((one, path))
+            except ValueError:
+                self.asked.add(path)
+        return [sorted(pages, key=lambda pair: pair[0].page or 0) for pages in found.values()]
+
+    def held(self, what: str, n: int) -> dict | None:
+        """The newest that is held of a change or a request, from its own answer or a list's."""
+        found = [self.get(f"{what}/{n}")] + [row for pages in self.lists(what) for _, path in pages for row in self.get(path) or [] if _at(row, "number") == n]
+        return max((row for row in found if isinstance(row, dict)), key=lambda row: str(row.get("updated_at") or ""), default=None)
+
+    def place(self, what: str, n: int, new: dict | None) -> None:
+        """Put the change or request where it belongs in every list, or take it out (None). A list that cannot be told
+        without GitHub (a full one that loses a row: which comes in its place?) is to be asked."""
+        for pages in self.lists(what):
+            one, paths = pages[0][0], [path for _, path in pages]
+            parts = [self.get(path) for path in paths]
+            if [page.page for page, _ in pages] not in ([None], list(range(1, len(pages) + 1))) or not all(isinstance(part, list) and all(isinstance(row, dict) for row in part) for part in parts):
+                self.drop(*paths)
+                continue
+            everything, whole = [row for part in parts for row in part], len(parts[-1]) < one.size
+            was = next((row for row in everything if row.get("number") == n), None)
+            left, made = [row for row in everything if row is not was], {**(was or {}), **new} if new is not None else None
+            if made is not None and one.holds(made):
+                at = next((k for k, row in enumerate(left) if one.order(row) <= one.order(made)), len(left))
+                if not whole and at == len(left):        # past the end of what is held
+                    if was is not None:
+                        self.drop(*paths)
+                    continue
+                left.insert(at, made)
+            elif was is None:
+                continue
+            elif not whole:
+                self.drop(*paths)
+                continue
+            if whole and one.page is not None and len(left) >= one.size * len(paths):
+                self.drop(*paths)                        # it now needs a page that was never asked for
+                continue
+            for k, path in enumerate(paths):
+                self.put(path, left[k * one.size:(k + 1) * one.size])
+
+
+Folded = collections.namedtuple("Folded", "answers gone needs patched asked pushed")
+
+
+def gone_in(answers: dict, fed: Fed) -> list[dict]:
+    """The rows that say something is gone. A comment's only when the copy holds it, as one of the factory's records:
+    strangers' comments fill nothing up."""
+    said = [row for row in fed.rows if row["kind"] == "gone"]
+    on = {f"issues/{row['on']}/comments" for row in said if row["what"] == "comment"}
+    held = {_at(one, "id") for path, answer in answers.items() if on and path.split("?")[0] in on for one in json.loads(answer[1])}
+    return [row for row in said if row["what"] == "request" or row["n"] in held]
+
+
+def writers(answers: dict) -> frozenset:
+    """Who may write, by an answer GitHub gave about that very person and the copy holds: logins, in small letters."""
+    found = ((re.fullmatch(r"collaborators/([^/]+)/permission", path), said) for path, said in answers.items())
+    return frozenset(urllib.parse.unquote(of.group(1)).lower() for of, said in found if of and _at(json.loads(said[1]), "permission") in ("admin", "write"))
+
+
+def _doubt(kind: str, old: dict | None, new: dict, marks: tuple, since: str) -> bool:
+    """Must GitHub be asked before this is shown? Whatever could make it look better, and whatever is not known here.
+    `marks`: of a change, the request's marks held for it (None: not known) and those the delivery had."""
+    if old is None:                                      # only one opened since the copy was made, open, with no label and none of the factory's marks
+        said = [*(new["body"] or "").split("\n"), *(marks[1] or "").split("\n")]
+        return new["created_at"] < since or new["state"] != "open" or bool(new["labels"]) or new.get("auto_merge") is not None \
+            or not all(line in ("", OTHER) or kind == "change" and CLOSES.fullmatch(line) for line in said)
+    same = [("body",), ("created_at",), ("user", "login"), ("user", "id")]
+    if kind == "change":
+        same += [("auto_merge",), ("head", "ref"), ("head", "repo", "full_name"), ("base", "ref")]
+        if old.get("draft") and not new["draft"] or marks[0] is not None and marks[0] != marks[1] or old.get("state") == "closed" and old.get("merged_at") != new["merged_at"]:
+            return True
+    return any(_at(old, *names) != _at(new, *names) for names in same) or labelled(old) != labelled(new) or old.get("state") != "open" and new["state"] == "open"
+
+
+def fold(answers: dict, at: float, fed: Fed, known: frozenset) -> Folded:
+    """What the copy's answers are once the feed's rows are taken, and what GitHub must be asked. It asks nobody, changes
+    nothing it is given, and makes the same of the same rows folded twice, late, or in another order.
+
+    `answers`, `at`: the copy's, and when it was made. `known`: who may write (`writers`, and whoever's reading it is). A change or a request is
+    taken only when GitHub's time for it is later than the one held, its author is known to write, its labels and marks are
+    as they were, and it is not gone; anything else is a need. An older one says nothing new, and is passed over."""
+    view, since, patched, pushed = _View(answers), _stamp(at - SETTLING), set(), False
+    needs = {what: {pair[0] for pair in fed.needs.get(what, [])} for what in NEEDS}
+    gone = gone_in(answers, fed)
+    comments, requests = ({row["n"] for row in gone if row["what"] == what} for what in ("comment", "request"))
+    needs["comments"] |= {row["on"] for row in gone if row["what"] == "comment"}
+    for path in [path for path in answers if path.startswith("issues/")] if comments or requests else ():
+        part = path.split("?")[0].split("/")
+        if part[1] == "comments":
+            if part[2].isdigit() and int(part[2]) in comments:
+                view.drop(path)
+        elif part[1].isdigit() and int(part[1]) in requests:
+            view.drop(path)
+        elif part[-1] == "comments" and comments:        # only a record that says "pass" is taken out. One that holds a change back stays until GitHub is asked: without it the change would look better
+            was = view.get(path)
+            view.put(path, [{} if _at(one, "id") in comments and (review_gate.parse_marker(one.get("body")) or ("", ""))[1] == "pass" else one for one in was])
+    for n in requests:
+        view.place("issues", n, None)
+    for row in sorted((row for row in fed.rows if row["kind"] != "gone"), key=lambda row: (row["value"]["updated_at"] if "value" in row else "", row["i"])):
+        if row["kind"] == "merged":
+            for commit, said in row["commits"]:
+                if "final commits/" + commit not in answers:
+                    view.put("final commits/" + commit, {"commit": {"message": said}})
+            continue
+        if row["kind"] == "tip":
+            pushed, path = True, "branches/" + urllib.parse.quote(row["branch"], safe="")
+            held = _at(view.get(path), "commit", "sha")
+            if held == row["before"] and row["at"] >= at - SETTLING:
+                view.put(path, {"commit": {"sha": row["after"]}})
+            elif held != row["after"]:
+                view.drop(path)
+            continue
+        kind, new, marks = row["kind"], row["value"], row.get("marks")
+        what, n = "pulls" if kind == "change" else "issues", new["number"]
+        old = view.held(what, n)
+        when, beside = str(_at(old, "updated_at") or ""), _at(view.held("issues", n), "body") if kind == "change" else None
+        if when > new["updated_at"] and n not in requests:
+            continue
+        if n in requests or old is not None and when == new["updated_at"] or new["user"]["login"].lower() not in known or _doubt(kind, old, new, (beside, marks), since):
+            needs["changes" if kind == "change" else "requests"].add(n)
+            continue
+        own, more = view.get(f"{what}/{n}"), {}
+        if kind == "change":
+            commit = new["head"]["sha"]
+            if _at(old, "head", "sha") != commit:        # another version: nothing held of it counts, of this change or of another, until GitHub is asked
+                needs["changes"].add(n)
+                needs["commits"].add(commit)
+                view.drop(f"commits/{commit}/", f"pulls/{n}/")
+            if _at(old, "head", "sha") != commit or new["state"] != "open":
+                more = {"mergeable": None, "mergeable_state": "unknown"}
+            view.drop(f"issues/{n}")
+            view.place("pulls", n, {name: new[name] for name in LISTED if name in new})
+            view.place("issues", n, {**{name: new[name] for name in REQUEST if name in new}, "pull_request": {}, "body": marks})
+        else:
+            view.place("issues", n, new)
+        if own is not None:
+            view.put(f"{what}/{n}", {**own, **new, **more})
+    if pushed:                                           # any open change may clash with what was merged
+        needs["changes"].update(row["number"] for pages in view.lists("pulls") for _, path in pages for row in view.get(path) or [] if row.get("state") == "open" and _number(row.get("number")))
+    patched = {path for path, value in view.now.items() if path not in answers or value != json.loads(answers[path][1])}
+    made = {path: said for path, said in answers.items() if path not in view.asked and path not in patched}
+    # (With no tag: GitHub never gave this answer, and "not modified" must never be said of it.)
+    made.update({path: ["", json.dumps(view.now[path], separators=(",", ":"))] for path in patched})
+    return Folded(made, gone, needs, patched, view.asked, pushed)
+
+
+# ── holding it against GitHub ─────────────────────────────────────────────────────────────────────────────────────
+SAME, TO_ASK, LATER, UNTOLD, WRONG = OUTCOMES = ("same", "asked", "later", "untold", "different")
+PLACES = [(re.compile(shape_), name) for shape_, name in (
+    (r"pulls/\d+", "change"), (r"pulls\?.*", "changes"), (r"issues/\d+", "request"), (r"issues\?.*", "requests"), (r"issues/(\d+/)?comments.*", "comments"), (r"issues/\d+/events.*", "labels"),
+    (r"pulls/\d+/commits.*", "commits"), (r"commits/[0-9a-f]{40}/statuses.*", "statuses"), (r"commits/[0-9a-f]{40}/check-runs.*", "checks"), (r"actions/runs/\d+/jobs.*", "jobs"),
+    (r"actions/.*", "runs"), (r"branches/.*", "tip"), (r"final commits/.*", "merged"))]
+
+
+def place_of(path: str) -> str:
+    return next((name for shape_, name in PLACES if shape_.fullmatch(path)), "other")
+
+
+def _things(said) -> dict:
+    """Each thing an answer tells of, by its number."""
+    if isinstance(said, dict):
+        inside = next((said[name] for name in ("workflow_runs", "check_runs", "jobs") if isinstance(said.get(name), list)), None)
+        if inside is None:
+            return {None: said}
+        said = inside
+    return {(_at(row, "number") or _at(row, "id") or _at(row, "sha") or -k): row for k, row in enumerate(said, 1)} if isinstance(said, list) else {None: said}
+
+
+def _agree(ours, theirs) -> bool:
+    """Are they the same in all that GitHub said? (A list says less of a change than its own answer does.)"""
+    return isinstance(ours, dict) and all(name in ours and ours[name] == value for name, value in theirs.items()) if isinstance(theirs, dict) else ours == theirs
+
+
+def better(ours, theirs) -> bool:
+    """Would what the feed made have looked better than what GitHub says, of a change or a request? In doubt, yes."""
+    if not isinstance(ours, dict) or not isinstance(theirs, dict):
+        return False
+    return any((bool(ours.get("merged_at")) > bool(theirs.get("merged_at")), bool(theirs.get("draft")) > bool(ours.get("draft")), (ours.get("mergeable") is True) > (theirs.get("mergeable") is True),
+                ours.get("state") == "open" and theirs.get("state") == "closed", labelled(ours) != labelled(theirs), ours.get("body") != theirs.get("body"), ours.get("auto_merge") != theirs.get("auto_merge"),
+                _at(ours, "head", "sha") != _at(theirs, "head", "sha")))
+
+
+def compare(folded: Folded, asked: dict, read_at: float) -> tuple[dict, int]:
+    """({outcome: {what of: how many answers}}, how many things would have looked better than GitHub says). `asked`: the
+    answers GitHub gave after the feed was read, {question: [tag, text]}. An answer the feed did not change, and GitHub
+    did not either, is not counted. Each of the others is one of:
+
+        same         what the feed made is what GitHub says
+        asked        it is not, and GitHub would have been asked before it was shown
+        later        GitHub's own time for it is after the feed was read: its delivery had not come yet
+        untold       GitHub says something new that no delivery told of
+        different    the feed made something that GitHub does not say"""
+    out, looked, late = {}, 0, _stamp(read_at - 10)
+    numbers = folded.needs["changes"] | folded.needs["requests"] | folded.needs["comments"]
+
+    def told(path, n) -> bool:                           # would GitHub be asked about this very thing?
+        part = path.removeprefix("final ").split("?")[0].split("/")
+        if part[0] in ("pulls", "issues"):
+            return n in numbers if len(part) == 1 else bool(folded.needs["comments"]) if part[1] == "comments" else int(part[1]) in numbers
+        if part[0] == "actions":
+            return int(part[2]) in folded.needs["runs"] if part[-1] == "jobs" else n in folded.needs["runs"]
+        return (folded.pushed if len(part) == 1 else part[1] in folded.needs["commits"]) if part[0] == "commits" else False
+
+    def at(row) -> str:
+        return max(str(_at(row, name) or "") for name in ("updated_at", "created_at", "completed_at", "started_at"))
+    for path, (_, text) in asked.items():
+        if path in folded.asked:
+            verdicts = [TO_ASK]
+        elif path not in folded.answers or path not in folded.patched and folded.answers[path][1] == text:
+            continue                                     # the copy had no answer to it, or it is as it was
+        else:
+            said, theirs, verdicts = json.loads(folded.answers[path][1]), json.loads(text), [SAME]
+            ours, real = _things(said), _things(theirs)
+            for n in ours.keys() | real.keys():
+                mine, row = ours.get(n), real.get(n)
+                if n in ours and n in real and _agree(mine, row):
+                    continue
+                newer = n in real and at(row) > at(mine) or n not in real and path not in folded.patched
+                verdicts.append(TO_ASK if told(path, n) else LATER if n in real and at(row) >= late else UNTOLD if newer else WRONG)
+                looked += verdicts[-1] == WRONG and place_of(path) in ("change", "changes", "request", "requests") and better(mine, row)
+            if verdicts == [SAME] and path.partition("?")[0] in ("pulls", "issues"):      # the same rows: in the same order too?
+                order = Listed(path).order
+                verdicts += [WRONG] if [order(row)[0] for row in said] != [order(row)[0] for row in theirs] else []
+            if verdicts == [SAME] and path not in folded.patched:
+                continue
+        counts = out.setdefault(max(verdicts, key=OUTCOMES.index), {})
+        counts[place_of(path)] = counts.get(place_of(path), 0) + 1
+    return out, looked
+
+
+def line(number: int, fed: Fed, found: dict, looked: int, whole: bool) -> str:
+    """The comparison in one line for the log: fixed words and numbers, and nothing else of anything."""
+    def counted(of):
+        return f"{sum(of.values())}" + (f" ({', '.join(f'{name} {n}' for name, n in sorted(of.items()))})" if of else "")
+    return f"Feed of {number}, {'whole' if whole else 'part'}: told {counted(fed.told)}, rows {len(fed.rows)}, missed {int(fed.missed is not None)}; " \
+        + ", ".join(f"{outcome} {counted(found.get(outcome, {}))}" for outcome in OUTCOMES) + f"; better {looked}."
+
+
+Seen = collections.namedtuple("Seen", "number fed at who")      # what the feed held when a reading began, and whose reading it is
+
+
+class Feed:
+    """The floor's side of the table. Used only by the stored copy (copied.Copies), which asks the door first."""
+
+    def __init__(self, store, clock=time.time):
+        self.store, self.clock = store, clock
+
+    def look(self, number: int) -> None:
+        """Somebody let in, who may write, is having the project read: written down at most once a day."""
+        now = self.clock()
+        at = _at((_get(self.store, watched(number)) or stores.Item({}, None, None)).value, "at")
+        if not _time(at, now) or now - at >= DAY:
+            self.store.put(watched(number), {"at": now}, until=now + DAYS * DAY)
+
+    def read(self, number: int, of: list, who: str | None = None) -> Seen | None:
+        """What is there, when it is of this very repository as GitHub names it to this person; None for no feed. `who`: their
+        login, when GitHub has just said that they may write."""
+        now, item = self.clock(), _get(self.store, key(number))
+        fed = parsed(item.value, now) if item else None
+        return Seen(number, fed, now, who) if fed is not None and fed.of == of else None
+
+    def against(self, seen: Seen, held: dict, at: float, asked: dict, whole: bool) -> str:
+        """The rows seen, folded into the copy as it was before a reading (`held`, made at `at`) and held against what GitHub
+        then said (`asked`); they are then taken out. -> the log's line."""
+        folded = fold(held, at, seen.fed, writers(held) | {seen.who.lower() if seen.who else ""})
+        found, looked = compare(folded, asked, seen.at)
+        done = self.taken(seen, [] if whole else folded.gone)
+        return line(seen.number, seen.fed, found, looked, whole) + ("" if done else " It could not be taken out, and is folded again.")
+
+    def taken(self, seen: Seen, but=()) -> bool:
+        """Take out what was there at `seen`, and only that; `but` these rows. When it cannot be, it stays, and is folded again."""
+        needs = {(what, *pair) for what, pairs in seen.fed.needs.items() for pair in pairs}
+        for _ in range(TRIES):
+            now, item = self.clock(), _get(self.store, key(seen.number))
+            fed = parsed(item.value, now) if item else None
+            if fed is None or fed.of != seen.fed.of:
+                return False
+            left = {what: [pair for pair in pairs if (what, *pair) not in needs] for what, pairs in fed.needs.items()}
+            told = {kind: n - seen.fed.told.get(kind, 0) for kind, n in fed.told.items()}
+            value = {**item.value, "rows": [row for row in fed.rows if row in but or row not in seen.fed.rows], "needs": {what: pairs for what, pairs in left.items() if pairs},
+                     "told": {kind: n for kind, n in told.items() if n > 0}, "missed": None if fed.missed == seen.fed.missed else fed.missed}
+            if self.store.put_if(key(seen.number), value, item.version, until=now + DAYS * DAY) is not None:
+                return True
+        return False

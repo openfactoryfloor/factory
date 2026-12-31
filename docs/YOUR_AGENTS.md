@@ -2,7 +2,7 @@
 
 Let your own agent (Claude, Codex, a script) see your factory. **It can look, and nothing else.**
 
-**Off on every floor unless whoever runs it turns it on, and not yet run against a real GitHub or a real AWS.** Everything below is tested against made-up ones.
+From 0.157.0. **Off on every floor unless whoever runs it turns it on, and not yet run against a real GitHub or a real AWS.** Everything below is tested against made-up ones.
 
 ## Connect one
 
@@ -59,7 +59,7 @@ Without the client secret this command cannot tell GitHub: the access is no long
 
 For a floor at [an address of its own](SERVERLESS.md#an-address-of-its-own). Agents come by two routes of their own, each with a limit under the whole floor's, so that they cannot use up what everybody may ask.
 
-1. Move the floor to a version that has this.
+1. Move the floor to 0.157.0 or later.
 2. Make the two routes:
    ```
    python3 hosting/aws_serverless.py update NAME --agent-routes
@@ -74,6 +74,8 @@ For a floor at [an address of its own](SERVERLESS.md#an-address-of-its-own). Age
    ```
    python3 hosting/aws_serverless.py update NAME --agents on
    ```
+
+**Any later change of the stage by hand must carry every route's limits too**, these two among them. While agents are let in and a route or a limit is missing, `list` and every `update` say so, and print what puts it right.
 
 No new table, key or permission is needed. Every other `update` goes on as before, and so do `create` and `switch`, unless the API has some other route as well.
 

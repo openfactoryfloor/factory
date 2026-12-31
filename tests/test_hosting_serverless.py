@@ -2540,9 +2540,54 @@ class LettingAgentsIn(unittest.TestCase):
         self.refused(old, *self.ON, words="came with 0.160.0")
         self.refused(old, *self.ROUTES, words="came with 0.160.0")
         self.assertEqual(run(old, *self.ON, "--version", "0.160.0")[0], 0)
-        with mock.patch.object(tool, "AGENTS_SINCE", ""):      # as it is until it has its number
-            self.refused(self.cloud(), *self.ON, words="does not say yet which version")
-            self.refused(self.cloud(), *self.ROUTES, words="does not say yet which version")
+
+    def test_its_version_as_it_is_written(self):
+        self.assertEqual(self.really, "0.157.0")
+        with mock.patch.object(tool, "AGENTS_SINCE", self.really):
+            cloud = Cloud(images=("0.156.0-lambda", "0.157.0-lambda"))
+            again = [self.really if word == "0.160.0" else word for word in self.AGAIN]
+            self.assertEqual(run(cloud, *again, "--secret", "floor/sign-in")[0], 0)
+            self.by_hand(cloud, run(cloud, *self.ROUTES)[1])
+            env_of(cloud)["FACTORY_AGENTS"] = "on"       # put there by hand: held to the same
+            self.refused(cloud, "update", "shop", "--version", "0.156.0", words="Give --agents off as well")
+            self.assertEqual(run(cloud, "update", "shop", "--version", "0.156.0", "--agents", "off")[0], 0)
+            self.refused(cloud, *self.ON, words="came with 0.157.0")
+
+    def test_limits_lost_later_are_said_by_list_and_by_every_update(self):
+        good = {"ThrottlingRateLimit": 2, "ThrottlingBurstLimit": 10}
+        other = {self.OTHER: {"ThrottlingRateLimit": 20, "ThrottlingBurstLimit": 100}}
+        changes = (("list",), ("update", "shop", "--decide", "on"), ("update", "shop", "--decide", "on"), ("update", "shop", "--version", "0.161.0"), ("update", "--all", "--version", "0.161.0"),
+                   ("update", "shop", "--projects", "store"))
+        for held in ({}, other, {"POST /mcp": good}, {"GET /agent/{proxy+}": good, **other}, {"POST /mcp": good, "GET /agent/{proxy+}": {**good, "ThrottlingRateLimit": 5}}):
+            cloud = self.ready()
+            for argv in (self.ON, *changes):             # all there: not a word
+                code, said = run(cloud, *argv)
+                self.assertEqual((code, "LOOK AT THIS" in said), (0, False), said)
+            self.api(cloud)["stages"][0]["RouteSettings"] = held
+            for argv in (*changes, ("update", "shop", "--version", "0.160.0"), ("update", "shop", "--decide", "off")):
+                with self.subTest(held=held, argv=argv):
+                    code, said = run(cloud, *argv)
+                    self.assertEqual((code, said.count("LOOK AT THIS: shop lets agents in, but their two routes do not both have a limit")), (0, 1), said)
+                    self.assertIn("may drop the limits of routes it is not given", said)
+            self.assertEqual({**self.by_hand(cloud, said), **other}, {**dict.fromkeys(tool.AGENT_ROUTES, good), **other})
+            self.assertTrue(set(held) <= set(self.api(cloud)["stages"][0]["RouteSettings"]))
+            self.assertNotIn("LOOK AT THIS", run(cloud, "list")[1])
+            self.api(cloud)["stages"][0]["RouteSettings"] = {}
+            self.assertNotIn("LOOK AT THIS", run(cloud, *self.OFF)[1])     # no agent is let in: nothing to say
+            self.assertNotIn("LOOK AT THIS", run(cloud, "list")[1])
+
+    def test_a_route_lost_or_leading_elsewhere_is_said_and_stops_neither(self):
+        for change, words in ((lambda a: a["routes"].pop(), "has no route `GET /agent/{proxy+}`, so"), (lambda a: a["routes"].__delitem__(slice(1, 3)), "has no route `POST /mcp` and no route `GET /agent/{proxy+}`, so"),
+                              (lambda a: a["routes"][1].update(Target="integrations/other"), "cannot tell whether"), (lambda a: a["routes"].pop(0), "cannot tell whether")):
+            cloud = self.ready()
+            self.assertEqual(run(cloud, *self.ON)[0], 0)
+            change(self.api(cloud))
+            for argv in (("list",), ("update", "shop", "--decide", "on"), ("update", "shop", "--decide", "on")):
+                with self.subTest(words=words, argv=argv):
+                    code, said = run(cloud, *argv)
+                    self.assertEqual((code, said.count("LOOK AT THIS")), (0, 1), said)
+                    self.assertIn(words, said)
+                    self.assertIn("update shop --agent-routes", said)
 
     def test_back_on_a_list_it_goes_too_and_says_what_is_left_to_end(self):
         cloud = self.ready()
@@ -2554,10 +2599,10 @@ class LettingAgentsIn(unittest.TestCase):
         self.assertIn("off all", said)
 
     def test_it_is_the_apps_own_and_the_list_of_asks_is_as_it_was(self):
-        import factory
         from factory import on_lambda
         self.assertEqual(sorted(tool.AGENT_ROUTES), sorted(on_lambda.AGENT_ROUTES))
-        self.assertTrue(not self.really or tool.version_of(self.really) <= tool.version_of(factory.__version__), "the version that has it, or none until it has its number")
+        with open(os.path.join(ROOT, "docs", "YOUR_AGENTS.md"), encoding="utf-8") as guide:
+            self.assertEqual(guide.read().count(self.really), 2, "the guide says the same version, where it starts and in the first step")
         self.assertNotIn("update-stage", tool.ASKS["apigatewayv2"])
         self.assertNotIn("delete-route", tool.ASKS["apigatewayv2"])
 

@@ -213,10 +213,10 @@ ROLES_LEAVE = "read-role-marks"                  # as NEWS_LEAVE: `create` does 
 # come by two routes of their own on the floor's API, each with a limit of its own, so that they cannot use up what the
 # whole floor may be asked. `--agent-routes` makes the two and nothing else. THEIR LIMITS ARE GIVEN BY HAND: the ask for
 # that is not on this tool's list (ASKS), so it prints the command, with the limits other routes have now. `--agents on`
-# is refused until both routes and both limits are there. Neither at create nor for --all; `list` says which floors have
-# it. FACTORY_AGENTS_SINCE is only ever put there by hand: the tool keeps it and sends it back, and never sets it.
+# is refused until both routes and both limits are there. A later change of the stage, by hand, may drop them: `list` and
+# every `update` say so (`agents_loose`). Neither at create nor for --all; `list` says which floors have it. FACTORY_AGENTS_SINCE is only ever put there by hand: the tool keeps it and sends it back, and never sets it.
 AGENTS = "FACTORY_AGENTS"                        # its one value here is `on`: off is the setting taken away
-AGENTS_SINCE = ""                                # THE VERSION THAT HAS IT, to be written here when it is given its number. Until then `--agents on` and `--agent-routes` are refused
+AGENTS_SINCE = "0.157.0"
 AGENT_ROUTES = ("POST /mcp", "GET /agent/{proxy+}")      # as factory/on_lambda.py names them
 AGENT_LIMITS = {"ThrottlingRateLimit": 2, "ThrottlingBurstLimit": 10}      # what the printed command gives each: any that is under the whole floor's (RATE, BURST) is taken
 # THE REPOSITORIES LISTING'S TWO LINKS (`update NAME --app-slug SLUG` / `--account ADDRESS`, from 0.144.0: docs/APP.md,
@@ -511,8 +511,6 @@ def often_fits(aws: Aws, one: dict, version: str, told) -> None:
 
 def agents_run(name: str, version: str) -> None:
     """Does this version let agents in? One before it answers their two ways in with "nothing at that address"."""
-    if not AGENTS_SINCE:
-        raise Stop("This copy of the tool does not say yet which version lets agents in (AGENTS_SINCE). Nothing was changed.")
     if version_of(version) is None or version_of(version) < version_of(AGENTS_SINCE):
         raise Stop(f"{name} would run version {version}, which knows no agents: they came with {AGENTS_SINCE}. Nothing was changed. Move it to {AGENTS_SINCE} or later first, or give --version as well.")
 
@@ -569,6 +567,31 @@ def agents_fit(aws: Aws, one: dict, version: str, clicks: bool) -> None:
 
 BY_HAND = ("Give them by hand, with this, then look that every route still has its limit (`aws apigatewayv2 get-stages --api-id API`): changing a stage may drop the limits of routes it is not "
            "given. This carries those they have now.")
+
+
+def agents_loose(aws: Aws, one: dict, env: dict) -> str | None:
+    """What to say of a floor that lets agents in (by `env`, its settings now) while its API has not both routes, each with
+    its limit: they were there when it was turned on, and a change of the stage by hand may have dropped them since. None
+    where all is well, or no agent is let in. It only asks, and never stops what called it."""
+    if not env.get(AGENTS):
+        return None
+    name = one["name"]
+    try:
+        api, _, absent = agents_front(aws, one)
+        command = limits_by_hand(api)
+    except Stop:
+        return f"LOOK AT THIS: {name} lets agents in, and this tool cannot tell whether their two routes have their limits. `update {name} --agent-routes` says why."
+    if absent:
+        return f"LOOK AT THIS: {name} lets agents in, but its API ({api['id']}) has no route {' and no route '.join(f'`{key}`' for key in absent)}, so what comes that way is refused. `update {name} --agent-routes` makes what is missing."
+    if command:
+        return f"LOOK AT THIS: {name} lets agents in, but their two routes do not both have a limit of their own under the whole floor's, so agents can use up what everybody may ask. {BY_HAND}\n  {command}"
+    return None
+
+
+def say_loose(aws: Aws, one: dict, env: dict) -> None:
+    words = agents_loose(aws, one, env)
+    if words:
+        aws.say(words)
 
 
 def agent_routes(aws: Aws, name: str) -> int:
@@ -1615,7 +1638,7 @@ def update(aws: Aws, names: list[str], everything: bool, version: str | None, de
         elif one["agents"] and agents is KEEP:
             if secret is None:
                 raise Stop(f"{one['name']} lets agents in, which goes with signing in by one click: the app would refuse to start. Nothing was changed. Give --agents off as well.")
-            if version and AGENTS_SINCE and (version_of(version) or (0,)) < version_of(AGENTS_SINCE):
+            if version and (version_of(version) or (0,)) < version_of(AGENTS_SINCE):
                 raise Stop(f"{one['name']} lets agents in, which version {version} knows nothing of. Nothing was changed. Give --agents off as well.")
         if often is True:
             often_fits(aws, one, version or one["version"], told)
@@ -1723,6 +1746,7 @@ def update(aws: Aws, names: list[str], everything: bool, version: str | None, de
             if new_key:                                  # its leave is written again all the same: held to this key and this address, whatever an earlier run left
                 floor.give_key_leave(aws, role, new_key, one["address"])
             aws.say(f"{name}: already so, left alone." + (" (Its leave to use the key was written again, for its own address.)" if new_key else ""))
+            say_loose(aws, one, env)
             continue
         changing = secret is not KEEP and secret is not None and had != secret
         if changing:
@@ -1783,6 +1807,7 @@ def update(aws: Aws, names: list[str], everything: bool, version: str | None, de
                 + ("." + " EVERYBODY ON THIS FLOOR SIGNS IN AGAIN, ONCE: what the key it had locked does not open with the new one, so the sessions kept are dropped as their cookies come back."
                    + old_key_words(aws, name, had_key, kinds[name], shared_key) if moving else ". Nobody was signed out: sessions are in its table.")
                 + (agents_over(name, one) if agents is False and one["agents"] else ""))
+        say_loose(aws, one, env)
     return 0
 
 
@@ -1827,6 +1852,7 @@ def move_projects(aws: Aws, name: str, to: str, repos: list[str] | None, checked
         if repos and [r.lower() for r in repos] != [r.lower() for r in one["repos"]]:
             raise Stop(f"{name} already serves a list. Nothing was changed: give --repo without --projects to change it.")
         aws.say(f"{name}: already so, left alone.")
+        say_loose(aws, one, one["env"])
         return 0
     account, region, env = aws.account(), aws.region(), dict(one["env"])
     absent = [setting for setting in ("FACTORY_HOSTED", "FACTORY_SIGN_IN", "FACTORY_STORE", "FACTORY_KEEP", floor.KEY_VAR) if not env.get(setting)]
@@ -1890,7 +1916,7 @@ def show(aws: Aws) -> int:
     if not there:
         aws.say("No floors on Lambda here yet.")
     shared = alias_arn(aws, SHARED_ALIAS) if there else None
-    behind, shut = [], []
+    behind, shut, loose = [], [], []
     for f in there:
         fn, led = function_name(f["name"]), True
         if at_own_address(f["env"]):                     # reached through its API: public once the API may call it and the domain leads to the API; and led to once the name says so
@@ -1912,6 +1938,7 @@ def show(aws: Aws) -> int:
         else:
             public = f["address"] and aws("lambda", "get-policy", "--function-name", fn, missing=("ResourceNotFoundException",)) is not None \
                 and aws("lambda", "get-function-url-config", "--function-name", fn, missing=("ResourceNotFoundException",)) is not None
+        loose.append(agents_loose(aws, f, f["env"]))
         running = "not ready" if f["state"] not in ("Active", "Inactive") or f["updating"] != "Successful" else "unfinished" if not public else "behind" if not led \
             else "running" if f["state"] == "Active" else "asleep"
         key = "shared key" if shared and f["key"] == shared else "own key   "
@@ -1924,6 +1951,8 @@ def show(aws: Aws) -> int:
         aws.say(f"{name} is ready behind its address, which still leads elsewhere: `switch {name} --zone {zone or 'ZONE'}` takes the name to it (`--plan` first shows how).")
     for name, version in shut:
         aws.say(f"{name}'s open pages do not update: its API has the route `{VERSION_ROUTE}`, which version {version} does not take. Move it to {OFTEN_SINCE} or later, or take the route off its API.")
+    for words in filter(None, loose):
+        aws.say(words)
     sharers, alone = [f["name"] for f in there if shared and f["key"] == shared], [f["name"] for f in there if not (shared and f["key"] == shared)]
     if sharers:
         aws.say(f"{len(sharers)} floor{'' if len(sharers) == 1 else 's'} lock{'s' if len(sharers) == 1 else ''} with the one shared KMS key ({SHARED_ALIAS}): {', '.join(sharers)}. "

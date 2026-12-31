@@ -14,6 +14,7 @@ WHAT IS KEPT, in the floor's own store:
                             and the person. Kept and renewed exactly as a sign-in is (shared.SignIns), by one copy at
                             a time and only while it is used; a refused renewal ends it, and its agents with it
     agentsall               every agent's hash and ending, so that all of them together have a ceiling
+    agentspeople            whoever has connected one, by number, for as long as a pass can last: what `off all` goes by
     agenttrips/PERSON       when GitHub was last asked for a token for this person (Trips)
     connecting/SESSION      an agent being connected, under a hash of the session that began it, ten minutes at most
     agentattempt/HASH       its one trip through GitHub, as a sign-in's attempt is kept
@@ -63,6 +64,7 @@ IDENT = re.compile(r"[0-9a-f]{16}")                       # what the page calls 
 UNUSED, MOST = 30 * DAY, 182 * DAY                        # it ends after this long unused, or this long at most
 LEAST_LEFT = 90 * DAY                                     # a pass with less left than this is replaced when another agent is connected
 TEN, ALL = 10, 1000                                       # agents of one person, and on the floor in all
+PEOPLE = 5000                                             # people who have connected one, in the time a pass can last: what the one list of them holds
 ACCOUNTS = 20                                             # organisations one may be held to
 CONNECTING = 600                                          # seconds to finish connecting one
 TRIPS, TRIPS_ALL, HOUR = 3, 6, 3600                       # connecting trips an hour for one person; and none past this many tokens in all
@@ -289,6 +291,18 @@ class _Kept:
     def __getattr__(self, what):
         way = getattr(self.inner, what)
         return lambda key, *args, **more: way(self._name(key), *args, **more)
+
+
+def only_looks(name: str, body: dict) -> dict:
+    """An answer, saying what the AGENT may do: look. The page is told what its person may decide, ask for or cancel; none
+    of that is the agent's. (`standing` stays: it is the person's, on GitHub.)"""
+    if name == "access":
+        return {**body, "could_decide": False, "deciding": False, "may": [app.LOOK]}
+    if name == "list_projects":
+        return {**body, "projects": [{**one, "may": [app.LOOK]} for one in body.get("projects") or []]}
+    if name == "my_requests":
+        return {**{k: v for k, v in body.items() if k != "why" or not body.get("ready")}, "may": False, "requests": [{**one, "may_cancel": False} for one in body.get("requests") or []]}
+    return body
 
 
 class _Nobody:
@@ -630,7 +644,7 @@ class Agents:
             return 404, {"error": NOTHING}
         code, body = app.answer(self._floors(agent), API + path[len(WAY):] + ("?" + urllib.parse.urlencode(asked) if asked else ""), {}, self.guide or app.SETUP_GUIDE, self.offers)
         if code == 200:
-            body = self._held_to(agent, action.agent, body)
+            body = only_looks(action.agent, self._held_to(agent, action.agent, body))
         elif project and (code == 404 or body.get("not_set_up")):
             link = self._set_up(project)
             body = {**body, **({"link": link} if link else {})}
@@ -743,6 +757,13 @@ class Agents:
             raise No(f"Name from one to {ACCOUNTS} organisations.", 400)
         return sorted(set(asked), key=str.lower)
 
+    def _where(self, asked: dict) -> list | None:
+        """The organisations one may look in: those named, or, only when asked for outright (`all: true`), every one its
+        person can, now and later (None)."""
+        if (asked.get("all") is True) == ("organisations" in asked) or asked.get("all") not in (None, True):
+            raise No("Say which organisations, or all of them.", 400)
+        return None if asked.get("all") is True else self._accounts(asked["organisations"])
+
     def _room(self, mine, number: int) -> None:
         most = TEN if getattr(mine, "known", None) else 1
         if len(self._alive(number)[1]) >= most:
@@ -753,7 +774,7 @@ class Agents:
         label = asked.get("label")
         if not isinstance(label, str) or not LABEL.fullmatch(label):
             raise No("Give it a name of letters, numbers, spaces, dots and hyphens, 30 at most.", 400)
-        accounts, number, now = self._accounts(asked["organisations"]) if "organisations" in asked else None, self._who(mine), self.clock()
+        accounts, number, now = self._where(asked), self._who(mine), self.clock()
         self._room(mine, number)
         self.trips.connecting(number)
         self.store.put("connecting/" + shared.name_of(sid), {"stage": "asked", "person": number, "label": label, "organisations": accounts, "began": int(now), "until": int(now + CONNECTING)}, until=now + CONNECTING)
@@ -845,6 +866,7 @@ class Agents:
         fresh = None                                     # a pass made here, which goes again if this does not finish
         try:
             self._room(mine, number)
+            self._person(number, int(now + MOST))        # (before the pass: none is ever kept that `off all` would not find)
             was, chosen, old, gone = self._pass(number)
             if chosen is None:
                 chosen = fresh = f"{number}.{secrets.token_hex(8)}"
@@ -892,6 +914,14 @@ class Agents:
         except No:
             well = False
         return name, name, None if well else token, dead
+
+    def _person(self, number: int, until: int) -> None:
+        def take(was):
+            held = {k: v for k, v in ((was or {}).get("held") or {}).items() if type(v) is int and v > self.clock()}
+            if str(number) not in held and len(held) >= PEOPLE:
+                raise No("This factory has as many agents as it can hold. Try again later.", 503)
+            return {"held": {**held, str(number): until}}
+        shared.change(self.store, "agentspeople", take)
 
     def _in_all(self, hashed: str, until: int) -> None:
         """One more on this floor, if there is room. When it looks full, a few of the places are looked at: one whose
@@ -946,11 +976,8 @@ class Agents:
             self._revoke(self.passes.end(ended[0]))
 
     def limit(self, mine, asked: dict) -> dict:
-        """The organisations one may look in: those named, or, only when asked for outright (`all`), every one its person can,
-        now and later."""
-        if (asked.get("all") is True) == ("organisations" in asked) or asked.get("all") not in (None, True):
-            raise No("Say which organisations, or all of them.", 400)
-        number, ident, accounts = self._who(mine), asked.get("id"), None if asked.get("all") is True else self._accounts(asked["organisations"])
+        """Keep one to some organisations, or let it in to all of them again (`_where`)."""
+        accounts, number, ident = self._where(asked), self._who(mine), asked.get("id")
         hashed = self._list(number)["agents"].get(ident) if isinstance(ident, str) else None
         found = self.store.get("agent/" + hashed) if hashed else None
         row = _row(found)
@@ -989,6 +1016,24 @@ def end_all(store, number: int) -> int:
         store.delete("agentpass/" + said["pass"])
     store.delete(f"agents/{number}")
     return len(names)
+
+
+def end_everybody(store) -> int:
+    """Every agent on the floor, turned off, and every GitHub access they looked with no longer kept. -> how many there
+    were. For when agents have been switched off: while they are on, one could be connected meanwhile, so the list is
+    looked at again until nobody new is on it."""
+    many, done = 0, set()
+    while True:
+        found = store.get("agentspeople")
+        left = set((found.value.get("held") or {}) if found is not None else {}) - done
+        if not left:
+            break
+        for number in sorted(left):
+            many += end_all(store, int(number))
+        done |= left
+    store.delete("agentsall")
+    store.delete("agentspeople")
+    return many
 
 
 # ── MCP ─────────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -1089,23 +1134,23 @@ def mcp(asked, headers, call) -> tuple[int, dict | None]:
     return error(404 if modern else 200, NOT_FOUND, "There is no such method.")
 
 
-# ── the command: python3 -m factory.agents off PERSON ───────────────────────────────────────────────────────────────
+# ── the command: python3 -m factory.agents off PERSON|all ───────────────────────────────────────────────────────────────
 
 def main(argv: list[str] | None = None, environ=None, make=None, run=None) -> int:
-    """For whoever runs a floor: turn off every agent of one person. 0 done, 1 the store could not be asked, 2 what it
+    """For whoever runs a floor: turn off every agent of one person, or of everybody. 0 done, 1 the store could not be asked, 2 what it
     was given cannot be used. (`make`, `run`: as factory.served's.)"""
     import argparse
     from . import keep, served
     environ = os.environ if environ is None else environ
-    parser = argparse.ArgumentParser(prog="python3 -m factory.agents", description="Turn off every agent one person connected to a hosted floor.")
+    parser = argparse.ArgumentParser(prog="python3 -m factory.agents", description="Turn off every agent one person connected to a hosted floor, or everybody's.")
     parser.add_argument("--store", metavar="WHERE", default=environ.get("FACTORY_STORE", ""), help="the floor's store: dynamodb://TABLE (default: FACTORY_STORE)")
     parser.add_argument("--hosted", metavar="ADDRESS", default=environ.get("FACTORY_HOSTED", ""), help="the floor's address, https://NAME (default: FACTORY_HOSTED)")
     parser.add_argument("step", choices=("off",))
-    parser.add_argument("person", type=int, help="the person's number on GitHub (`gh api users/LOGIN --jq .id`)")
+    parser.add_argument("person", type=lambda said: said if said == "all" else int(said), metavar="PERSON|all", help="the person's number on GitHub (`gh api users/LOGIN --jq .id`), or `all`: everybody's, once FACTORY_AGENTS is off")
     args = parser.parse_args(argv)
     try:
         site = app.Site(args.hosted)
-        if not site.hosted or args.person <= 0:
+        if not site.hosted or (args.person != "all" and args.person <= 0):
             raise ValueError("Give the floor's address (--hosted, or FACTORY_HOSTED) and the person's number on GitHub.")
         access = None if make is not None else served.command_access(environ, run)
         table = make(args.store, environ, space=site.host) if make is not None else stores.named(args.store, environ, space=site.host, access=access)
@@ -1115,11 +1160,11 @@ def main(argv: list[str] | None = None, environ=None, make=None, run=None) -> in
     try:
         if access is not None:
             access()
-        many = end_all(table, args.person)
+        many = end_everybody(table) if args.person == "all" else end_all(table, args.person)
     except (stores.StoreError, keep.KeepError) as e:
         print(f"{e} Not all of it may have been done: run it again.", file=sys.stderr)
         return 1
-    print(f"Turned off {many} agent{'s' if many != 1 else ''} of person {args.person}. The GitHub access they looked with is no longer kept; GitHub ends it within eight hours.")
+    print(f"Turned off {many} agent{'s' if many != 1 else ''} {'of everybody' if args.person == 'all' else f'of person {args.person}'}. The GitHub access they looked with is no longer kept; GitHub ends it within eight hours.")
     return 0
 
 

@@ -4221,11 +4221,11 @@ function drawAgents(d, list, made) {
   pressed(close, async () => { d.close(); d.replaceChildren(); }, said);
   if (made) return d.replaceChildren(title, el("p", null, "Copy its key. You will not see this again."), ...copied("export FACTORY_AGENT_KEY=" + made.key, said), el("p", null, "Give your agent this address:"), ...copied(made.address, said), said, close);
   const name = el("input"), label = el("label", null, "Name"), go = el("button", "go", "Connect an agent"); name.type = "text"; name.maxLength = 30; name.id = "agents-name"; name.placeholder = "Claude"; name.autocomplete = "off"; label.htmlFor = name.id;
-  pressed(go, async () => { await send("agents/start", {label: name.value.trim() || name.placeholder}); location.assign("/signin/agent"); }, said);
+  pressed(go, async () => { await send("agents/start", {label: name.value.trim() || name.placeholder, all: true}); location.assign("/signin/agent"); }, said);
   const rows = list.agents.map(a => { const off = pressed(el("button", null, "Turn off"), async () => { await send("agents/off", {id: a.id}); await openAgents(); }, said); off.setAttribute("aria-label", "Turn off " + a.label);
     return add(el("div", "one"), add(el("div", "line"), add(el("span"), el("b", null, a.label), el("span", "soft", " Looks only. " + (a.used ? "Last used " + a.used + "." : "Not used yet."))), off), whereItLooks(a, said)); });
-  d.replaceChildren(title, el("p", null, "An agent such as Claude or Codex can look at what you see here. It can change nothing. What it reads goes to whoever makes it."), ...rows, label, name, go, said,
-    ...(rows.length ? [el("p", "soft", "Signing out does not stop agents.")] : []), close);
+  d.replaceChildren(title, el("p", null, "An agent such as Claude or Codex can look at what you see here. It can change nothing. What it reads goes to whoever makes it."), ...rows, label, name,
+    el("p", "soft", "It goes on when you sign out, for up to six months."), go, said, close);
 }
 async function openAgents() {
   const d = document.getElementById("agents"); let list, made = null;

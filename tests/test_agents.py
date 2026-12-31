@@ -122,7 +122,7 @@ class Case(unittest.TestCase):
         return said[0], said[1].decode() if isinstance(said[1], bytes) else said[1]
 
     def connect(self, label="Claude", mine=None, **more):
-        self.assertEqual(self.press("start", {"label": label, **more}, mine), (200, {"next": True}))
+        self.assertEqual(self.press("start", {"label": label, **(more or {"all": True})}, mine), (200, {"next": True}))
         self.assertEqual(self.trip(mine)[0], 200)
         code, said = self.press("finish", {}, mine)
         self.assertEqual(code, 200, said)
@@ -164,7 +164,7 @@ class Off(Case):
         self.assertIsNone(self.floor.copy.signins.agents)
         self.assertNotIn("agents", self.ask("GET", "/api/v1/me", mine=self.mine)[1])
         self.assertEqual(self.ask("GET", "/api/v1/agents", mine=self.mine)[0], 404)
-        self.assertEqual(self.press("start", {"label": "Claude"})[0], 404)
+        self.assertEqual(self.press("start", {"label": "Claude", "all": True})[0], 404)
         key = agents.PREFIX + "k" * 43
         self.assertEqual(self.look("projects", key)[0], 404)
         self.assertEqual(self.mcp("tools/list", key=key)[0], 404)
@@ -215,7 +215,7 @@ class TheFront(unittest.TestCase):
 class Connecting(Case):
     def test_named_shown_to_be_them_on_github_and_given_its_key_once(self):
         self.assertIs(self.ask("GET", "/api/v1/me", mine=self.mine)[1]["agents"], True)
-        self.assertEqual(self.press("start", {"label": "Claude"}), (200, {"next": True}))
+        self.assertEqual(self.press("start", {"label": "Claude", "all": True}), (200, {"next": True}))
         self.assertFalse(self.ask("GET", "/api/v1/agents", mine=self.mine)[1]["ready"])
         status_, page = self.trip()
         self.assertEqual((status_, "Done on GitHub" in page, 'content="0;url=/#/agents"' in page), (200, True, True))
@@ -232,9 +232,9 @@ class Connecting(Case):
 
     def test_nothing_begins_without_the_press_on_the_floors_own_page(self):
         self.assertEqual(self.ask("GET", "/signin/agent", mine=self.mine)[3]["Location"], "/")
-        self.assertEqual(self.ask("POST", "/api/v1/agents/start", mine=self.mine, body=b'{"label": "Claude"}', headers=(("Content-Type", "application/json"),))[0], 403)
+        self.assertEqual(self.ask("POST", "/api/v1/agents/start", mine=self.mine, body=b'{"label": "Claude", "all": true}', headers=(("Content-Type", "application/json"),))[0], 403)
         self.assertEqual(self.rows("connecting/"), {})
-        self.press("start", {"label": "Claude"})
+        self.press("start", {"label": "Claude", "all": True})
         self.assertEqual(self.ask("GET", "/signin/agent", mine=self.mine, headers=(("Sec-Fetch-Site", "cross-site"),))[3]["Location"], "/")
         self.assertEqual(self.ask("GET", "/signin/agent", mine=self.floor.sign_in()[2])[3]["Location"], "/")      # another session of the same person's
         self.assertEqual(self.trip()[0], 200)
@@ -242,7 +242,7 @@ class Connecting(Case):
 
     def test_what_comes_back_must_be_this_trips_and_this_persons(self):
         given = lambda: len([one for one in self.world.gh.asked if "code" in one[1]])      # noqa: E731
-        self.press("start", {"label": "Claude"})
+        self.press("start", {"label": "Claude", "all": True})
         self.trip_only()
         before_ = given()
         self.assertEqual(self.back(state="x" * 43)[0], 400)
@@ -261,7 +261,7 @@ class Connecting(Case):
         self.attempt, self.sent_state = cookies[0].split(";")[0], dict(urllib.parse.parse_qsl(headers["Location"].partition("?")[2]))["state"]
 
     def test_signed_out_on_the_way_nothing_is_connected(self):
-        self.press("start", {"label": "Claude"})
+        self.press("start", {"label": "Claude", "all": True})
         self.trip_only()
         self.ask("POST", "/api/v1/sign-out", mine=self.mine, headers=lam.OWN)
         self.assertEqual(self.back()[0], 400)
@@ -269,7 +269,7 @@ class Connecting(Case):
         self.assertEqual(self.rows("agentpass/"), {})
 
     def test_a_sign_in_and_a_connecting_are_never_taken_for_each_other(self):
-        self.press("start", {"label": "Claude"})
+        self.press("start", {"label": "Claude", "all": True})
         self.trip_only()
         plain = self.attempt.replace("=a.", "=")
         self.assertEqual(self.ask("GET", "/signin/callback?" + urllib.parse.urlencode({"code": "c", "state": self.sent_state}), mine=plain)[0], 400)
@@ -277,16 +277,61 @@ class Connecting(Case):
         self.assertEqual(said[0], 200)
         self.assertNotIn("Set-Cookie: __Host-factory_session", str(said))
 
+    def test_all_organisations_only_when_said_outright(self):
+        for asked in ({}, {"all": False}, {"all": 1}, {"all": "true"}, {"all": None}, {"organisations": []}, {"organisations": None}, {"all": True, "organisations": ["example"]}):
+            with self.subTest(asked):
+                self.assertEqual(self.press("start", {"label": "Claude", **asked})[0], 400)
+        self.assertEqual(self.rows("connecting/"), {})
+        self.assertFalse([one for one in self.rows("agenttrips/")[f"agenttrips/{ME}"]["made"] if one[1]])      # (their own sign-in is there; no trip is)
+        self.connect(organisations=["example"])
+        self.assertEqual([row["accounts"] for row in self.rows("agent/").values()], [["example"]])
+
+    def test_the_key_is_only_for_whoever_asked(self):
+        self.press("start", {"label": "Claude", "all": True})
+        self.assertEqual(self.trip()[0], 200)
+        with mock.patch.object(self.agents, "_who", return_value=OTHER):
+            code, said = self.press("finish", {})
+        self.assertEqual((code, said["error"]), (409, "There is no agent waiting to be connected. Begin again."))
+        self.assertEqual((self.rows("agent/"), self.rows("agents/"), len(self.rows("connecting/"))), ({}, {}, 1))      # and it still waits for them
+        self.assertEqual(self.press("finish", {})[0], 200)
+
+    def test_two_asking_for_the_key_at_the_same_moment_get_one(self):
+        self.press("start", {"label": "Claude", "all": True})
+        self.assertEqual(self.trip()[0], 200)
+        signins, inner = self.agents.signins, []
+        unlock = signins._unlock
+
+        def meanwhile(*given):
+            if given[1]["factory"] == "agent-pair" and not inner:
+                inner.append(None)
+                inner.append(self.press("finish", {}))
+            return unlock(*given)
+        with mock.patch.object(signins, "_unlock", meanwhile):
+            code, said = self.press("finish", {})
+        self.assertEqual((inner[1][0], code, said.get("error")), (200, 409, "That key was already shown. Make another."))
+        self.assertEqual((len(self.rows("agent/")), len(self.rows("agentpass/"))), (1, 1))
+        self.assertEqual(self.look("projects", inner[1][1]["key"])[0], 200)
+
+    def test_signed_out_after_the_press_there_is_no_trip(self):
+        self.press("start", {"label": "Claude", "all": True})
+        (name, waiting), = self.rows("connecting/").items()
+        sid = self.mine.partition("=")[2]
+        self.assertEqual(shared.name_of(sid), name.partition("/")[2])
+        self.ask("POST", "/api/v1/sign-out", mine=self.mine, headers=lam.OWN)
+        self.assertIsNone(self.agents.go(sid))
+        self.assertEqual(self.ask("GET", "/signin/agent", mine=self.mine)[3]["Location"], "/")
+        self.assertEqual((self.rows("connecting/"), self.rows("agentattempt/")), ({name: waiting}, {}))
+
     def test_a_name_is_plain(self):
         for label in ("", " a", "@everyone", "a/b", FORGED, "a" * 31, "<b>", "a\nb", None, 7, "#1"):
-            self.assertEqual(self.press("start", {"label": label})[0], 400, label)
+            self.assertEqual(self.press("start", {"label": label, "all": True})[0], 400, label)
         for accounts in ("example", ["a/b"], [7], ["a"] * 21, [], None):
             self.assertEqual(self.press("start", {"label": "a", "organisations": accounts})[0], 400, accounts)
 
     def test_three_trips_an_hour_and_it_says_when_to_try_again(self):
         for n in range(3):
             self.connect(f"Agent {n}")
-        code, said = self.press("start", {"label": "Agent 4"})
+        code, said = self.press("start", {"label": "Agent 4", "all": True})
         self.assertEqual(code, 429)
         self.assertRegex(said["error"], r"Try again in \d+ minutes\.")
         self.assertEqual(self.rows("connecting/"), {})
@@ -296,27 +341,27 @@ class Connecting(Case):
     def test_sign_ins_and_renewals_leave_no_room_for_connecting(self):
         for _ in range(5):
             self.floor.sign_in()
-        self.assertEqual(self.press("start", {"label": "Claude"})[0], 429)
+        self.assertEqual(self.press("start", {"label": "Claude", "all": True})[0], 429)
         self.assertEqual(self.floor.sign_in()[0], 200)   # signing in is never refused for it
 
     def test_ten_agents_at_most_and_one_for_somebody_with_no_project(self):
         self.connect()
         with mock.patch.object(agents, "TEN", 1):
-            self.assertEqual(self.press("start", {"label": "Another"})[0], 409)
+            self.assertEqual(self.press("start", {"label": "Another", "all": True})[0], 409)
         self.floor.floors(self.mine).known.clear()
-        self.assertEqual(self.press("start", {"label": "Another"})[0], 409)
+        self.assertEqual(self.press("start", {"label": "Another", "all": True})[0], 409)
 
     def test_a_ceiling_for_the_floor_which_a_place_left_behind_does_not_hold(self):
         self.connect()
         with mock.patch.object(agents, "ALL", 1):
-            self.assertEqual(self.press("start", {"label": "Another"})[0], 200)
+            self.assertEqual(self.press("start", {"label": "Another", "all": True})[0], 200)
             self.trip()
             passes = self.rows("agentpass/")
             self.assertEqual(self.press("finish", {})[0], 503)
             self.assertEqual((self.rows("agentpass/"), len(self.rows("agent/"))), (passes, 1))
             for key in [k for k in self.table.items if "|agent/" in k]:
                 del self.table.items[key]                # it lapsed
-            self.press("start", {"label": "Another"})
+            self.press("start", {"label": "Another", "all": True})
             self.trip()
             self.assertEqual(self.press("finish", {})[0], 200)
 
@@ -442,6 +487,31 @@ class Keys(Case):
         self.assertEqual(self.look("projects", key)[0], 401)
         self.assertEqual((self.rows("agent/"), self.rows("agents/"), self.rows("agentpass/")), ({}, {}, {}))
 
+    def test_and_everybodys_when_switching_off(self):
+        keys = [self.connect("One"), self.connect("Two")]
+        idle, over = 7001, "7001." + "a" * 16             # somebody whose agent went by itself, unused: only what it looked with is left
+        self.agents._person(idle, int(self.agents.clock() + 1000))
+        self.agents.store.put("agentpass/" + over, {})
+        self.agents.store.put(f"agents/{idle}", {"pass": over, "agents": {"b" * 16: "c" * 64}})
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = agents.main(["--hosted", lam.OWN_ADDRESS, "--store", "dynamodb://factory-floor", "off", "all"], {}, make=lambda *a, **k: self.floor.copy.signins.store)
+        self.assertEqual((code, "of everybody." in out.getvalue()), (0, True), out.getvalue())
+        self.assertEqual([self.look("projects", key)[0] for key in keys], [401, 401])
+        self.assertEqual([self.rows(kind) for kind in ("agent/", "agents/", "agentpass/", "agentsall", "agentspeople")], [{}] * 5)
+        self.assertEqual(self.ask("GET", "/api/v1/projects", mine=self.mine)[0], 200)      # and nobody is signed out
+
+    def test_the_list_of_people_has_a_ceiling_and_whoever_is_on_it_goes_on(self):
+        with mock.patch.object(agents, "PEOPLE", 1):
+            self.agents._person(1, int(self.agents.clock() + 10))
+            self.agents._person(1, int(self.agents.clock() + 20))
+            with self.assertRaises(agents.No):
+                self.agents._person(2, int(self.agents.clock() + 10))
+            now = self.agents.clock()
+            with mock.patch.object(self.agents, "clock", lambda: now + 30):      # a place is free once it lapses
+                self.agents._person(2, int(now + 40))
+        self.assertEqual(list(self.rows("agentspeople")["agentspeople"]["held"]), ["2"])
+
     def test_sixty_a_minute_and_it_says_when(self):
         key, clock = self.connect(), [1000.0]
         self.agents.pace.clock = lambda: clock[0]
@@ -490,8 +560,21 @@ class Looking(Case):
             theirs[1].pop("github", None)                # (what the reading cost the person whose it was: theirs alone)
             for one in theirs[1].get("projects") or []:
                 one.pop("summary", None)                 # (what this copy happens to hold for them already)
+            if theirs[0] == 200:                         # and what the person may do beyond looking is never said of the agent
+                theirs = (200, agents.only_looks({"projects": "list_projects"}.get(path, path.rpartition("/")[2]), theirs[1]))
             with self.subTest(path):
                 self.assertEqual(theirs, its)
+
+    def test_it_is_told_what_it_may_do_and_never_what_its_person_may(self):
+        key = self.connect()
+        self.assertEqual(self.state(key)[0], 200)
+        self.assertEqual(self.ask("GET", f"/api/v1/projects/{tl.SHOP}/access", mine=self.mine)[1]["may"], ["look", "decide"])
+        (shop,) = [one for one in self.look("projects", key)[1]["projects"] if one["id"] == tl.SHOP]
+        said = self.look(f"projects/{tl.SHOP}/access", key)[1]
+        self.assertEqual((shop["may"], said["may"], said["could_decide"], said["deciding"], said["standing"]), (["look"], ["look"], False, False, "write"))
+        with mock.patch.object(app, "answer", return_value=(200, {"ready": True, "may": True, "requests": [{"number": 7, "may_cancel": True}]})):
+            self.assertEqual(self.look(f"projects/{tl.SHOP}/my-requests", key), (200, {"ready": True, "may": False, "requests": [{"number": 7, "may_cancel": False}]}))
+        self.assertNotIn("decide", json.dumps([self.look(a.address[len("/api/v1/"):].replace("OWNER/REPO", tl.SHOP).replace("/N", "/7"), key)[1].get("may") for a in agents.LOOK]))
 
     def test_the_role_and_an_organisation_it_is_not_held_to(self):
         for settings in (roles.OFFICE,):
@@ -702,9 +785,11 @@ class Readings(Case):
         self.assertEqual(self.jobs(tl.SHOP), [])   # and not tried again at once
 
     def test_for_somebody_who_may_only_look_none_is_made(self):
+        self.start(FACTORY_LET_IN="read")
         key = self.connect()
-        code, said = self.look(f"projects/{tl.TILL}/state", key)
-        self.assertNotEqual(code, 200)
+        for query in ("", "?fresh=1"):
+            code, said = self.look(f"projects/{tl.TILL}/state{query}", key)
+            self.assertEqual((code, said.get("reading"), self.jobs(tl.TILL)), (503, None, []), said)
         self.assertEqual(self.world.read, [])
 
     def test_a_job_of_an_agent_turned_off_is_dropped(self):
@@ -725,7 +810,7 @@ class Secrets(Case):
             said.append(base64.b64decode(answer["body"]) + json.dumps([answer["headers"]]).encode())
             return real(answer)
         with mock.patch.object(lam, "read", reading):
-            self.press("start", {"label": "Claude"})
+            self.press("start", {"label": "Claude", "all": True})
             self.trip()
             key = self.press("finish", {})[1]["key"]
             shown = [n for n, one in enumerate(said) if key.encode() in one]
@@ -738,7 +823,7 @@ class Secrets(Case):
             self.look("repositories", key)
             self.breaks = None
             self.world.gh.how = "down"
-            self.press("start", {"label": "Another"})
+            self.press("start", {"label": "Another", "all": True})
             self.assertEqual(self.trip()[0], 503)
             self.world.gh.how = None
             with mock.patch.object(self.agents, "answered", side_effect=RuntimeError(key)):
@@ -841,10 +926,11 @@ class ThePage(unittest.TestCase):
 
     def test_it_says_what_a_person_needs_and_keeps_the_key_nowhere(self):
         part = self.PAGE[self.PAGE.index("/* ── a person's own agents"):self.PAGE.index("async function signOut()")]
-        for words in ("Signing out does not stop agents.", "What it reads goes to whoever makes it.", "You will not see this again.", "export FACTORY_AGENT_KEY="):
+        for words in ("It goes on when you sign out, for up to six months.", "What it reads goes to whoever makes it.", "You will not see this again.", "export FACTORY_AGENT_KEY="):
             self.assertIn(words, part)
         self.assertNotRegex(part, r"localStorage|sessionStorage|innerHTML|briefly\([^)]*key")
         self.assertIn("if (me.agents)", self.PAGE)
+        self.assertIn('send("agents/start", {label: name.value.trim() || name.placeholder, all: true})', part)
 
 
 

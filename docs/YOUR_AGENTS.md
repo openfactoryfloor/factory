@@ -20,7 +20,7 @@ A few apps take an address and no key. Those cannot be connected yet.
 
 ## What it can do
 
-It has the looks on [the one list](API.md#every-address-on-one-list): your projects, where every change stands, what happened, what it cost, your own requests. It sees what you see and no more. `access` and `list_projects` also say what *you* may decide; the agent may not.
+It has the looks on [the one list](API.md#every-address-on-one-list): your projects, where every change stands, what happened, what it cost, your own requests. It sees what you see and no more. Its answers say what *it* may do, look, and never what you may decide.
 
 It cannot ask for work, merge, reject, release or give a go-ahead. When something needs you, its answer has one link.
 
@@ -34,7 +34,7 @@ Under **Your agents**, open "In all your organisations" and tick those it may lo
 
 ## Turn one off
 
-**Your agents**, then **Turn off**. It stops at its next question. **Signing out does not stop agents.** Losing a project on GitHub stops them seeing it, within five minutes.
+**Your agents**, then **Turn off**. It stops at its next question. **It goes on when you sign out.** Losing a project on GitHub stops them seeing it, within five minutes.
 
 One also ends by itself: after 30 days unused, or six months.
 
@@ -45,17 +45,19 @@ One also ends by itself: after 30 days unused, or six months.
 | `FACTORY_AGENTS=on` (`--agents on`) | Lets people connect agents. Only on a floor [serving the records in its store](SERVERLESS.md#serving-the-records-factory_projectsstore) that signs people in with one click. Anything else: nothing is started |
 | `FACTORY_AGENTS_SINCE=2027-01-31T09:00:00Z` | Refuses every agent made before then |
 
-Taking `FACTORY_AGENTS` out turns every agent off at once. To turn off one person's, from your copy of Open Factory Floor:
+To turn off one person's, from your copy of Open Factory Floor (`gh api users/LOGIN --jq .id` says the number; they can connect again):
 
 ```
 .venv/bin/python -m factory.agents --hosted https://YOUR-FLOOR --store dynamodb://TABLE off PERSON_NUMBER
 ```
 
-`gh api users/LOGIN --jq .id` says the number. They can connect again. Without the client secret this command cannot tell GitHub: the access is no longer kept, and GitHub ends it within eight hours.
+**To switch agents off:** take `FACTORY_AGENTS` out, which refuses every agent at once. Then end the GitHub access kept for them, which would otherwise stay, locked, for up to six months: the same command with `off all`.
+
+Without the client secret this command cannot tell GitHub: the access is no longer kept, and GitHub ends it within eight hours.
 
 ### Switching it on, on AWS
 
-By hand: the hosting tool does not do this, and refuses to change a floor that has settings or routes it did not make. So while this is on, a new version of the floor is put on by hand too. Run the version that has this first; an earlier one has no way in for the routes.
+By hand: the hosting tool does not do this yet. While it is on, `update NAME --version VERSION` works as before. Any other setting `update` changes, `create` and `switch` are refused, with nothing changed: take `FACTORY_AGENTS` out first for a setting, and the two routes for the others. Run the version that has this first; an earlier one has no way in for the routes.
 
 The front answers agents by two routes of their own and refuses those addresses by any other, so nothing works until both are there. Each needs a limit, well under the API's own.
 
@@ -66,7 +68,7 @@ aws apigatewayv2 update-stage --api-id API --stage-name '$default' \
     --route-settings '{"POST /mcp": {"ThrottlingRateLimit": 2, "ThrottlingBurstLimit": 10}, "GET /agent/{proxy+}": {"ThrottlingRateLimit": 2, "ThrottlingBurstLimit": 10}}'
 ```
 
-`INTEGRATION` is the one the floor's `$default` route has (`aws apigatewayv2 get-routes --api-id API`). Write in `--route-settings` the limits of every other route that has one as well. Then set `FACTORY_AGENTS` on the function, with every setting it already has. No new table, key or permission is needed. To undo it: take the setting out, then delete the two routes.
+`INTEGRATION` is the one the floor's `$default` route has (`aws apigatewayv2 get-routes --api-id API`). Write in `--route-settings` the limits of every other route that has one as well. Then set `FACTORY_AGENTS` on the function, with every setting it already has. No new table, key or permission is needed. (Take it that whatever is left out of `--route-settings` loses its own limit: this has not been tried on AWS.) To undo it: take the setting out, `off all`, then delete the two routes.
 
 ### What is kept, and how it is held
 
@@ -77,6 +79,7 @@ aws apigatewayv2 update-stage --api-id API --stage-name '$default' \
 | `agentpass/PERSON.ID` | One pair of GitHub tokens for all of that person's agents, **locked** for words that name its kind and the person. It is kept and renewed as [a sign-in is](SERVERLESS.md), for six months at most, and only while it is used. Refused by GitHub, it ends, and its agents with it |
 | `agentpass-renewing/…`, `agentpass-refused/…` | As `renewing/` and `refused/`, for it |
 | `agentsall` | A hash and an ending for each agent: 1,000 at most on a floor |
+| `agentspeople` | The number of everybody who connected one, for six months: 5,000 at most. `off all` goes by it |
 | `agenttrips/PERSON` | When GitHub made a token for this person in the last hour |
 | `connecting/HASH`, `agentattempt/HASH` | An agent being connected, ten minutes at most: its name, and for a moment the pair and the verifier, both **locked** |
 | `agentfresh/PERSON/PROJECT` | For a minute: a new reading was asked for |

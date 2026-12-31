@@ -2195,6 +2195,126 @@ class ToldByGitHub(unittest.TestCase):
         self.assertEqual(set(tool.LEAVES) & {tool.NEWS_LEAVE}, set())                     # `create` never gives it
 
 
+class AskingForRoles(unittest.TestCase):
+    """`update NAME --roles on --service SERVICE | --roles off` (FACTORY_ROLES, from 0.154.0): never a name taken on
+    trust, one leave more for the floor's role, given before the setting and taken after it."""
+
+    SERVICE, OFFICE = "example-service", "example-service-roles"
+    ON, OFF = ("update", "shop", "--roles", "on", "--service", SERVICE), ("update", "shop", "--roles", "off")
+
+    def cloud(self, version="0.154.0"):
+        cloud = stored(Cloud(images=("0.150.0-lambda", "0.151.0-lambda", "0.154.0-lambda")), version=version)
+        for name, env in ((self.SERVICE, {"OWN_STORE": "dynamodb://" + self.SERVICE, "FLOOR_STORE": "dynamodb://" + TABLE, "MADE_UP": "never-said"}), (self.OFFICE, {"OWN_STORE": "dynamodb://" + self.SERVICE})):
+            cloud.functions[name] = {"Configuration": {"PackageType": "Image", "Environment": {"Variables": env}}, "url": None, "policy": []}
+        cloud.functions[self.OFFICE].update(policy=["Asks"], statements={"Asks": {
+            "Sid": "Asks", "Effect": "Allow", "Principal": {"AWS": f"arn:aws:iam::{ACCOUNT}:role/{ROLE}"}, "Action": "lambda:InvokeFunction", "Resource": f"arn:aws:lambda:{REGION}:{ACCOUNT}:function:{self.OFFICE}"}})
+        cloud.tables[self.SERVICE] = {"status": ["ACTIVE"], "keys": [{"AttributeName": "name", "KeyType": "HASH"}], "lapses": "until", "tags": []}
+        return cloud
+
+    def refused(self, cloud, *argv, words):
+        env, inline = dict(env_of(cloud)), dict(cloud.roles[ROLE]["inline"])
+        since = len(cloud.did)
+        code, said = run(cloud, *argv)
+        self.assertEqual((code, did(cloud, since), env_of(cloud), cloud.roles[ROLE]["inline"]), (2, [], env, inline), said)
+        self.assertIn(words, said)
+        self.assertNotIn("never-said", said)
+
+    def test_on_kept_and_off(self):
+        cloud = self.cloud()
+        before, had = dict(env_of(cloud)), dict(cloud.roles[ROLE]["inline"])
+        code, said = run(cloud, *self.ON)
+        self.assertEqual((code, did(cloud)), (0, ["iam put-role-policy", "lambda update-function-configuration"]), said)
+        self.assertEqual(env_of(cloud), {**before, "FACTORY_ROLES": self.OFFICE})
+        self.assertEqual(cloud.roles[ROLE]["inline"], {**had, "read-role-marks": {"Version": "2012-10-17", "Statement": [
+            {"Sid": "ReadRoleMarks", "Effect": "Allow", "Action": "dynamodb:GetItem", "Resource": f"arn:aws:dynamodb:{REGION}:{ACCOUNT}:table/{self.SERVICE}",
+             "Condition": {"ForAllValues:StringLike": {"dynamodb:LeadingKeys": ["signup|roleson/*"]}, "Null": {"dynamodb:LeadingKeys": "false"}}}]}})                    # and no leave of its own to call the function
+        self.assertIn(f"asks {self.OFFICE} what role", said)
+        self.assertIn("asks " + self.OFFICE, run(cloud, "list")[1])
+        self.assertEqual(run(cloud, "update", "shop", "--decide", "on", "--version", "0.151.0")[0], 0)      # every other change keeps it
+        self.assertEqual(env_of(cloud)["FACTORY_ROLES"], self.OFFICE)
+        self.assertEqual(run(cloud, "update", "shop", "--decide", "off")[0], 0)
+        del cloud.functions[self.OFFICE], cloud.functions[self.SERVICE], cloud.tables[self.SERVICE]      # off needs nothing of the service
+        since = len(cloud.did)
+        code, said = run(cloud, *self.OFF)
+        self.assertEqual((code, did(cloud, since)), (0, ["lambda update-function-configuration", "iam delete-role-policy"]), said)
+        self.assertEqual((env_of(cloud), cloud.roles[ROLE]["inline"]), (before, had))
+        self.assertNotIn(self.OFFICE, run(cloud, "list")[1])
+        self.assertEqual(run(cloud, *self.OFF)[0], 0)
+
+    def test_stopped_between_the_two_it_is_finished_or_undone(self):
+        for then, argv in ((self.OFFICE, self.ON), (None, self.OFF)):
+            cloud = self.cloud()
+            cloud.stops_at = 1
+            self.assertEqual(run(cloud, *self.ON)[0], 2)
+            self.assertNotIn("FACTORY_ROLES", env_of(cloud))
+            self.assertEqual(run(cloud, *argv)[0], 0)
+            self.assertEqual((env_of(cloud).get("FACTORY_ROLES"), "read-role-marks" in cloud.roles[ROLE]["inline"]), (then, then is not None))
+
+    def test_no_name_is_taken_on_trust(self):
+        """The review of 0.151.0: a wrong name would read as "off" for everybody. Each thing it is held to, taken away in turn."""
+        def of(cloud, name):
+            return cloud.functions[name]["Configuration"]["Environment"]["Variables"]
+        for words, change in (("no function example-service here", lambda c: c.functions.pop(self.SERVICE)), ("no function example-service-roles here", lambda c: c.functions.pop(self.OFFICE)),
+                              ("not an account service that adds projects to shop", lambda c: of(c, self.SERVICE).update(FLOOR_STORE="dynamodb://factory-floor-till")),
+                              ("not an account service that adds projects to shop", lambda c: of(c, self.SERVICE).update(OWN_STORE="dynamodb://another")),
+                              ("not an account service that adds projects to shop", lambda c: of(c, self.SERVICE).clear()),
+                              ("does not read example-service's own table", lambda c: of(c, self.OFFICE).update(OWN_STORE="dynamodb://another")),
+                              ("does not read example-service's own table", lambda c: of(c, self.OFFICE).clear()),
+                              ("table is not there", lambda c: c.tables.pop(self.SERVICE)), ("table is not there", lambda c: c.tables[self.SERVICE].update(status=["CREATING"])),
+                              ("does not let shop's role", lambda c: c.functions[self.OFFICE].update(policy=[])),
+                              ("does not let shop's role", lambda c: c.functions[self.OFFICE].update(policy=["Asks", "Other"]))):
+            cloud = self.cloud()
+            change(cloud)
+            with self.subTest(words=words):
+                self.refused(cloud, *self.ON, words=words)
+        for wrong in ({"Principal": "*"}, {"Principal": {"AWS": f"arn:aws:iam::{ACCOUNT}:role/factory-floor-till-lambda"}}, {"Principal": {"AWS": [f"arn:aws:iam::{ACCOUNT}:role/{ROLE}"]}}, {"Condition": {}},
+                      {"Action": "lambda:*"}, {"Effect": "Deny"}, {"Resource": "*"}):
+            cloud = self.cloud()
+            cloud.functions[self.OFFICE]["statements"]["Asks"].update(wrong)
+            self.refused(cloud, *self.ON, words="does not let shop's role, and nothing else, call it")
+
+    def test_what_else_would_not_work_is_refused(self):
+        self.refused(self.cloud(version="0.150.0"), *self.ON, words="came with 0.151.0")
+        given = self.cloud()
+        given.function(version="0.154.0")
+        self.refused(given, *self.ON, words="only for a floor that serves")
+        self.refused(self.cloud(), "update", "--all", "--roles", "off", words="never for --all")
+        for argv in (("update", "shop", "--roles", "on"), (*self.OFF, "--service", self.SERVICE), ("update", "shop", "--decide", "on", "--service", self.SERVICE), ("update", "shop", "--roles", "on", "--service", "a b"),
+                     ("update", "shop", "--roles", "on", "--service", "")):
+            self.refused(self.cloud(), *argv, words="--roles on goes with --service NAME")
+        on = self.cloud()
+        self.assertEqual(run(on, *self.ON)[0], 0)
+        self.refused(on, "update", "shop", "--version", "0.150.0", words="Give --roles off as well")
+        self.assertEqual(run(on, "update", "shop", "--version", "0.150.0", "--roles", "off")[0], 0)
+
+    def test_the_floor_must_run_with_the_role_this_tool_makes(self):
+        for argv in (self.ON, self.OFF):
+            other = self.cloud()
+            other.functions[FN]["Configuration"]["Role"] = f"arn:aws:iam::{ACCOUNT}:role/another"
+            self.refused(other, *argv, words="does not run with the role this tool makes")
+            gone = self.cloud()
+            with mock.patch.object(tool, "role_there", return_value=None):
+                self.refused(gone, *argv, words="does not run with the role this tool makes")
+            wide = self.cloud()
+            wide.roles[ROLE]["inline"]["something-else"] = {}
+            self.refused(wide, *argv, words="that allows other things")
+
+    def test_back_on_a_list_it_goes_too_with_its_leave(self):
+        cloud = self.cloud()
+        self.assertEqual(run(cloud, *self.ON)[0], 0)
+        code, said = run(cloud, "update", "shop", "--projects", "list", "--repo", "example/shop")
+        self.assertEqual(code, 0, said)
+        self.assertNotIn("FACTORY_ROLES", env_of(cloud))
+        self.assertNotIn("read-role-marks", cloud.roles[ROLE]["inline"])
+        self.assertIn("loses FACTORY_ROLES", said)
+
+    def test_it_is_the_apps_own_rule(self):
+        from factory import roles
+        self.assertEqual(roles.FUNCTION.pattern, f"({tool.SERVICE.pattern})-roles")
+        self.assertEqual((roles.table_of(self.OFFICE), tool.MARKS), (self.SERVICE, roles.SPACE + "|roleson/"))
+        self.assertEqual(set(tool.LEAVES) & {tool.ROLES_LEAVE}, set())                    # `create` never gives it
+
+
 class TheListingsLinks(unittest.TestCase):
     """`update NAME --app-slug SLUG | --no-app-slug` and `--account ADDRESS | --no-account` (FACTORY_APP_SLUG,
     FACTORY_ACCOUNT, from 0.144.0): for floors named, never at create or for --all; each held to the app's own form;

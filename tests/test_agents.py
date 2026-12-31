@@ -808,6 +808,11 @@ class Readings(Case):
         key, other = self.connect("One"), self.connect("Two")
         self.state(key)
         made = len(self.world.read)
+        self.look(f"projects/{tl.SHOP}/state?fresh=1", key)
+        self.assertEqual(self.jobs(tl.SHOP), [])         # nor within a minute of the last one, however it was asked for
+        for room in self.floor.copy.signins.rooms.values():
+            room.clock = lambda: time.time() + 61
+        self.floor.copy.signins.store.clock = lambda: time.time() + 61
         for one in (key, other, key):
             self.look(f"projects/{tl.SHOP}/state?fresh=1", one)
             self.floor.copy(tl.named(tl.SHOP))

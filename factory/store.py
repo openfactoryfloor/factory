@@ -8,6 +8,8 @@ request, and any of them may vanish. Whatever must be the same for every copy is
 operations chosen so that a key-value database with conditional writes and expiry can do them:
 
     get(key)                              what is kept under a name: Item(value, version, until), or None
+    there(key)                            is anything at all under a name, lapsed or not a value? For what must never be
+                                          taken as "nothing" by mistake (roles.py)           -> yes or no
     put(key, value, until)                keep it, whatever was there                          -> its new version
     put_new(key, value, until)            keep it only if nothing is there                     -> version, or None
     put_if(key, value, version, until)    keep it only if what is there is the version read    -> version, or None
@@ -169,6 +171,11 @@ class Memory:
             except (TypeError, ValueError, RecursionError):      # (only ever what was written here, unless somebody wrote round it)
                 raise unusable() from None
             return Item(value, one["version"], one["until"])
+
+    def there(self, key: str) -> bool:
+        _fair(key)
+        with self.lock:
+            return key in self.held                      # (whatever it holds, lapsed or not)
 
     def _write(self, key: str, text: str, until) -> str:
         version = secrets.token_hex(8)
@@ -376,6 +383,15 @@ class Dynamo:
             # type, text that is not JSON, or JSON nested deeper than can be read (Python stops that at once, at its
             # recursion limit: it never takes long, and an item is 400 KB at most).
             raise unusable() from None
+
+    def there(self, key: str) -> bool:
+        """False only when DynamoDB answered that nothing is under that name: its whole answer is then `{}`. Unreachable
+        for an answer that is neither that nor an item."""
+        _fair(key)
+        found = self._ask("GetItem", get_item(self.table, self._name(key)))
+        if "Item" not in found and found != {}:
+            raise Unreachable("The store's answer could not be read.")
+        return "Item" in found
 
     def _put(self, key: str, value: dict, until, condition: str = "", names: dict | None = None, values: dict | None = None) -> str | None:
         text, version = _fair(key, value), secrets.token_hex(8)

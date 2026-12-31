@@ -3402,6 +3402,17 @@ function drawProjectPicker() {
 }
 // Whose projects are shown: the organisation chosen, or the project's owner, or the person's own account. Who is signed in, as the server says.
 const orgNow = () => org || (bare ? bare.split("/")[0] : project ? project.split("/")[0] : myLogin() || ((repos && repos.accounts) || [])[0] || null);
+// (0.151.0) What the person is in the organisation chosen, on a floor whose server has roles, for an account GitHub
+// lists for them: read as People and roles is opened, as Requests reads the person's own requests. The server keeps it
+// for minutes; the section draws the last answer at once, and again when this one is here.
+const roleOf = {};
+const hasRoles = o => !!(o && me && me.roles === true && repos && (repos.accounts || []).some(a => same(a, o)));
+function askRole() {
+  const o = orgNow(), k = o && o.toLowerCase();
+  if (!hasRoles(o)) return null;
+  return api("role?of=" + encodeURIComponent(o)).then(r => (r && typeof r.role === "string" ? r.role : "unknown"), () => "unknown")
+    .then(r => { roleOf[k] = r; if (section === "people") drawSection(); });
+}
 const myLogin = () => (me && me.login) || (access && access.login) || null;
 const ownerOf = id => String(id).split("/")[0], same = (a, b) => String(a).toLowerCase() === String(b).toLowerCase();
 const SEARCH_FROM = 12;                                     // a list longer than this has a search box
@@ -3626,7 +3637,7 @@ function askRepositories() {
   if (!(me && me.sign_in && me.signed_in)) return null;
   reposAsked = api("repositories").then(r => { repos = r && Array.isArray(r.repositories) ? r : null; reposWhy = ""; },
     e => { repos = null; reposWhy = e.gone || e.signIn ? "" : String(e.message || e); })
-    .then(() => { drawProjectPicker(); if (section === "home" || section === "setup") drawSection(); });
+    .then(() => { drawProjectPicker(); if (section === "home" || section === "setup") drawSection(); else if (section === "people" && hasRoles(orgNow())) { drawSection(); askRole(); } });
   return reposAsked;
 }
 function noFloor() {
@@ -4471,11 +4482,17 @@ function sectionSetup() {
     : add(card(null), el("p", "note", "This floor cannot add it for you."), setupGuide()));
 }
 // (0.145.3) PEOPLE AND ROLES, and PLAN AND BILLING: the organisation's own two pages. Both are kept by an account
-// service, and this floor has none, so each says so and offers nothing to press. Nothing is asked of anybody.
+// service. A floor that has none says so, offers nothing to press and asks nobody.
 const NOT_HERE = {people: "Access is managed on GitHub.",
   billing: "No plan on this floor."};
+// (0.151.0) On a floor whose server has roles (/me says so), People and roles also says the person's own, as last read
+// by `askRole`. It only says it.
+const ROLE = {off: "Roles are not used in this organisation.", owner: "You are an owner.", manager: "You are a manager.", member: "You are a member.", none: "You have no role here yet.",
+  unknown: "Your role could not be checked just now. Try again shortly."};
 function sectionOrg() {
-  put(add(el("div", "s-head"), el("p", "crumb", orgNow()), el("h2", null, SECTIONS.find(s => s.id === section).label), el("p", "sub", NOT_HERE[section])));
+  const mine = section === "people" && hasRoles(orgNow()), r = mine ? roleOf[orgNow().toLowerCase()] : null;
+  put(add(el("div", "s-head"), el("p", "crumb", orgNow()), el("h2", null, SECTIONS.find(s => s.id === section).label), el("p", "sub", mine ? "Who can use it is decided by access to the projects on GitHub." : NOT_HERE[section])),
+    mine ? el("p", null, r === undefined ? "Checking your role…" : Object.hasOwn(ROLE, r) ? ROLE[r] : ROLE.unknown) : null);
 }
 // The project on show, counted from its own reading the way the server counts the others (app.summary_of).
 function summaryNow() {
@@ -4538,6 +4555,7 @@ function showSection(s) {
   if (typeof trFold === "function") trFold();      // (the floor alone may fold the menu away: trFold)
   drawProjectPicker();      // (v0.142.1) both pickers say where you are, and the phone's top bar: another organisation chosen, or come back to by an address
   closeAll(); drawSection();
+  if (section === "people") askRole();
   window.scrollTo(0, 0);
 }
 // A new reading: the menu's numbers and the section in front, drawn again from it, leaving any window open over it.

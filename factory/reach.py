@@ -76,11 +76,12 @@ cap was reached, so there may be repositories it did not ask about; `accounts` (
 the app is installed on that GitHub lists for this person (not suspended), in GitHub's order, each once: only for
 showing (the organisation picker, and whether the app is on the person's own account), never for letting in."""
 
-Installation = collections.namedtuple("Installation", "account selected settings count")
+Installation = collections.namedtuple("Installation", "account selected settings count number", defaults=(None,))
 Installation.__doc__ = """(0.145.1) One installation of the app GitHub lists for this person, for showing why a list holds what it
 does: `account` its login (or None), `selected` True when it was given selected repositories only (GitHub's
 `repository_selection` "selected"), `settings` its own settings page on GitHub (`html_url`, held to GITHUB_SETTINGS; or
-None), `count` how many of the candidates came from it. Reach.installations holds one for each, in GitHub's order."""
+None), `count` how many of the candidates came from it, `number` the account's own GitHub number (or None): what an
+account is known by, since a name can be given up and taken by somebody else. Reach.installations holds one for each, in GitHub's order."""
 # An installation's own settings page, as GitHub gives it: a person's, or an organisation's. Nothing else is shown as one.
 GITHUB_SETTINGS = re.compile(r"https://github\.com/(?:settings|organizations/[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})/settings)/installations/[1-9][0-9]{0,15}")
 
@@ -184,6 +185,13 @@ def _account(item) -> str | None:
     return login if isinstance(login, str) and ACCOUNT.fullmatch(login) else None
 
 
+def _account_number(item) -> int | None:
+    """GitHub's number for that same account, or None."""
+    account = item.get("account")
+    found = account.get("id") if isinstance(account, dict) else None
+    return found if served._number(found) else None      # noqa: SLF001
+
+
 def reachable(hub) -> Reach:
     """The repositories GitHub says the person whose token `hub` holds (a UserHub) can reach through the app's
     installations. Unknown when GitHub cannot be asked, refuses, cannot be read, the allowance is nearly used, or
@@ -227,7 +235,7 @@ def _reachable(page) -> Reach:
     more = False
     installations: list[int] = []
     accounts: list[str] = []
-    seats: dict[int, list] = {}                          # installation -> [account, selected, settings, count] (Installation)
+    seats: dict[int, list] = {}                          # installation -> [account, selected, settings, count, number] (Installation)
     for number in range(1, INSTALLATION_PAGES + 1):
         items = page(f"user/installations?per_page={PER_PAGE}&page={number}", "installations")
         for item in items:
@@ -239,7 +247,7 @@ def _reachable(page) -> Reach:
                     accounts.append(login)
                 settings = item.get("html_url")
                 seats[found] = [login, item.get("repository_selection") == "selected",
-                                settings if isinstance(settings, str) and GITHUB_SETTINGS.fullmatch(settings) else None, 0]
+                                settings if isinstance(settings, str) and GITHUB_SETTINGS.fullmatch(settings) else None, 0, _account_number(item)]
         if len(items) < PER_PAGE:
             break
     else:

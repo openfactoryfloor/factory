@@ -166,7 +166,8 @@ ASKS = {
 # The function's settings this tool gives, reads and sends back. Of any other it keeps the name alone, never the value.
 SETTINGS = ("FACTORY_HOSTED", "FACTORY_SIGN_IN", "GITHUB_REPOSITORY", "GITHUB_REPOSITORIES", "FACTORY_DECIDE", "FACTORY_LET_IN", "FACTORY_KEEP", floor.KEY_VAR, "FACTORY_STORE", "FACTORY_SIGN_IN_SECRET_FROM", floor.THEME_VAR,
             "FACTORY_SETUP_GUIDE", "FACTORY_PROJECTS", "FACTORY_NOT_SERVED_LINK", "FACTORY_SIGN_IN_AUTO", "FACTORY_BUILDER_COMMITS",
-            "FACTORY_MEASURE_READINGS", "FACTORY_APP_SLUG", "FACTORY_ACCOUNT", "FACTORY_GITHUB_NEWS", "FACTORY_CHECK_OFTEN", "FACTORY_COPY", "FACTORY_ROLES")       # (FACTORY_SETUP_GUIDE only ever put there by hand: the tool keeps it and sends it back, and never sets it)
+            "FACTORY_MEASURE_READINGS", "FACTORY_APP_SLUG", "FACTORY_ACCOUNT", "FACTORY_GITHUB_NEWS", "FACTORY_CHECK_OFTEN", "FACTORY_COPY", "FACTORY_ROLES",
+            "FACTORY_AGENTS", "FACTORY_AGENTS_SINCE")       # (FACTORY_SETUP_GUIDE only ever put there by hand: the tool keeps it and sends it back, and never sets it)
 
 # A FLOOR THAT SIGNS PEOPLE IN BY ITSELF (`--sign-in-auto on`: docs/APP.md, "Signing in by itself"). Only with one click
 # (`--secret`), which is what it begins; the app refuses to start with it otherwise.
@@ -208,6 +209,16 @@ ROLES, ROLES_SINCE = "FACTORY_ROLES", "0.151.0"
 SERVICE = re.compile(r"[A-Za-z0-9_-]{3,58}")     # what factory/roles.py FUNCTION takes before "-roles" (tests keep the two in step)
 MARKS = "signup|roleson/"                        # how a mark's name begins in the service's table (factory/roles.py SPACE, Roles.ask)
 ROLES_LEAVE = "read-role-marks"                  # as NEWS_LEAVE: `create` does not give it
+# LETTING PEOPLE'S AGENTS IN (`update NAME --agent-routes`, then `update NAME --agents on|off`: docs/YOUR_AGENTS.md). Agents
+# come by two routes of their own on the floor's API, each with a limit of its own, so that they cannot use up what the
+# whole floor may be asked. `--agent-routes` makes the two and nothing else. THEIR LIMITS ARE GIVEN BY HAND: the ask for
+# that is not on this tool's list (ASKS), so it prints the command, with the limits other routes have now. `--agents on`
+# is refused until both routes and both limits are there. A later change of the stage, by hand, may drop them: `list` and
+# every `update` say so (`agents_loose`). Neither at create nor for --all; `list` says which floors have it. FACTORY_AGENTS_SINCE is only ever put there by hand: the tool keeps it and sends it back, and never sets it.
+AGENTS = "FACTORY_AGENTS"                        # its one value here is `on`: off is the setting taken away
+AGENTS_SINCE = "0.157.0"
+AGENT_ROUTES = ("POST /mcp", "GET /agent/{proxy+}")      # as factory/on_lambda.py names them
+AGENT_LIMITS = {"ThrottlingRateLimit": 2, "ThrottlingBurstLimit": 10}      # what the printed command gives each: any that is under the whole floor's (RATE, BURST) is taken
 # THE REPOSITORIES LISTING'S TWO LINKS (`update NAME --app-slug SLUG` / `--account ADDRESS`, from 0.144.0: docs/APP.md,
 # "Every repository you can reach"). The GitHub App's slug, for GitHub's page to install it on another account; and an
 # account service's setup page, where "Set it up" hands over. Each held to the app's own form (`slug_fits`,
@@ -498,6 +509,116 @@ def often_fits(aws: Aws, one: dict, version: str, told) -> None:
                    + f"First give its API ({api['id']}) the route `{VERSION_ROUTE}`, leading where $default leads, and give that route a limit: docs/SERVERLESS.md, \"Told by GitHub\", says how.")
 
 
+def agents_run(name: str, version: str) -> None:
+    """Does this version let agents in? One before it answers their two ways in with "nothing at that address"."""
+    if version_of(version) is None or version_of(version) < version_of(AGENTS_SINCE):
+        raise Stop(f"{name} would run version {version}, which knows no agents: they came with {AGENTS_SINCE}. Nothing was changed. Move it to {AGENTS_SINCE} or later first, or give --version as well.")
+
+
+def agent_limited(limits) -> bool:
+    """A limit of its own, on how many a second and how many at once, both under the whole floor's: and no other setting."""
+    if not isinstance(limits, dict) or any(v for k, v in limits.items() if k not in AGENT_LIMITS):
+        return False
+    rate, burst = (limits.get(k) for k in AGENT_LIMITS)
+    return all(type(n) in (int, float) and n > 0 for n in (rate, burst)) and rate < RATE and burst < BURST
+
+
+def agents_front(aws: Aws, one: dict) -> tuple[dict, str, list[str]]:
+    """(the floor's API, where $default leads, which of the agents' routes are not there yet). One that is there and is not
+    as it should be stops everything. It only asks."""
+    api = api_there(aws, one["name"]) if at_own_address(one["env"]) else None
+    if api is None:
+        raise Stop(f"{one['name']} has no API in front of it, and agents come by two routes of their own. Nothing was changed. Only a floor at an address of its own (`create --address`) can let them in.")
+    leads = {r.get("Target") for r in api["routes"] if r.get("RouteKey") == DEFAULT}
+    if len(leads) != 1 or not re.fullmatch(r"integrations/[A-Za-z0-9]+", next(iter(leads)) or ""):
+        raise Stop(f"The API of {one['name']} ({api['id']}) has no one place where $default leads. Nothing was changed: finish the floor with `create` and the same words first.")
+    target = next(iter(leads))
+    for r in api["routes"]:
+        if r.get("RouteKey") in AGENT_ROUTES and (r.get("Target") != target or (r.get("AuthorizationType") or "NONE") != "NONE"):
+            raise Stop(f"The API of {one['name']} ({api['id']}) has the route `{r['RouteKey']}`, but not leading where $default leads, for anybody. Nothing was changed: "
+                       f"take it off first (aws apigatewayv2 delete-route --api-id {api['id']} --route-id {r.get('RouteId')}).")
+    return api, target, [key for key in AGENT_ROUTES if key not in {r.get("RouteKey") for r in api["routes"]}]
+
+
+def limits_by_hand(api: dict) -> str | None:
+    """The command that gives the agents' routes their limits, with every limit the API's other routes have now; None when
+    both have theirs."""
+    held = next((s.get("RouteSettings") or {} for s in api["stages"] if s.get("StageName") == DEFAULT), {})
+    if all(agent_limited(held.get(key)) for key in AGENT_ROUTES):
+        return None
+    whole = {**held, **{key: held[key] if agent_limited(held.get(key)) else AGENT_LIMITS for key in AGENT_ROUTES}}
+    return f"aws apigatewayv2 update-stage --api-id {api['id']} --stage-name '{DEFAULT}' --route-settings {shlex.quote(json.dumps(whole))}"
+
+
+def agents_fit(aws: Aws, one: dict, version: str, clicks: bool) -> None:
+    """May this floor let agents in? Refused here, before anything is changed. It only asks."""
+    name = one["name"]
+    if not one["stored"] or not clicks:
+        raise Stop(f"--agents on is only for a floor that serves {STORED_WORDS} and signs people in with one click (the app refuses to start with it otherwise), which {name} is not. Nothing was changed.")
+    agents_run(name, version)
+    api, _, absent = agents_front(aws, one)
+    if absent:
+        raise Stop(f"{name}'s API ({api['id']}) has no route `{absent[0]}`" + (f" and no route `{absent[1]}`" if len(absent) > 1 else "") + f". Nothing was changed: `update {name} --agent-routes` first.")
+    command = limits_by_hand(api)
+    if command:
+        raise Stop(f"The agents' routes have no limits of their own on {name}, or not under the whole floor's ({RATE} a second, {BURST} at once), so agents could use up what everybody may ask. "
+                   f"Nothing was changed. {BY_HAND}\n  {command}")
+
+
+BY_HAND = ("Give them by hand, with this, then look that every route still has its limit (`aws apigatewayv2 get-stages --api-id API`): changing a stage may drop the limits of routes it is not "
+           "given. This carries those they have now.")
+
+
+def agents_loose(aws: Aws, one: dict, env: dict) -> str | None:
+    """What to say of a floor that lets agents in (by `env`, its settings now) while its API has not both routes, each with
+    its limit: they were there when it was turned on, and a change of the stage by hand may have dropped them since. None
+    where all is well, or no agent is let in. It only asks, and never stops what called it."""
+    if not env.get(AGENTS):
+        return None
+    name = one["name"]
+    try:
+        api, _, absent = agents_front(aws, one)
+        command = limits_by_hand(api)
+    except Stop:
+        return f"LOOK AT THIS: {name} lets agents in, and this tool cannot tell whether their two routes have their limits. `update {name} --agent-routes` says why."
+    if absent:
+        return f"LOOK AT THIS: {name} lets agents in, but its API ({api['id']}) has no route {' and no route '.join(f'`{key}`' for key in absent)}, so what comes that way is refused. `update {name} --agent-routes` makes what is missing."
+    if command:
+        return f"LOOK AT THIS: {name} lets agents in, but their two routes do not both have a limit of their own under the whole floor's, so agents can use up what everybody may ask. {BY_HAND}\n  {command}"
+    return None
+
+
+def say_loose(aws: Aws, one: dict, env: dict) -> None:
+    words = agents_loose(aws, one, env)
+    if words:
+        aws.say(words)
+
+
+def agent_routes(aws: Aws, name: str) -> int:
+    """`update NAME --agent-routes`: make the two routes agents come by, each only if it is not there, and say how their
+    limits are given. They change nothing for anybody: until `--agents on` the floor answers them "nothing at that
+    address". Stopped between the two, the same words carry on."""
+    one = function_there(aws, name)
+    if one is None:
+        raise Stop(f"No such floor: {name}")
+    if one["state"] not in ("Active", "Inactive") or one["updating"] != "Successful":
+        raise Stop(f"{name} is {one['state'].lower()}, and its last change is {one['updating'].lower()}: nothing was changed. Try again when it is ready.")
+    agents_run(name, one["version"])
+    api, target, absent = agents_front(aws, one)
+    for key in absent:
+        aws("apigatewayv2", "create-route", "--api-id", api["id"], "--route-key", key, "--target", target)
+    aws.say(f"{name}: " + (f"made the route{'s' if len(absent) > 1 else ''} {' and '.join(f'`{key}`' for key in absent)}." if absent else "both routes were there already.") + " The floor answers nothing by them yet.")
+    command = limits_by_hand(api)
+    aws.say(f"Now their limits. {BY_HAND}\n  {command}\nThen: update {name} --agents on" if command else f"Both have their limits. Next: update {name} --agents on")
+    return 0
+
+
+def agents_over(name: str, one: dict) -> str:
+    """What is left to do once a floor no longer lets agents in."""
+    return (f" Every agent is refused. The GitHub access kept for them is still in its table, locked: end it with .venv/bin/python -m factory.agents --store dynamodb://{table_name(name)} --hosted {one['address']} off all. "
+            "The two routes were left, and lead to \"nothing at that address\": docs/YOUR_AGENTS.md says how to take them off.")
+
+
 def shut_out(aws: Aws, one: dict, version: str) -> str | None:
     """The API (its id) that sends "has this project changed?" by VERSION_ROUTE to a floor of this version, which would
     answer it 404; None where the version takes it, or no such route is there. Told by the route itself, never by whether
@@ -666,7 +787,7 @@ def function_there(aws: Aws, name: str) -> dict | None:
                    f"This tool does not handle secrets, so nothing was changed. Put the secret in Secrets Manager, take that setting off the function by hand, and give `update {name} --secret NAME`.")
     return {"name": name, "arn": config.get("FunctionArn"), "state": config.get("State") or "Active", "updating": config.get("LastUpdateStatus") or "Successful", "env": env, "others": others,
             "version": uri.rsplit(":", 1)[-1][:-len(SUFFIX)], "image": uri, "address": env.get("FACTORY_HOSTED"), "repos": floor.repos_of(env), "decide": env.get("FACTORY_DECIDE") == "1",
-            "stored": bool(env.get(PROJECTS)), "link": env.get(LINK) or None, "auto": env.get(AUTO) == "on", "measuring": env.get(MEASURE) == "1", "news": bool(env.get(NEWS)), "often": env.get(OFTEN) == "1", "copy": bool(env.get(COPY)), "roles": env.get(ROLES) or None, "slug": env.get(SLUG) or None, "account": env.get(ACCOUNT) or None, "builders": env.get(BUILDERS) or None,      # (any value at all counts as the records' kind: the app takes `store` and refuses to start with any other)
+            "stored": bool(env.get(PROJECTS)), "link": env.get(LINK) or None, "auto": env.get(AUTO) == "on", "measuring": env.get(MEASURE) == "1", "news": bool(env.get(NEWS)), "often": env.get(OFTEN) == "1", "copy": bool(env.get(COPY)), "roles": env.get(ROLES) or None, "agents": env.get(AGENTS) == "on", "slug": env.get(SLUG) or None, "account": env.get(ACCOUNT) or None, "builders": env.get(BUILDERS) or None,      # (any value at all counts as the records' kind: the app takes `store` and refuses to start with any other)
             "secret": env.get(SECRET_FROM) or None, "key": env.get(floor.KEY_VAR) or None, "theme": env.get(floor.THEME_VAR) or floor.plain_theme(uri.rsplit(":", 1)[-1][:-len(SUFFIX)]), "role": (config.get("Role") or "").rsplit("/", 1)[-1],
             "memory": config.get("MemorySize") or MEMORY, "arch": (config.get("Architectures") or ["x86_64"])[0], "timeout": config.get("Timeout"),
             "copies": (found.get("Concurrency") or {}).get("ReservedConcurrentExecutions")}
@@ -1070,7 +1191,10 @@ def api_there(aws: Aws, name: str) -> dict | None:
 def api_as_made(api: dict, fn_arn: str) -> None:
     """Is the API's every part as this tool makes it, and nothing more: one Lambda proxy integration with this
     floor's function and payload format 2.0, one route ($default) to it, one stage ($default) deploying itself? It
-    may be part-made (a run stopped); anything else of it stops everything."""
+    may be part-made (a run stopped); anything else of it stops everything, but for the agents' two routes: both, beside
+    $default and leading where it does, each with its limit (`agent_limited`), and no other route with one."""
+    keys = [r.get("RouteKey") for r in api["routes"]]
+    agents = sorted(keys) == sorted((DEFAULT, *AGENT_ROUTES))
     wrong = [f"integration {i.get('IntegrationId')}" + (" (with mappings or credentials of its own)" if (i.get("IntegrationType"), i.get("IntegrationUri"), i.get("PayloadFormatVersion")) == ("AWS_PROXY", fn_arn, "2.0") else "")
              for i in api["integrations"]
              if (i.get("IntegrationType"), i.get("IntegrationUri"), i.get("PayloadFormatVersion")) != ("AWS_PROXY", fn_arn, "2.0")
@@ -1078,18 +1202,18 @@ def api_as_made(api: dict, fn_arn: str) -> None:
     if api.get("cors"):
         wrong.append("CORS settings (it lets pages of other sites ask it)")
     made = {i.get("IntegrationId") for i in api["integrations"]}
-    wrong += [f"route {r.get('RouteKey')}" for r in api["routes"] if r.get("RouteKey") != DEFAULT or (r.get("Target") or "").removeprefix("integrations/") not in made
+    wrong += [f"route {r.get('RouteKey')}" for r in api["routes"] if not (r.get("RouteKey") == DEFAULT or agents) or (r.get("Target") or "").removeprefix("integrations/") not in made
               or (r.get("AuthorizationType") or "NONE") != "NONE"]
     def stage_as_made(st: dict) -> bool:
-        limits = st.get("DefaultRouteSettings") or {}
-        return (st.get("StageName") == DEFAULT and bool(st.get("AutoDeploy")) and not (st.get("AccessLogSettings") or {}).get("DestinationArn") and not st.get("RouteSettings")
+        limits, own = st.get("DefaultRouteSettings") or {}, st.get("RouteSettings") or {}
+        return (st.get("StageName") == DEFAULT and bool(st.get("AutoDeploy")) and not (st.get("AccessLogSettings") or {}).get("DestinationArn") and (set(own) == set(AGENT_ROUTES) and all(agent_limited(one) for one in own.values()) if agents else not own)
                 and not st.get("StageVariables") and not st.get("ClientCertificateId")
                 and (limits.get("ThrottlingRateLimit"), limits.get("ThrottlingBurstLimit")) in ((RATE, BURST), (float(RATE), BURST), (float(RATE), float(BURST))))
     wrong += [f"stage {s.get('StageName')} (" + ("an access log" if (s.get("AccessLogSettings") or {}).get("DestinationArn") else "not the stage this tool makes, with its limit of "
                                                  f"{RATE} requests a second, {BURST} at once") + ")" for s in api["stages"] if not stage_as_made(s)]
     if wrong or len(api["integrations"]) > 1:
         raise Stop(f"The API {api_name(api['tags'].get('floor', ''))} ({api['id']}) has parts this tool did not give it, or not as it gives them: {', '.join(wrong) or 'more than one integration'}. "
-                   "Nothing was changed. A floor's API has one Lambda integration with the floor's function, one route ($default) and one stage ($default): put it back so, or delete the API and run this again.")
+                   "Nothing was changed. A floor's API has one Lambda integration with the floor's function, one route ($default) and one stage ($default), and may have the two routes agents come by, each with a limit under the floor's: put it back so, or delete the API and run this again.")
 
 
 def domain_there(aws: Aws, name: str, host: str) -> dict | None:
@@ -1427,7 +1551,7 @@ def at_own_address_last(aws: Aws, name: str, host: str, zone: str, cert: str, fo
 
 
 def update(aws: Aws, names: list[str], everything: bool, version: str | None, decide: bool | None, repos: list[str] | None = None, secret=KEEP, key=KEEP, theme=KEEP,
-           link=KEEP, auto=KEEP, builders=KEEP, measure=KEEP, slug=KEEP, setup_page=KEEP, told=KEEP, often=KEEP, copied=KEEP, roles=KEEP) -> int:
+           link=KEEP, auto=KEEP, builders=KEEP, measure=KEEP, slug=KEEP, setup_page=KEEP, told=KEEP, often=KEEP, copied=KEEP, roles=KEEP, agents=KEEP) -> int:
     """`key`: "shared" or "own", to move the floors named from the key they lock with to the other kind. `theme`:
     the floor's own theme (the one its version has without the setting: the setting taken away). `link`: FACTORY_NOT_SERVED_LINK, on a floor that serves
     the records only (None: taken away); `repos` is refused on one. (`move_projects` is what changes a floor's kind.) `auto`: True or False to
@@ -1437,11 +1561,12 @@ def update(aws: Aws, names: list[str], everything: bool, version: str | None, de
     (FACTORY_MEASURE_READINGS=1), or not; for floors named, never --all. `slug`, `setup_page`: FACTORY_APP_SLUG and
     FACTORY_ACCOUNT, each held to the app's form, or None to take it away; for floors named, never --all. `told`, `often`:
     True or False for FACTORY_GITHUB_NEWS and FACTORY_CHECK_OFTEN on a floor that serves the records; `copied`: for FACTORY_COPY. `roles`: the
-    account service whose function for roles such a floor asks (FACTORY_ROLES), or None to ask none. Left out
+    account service whose function for roles such a floor asks (FACTORY_ROLES), or None to ask none. `agents`: True or
+    False for FACTORY_AGENTS, only where its API has the agents' routes with their limits (`agents_fit`). Left out
     (KEEP), the floor keeps what it has, whatever else changes."""
-    if version is None and decide is None and repos is None and secret is KEEP and key is KEEP and theme is KEEP and link is KEEP and auto is KEEP and builders is KEEP and measure is KEEP and slug is KEEP and setup_page is KEEP and told is KEEP and often is KEEP and copied is KEEP and roles is KEEP:
+    if version is None and decide is None and repos is None and secret is KEEP and key is KEEP and theme is KEEP and link is KEEP and auto is KEEP and builders is KEEP and measure is KEEP and slug is KEEP and setup_page is KEEP and told is KEEP and often is KEEP and copied is KEEP and roles is KEEP and agents is KEEP:
         raise Stop("Update what? Give --version, --decide on|off, --repo, --secret, --shared-key, --own-key, --theme, --not-served-link, --sign-in-auto on|off, --builder-commits, "
-                   "--measure-readings on|off, --app-slug, --account, --github-news on|off, --check-often on|off, --stored-copy on|off or --roles on|off.")
+                   "--measure-readings on|off, --app-slug, --account, --github-news on|off, --check-often on|off, --stored-copy on|off, --roles on|off or --agents on|off.")
     if slug is not KEEP and slug is not None and not slug_fits(slug):
         raise Stop(SLUG_WORDS + " `--no-app-slug` takes it away. Nothing was changed.")
     if setup_page is not KEEP and setup_page is not None and not account_fits(setup_page):
@@ -1462,7 +1587,8 @@ def update(aws: Aws, names: list[str], everything: bool, version: str | None, de
                         ("Signing people in by itself is turned on or off", auto is not KEEP), ("Measuring readings is turned on or off", measure is not KEEP),
                         ("The GitHub App's slug is set or taken away", slug is not KEEP), ("The account service's setup page is set or taken away", setup_page is not KEEP),
                         ("Being told by GitHub is turned on or off", told is not KEEP), ("Checking often is turned on or off", often is not KEEP),
-                        ("The stored copy is turned on or off", copied is not KEEP), ("Asking for roles is turned on or off", roles is not KEEP)):
+                        ("The stored copy is turned on or off", copied is not KEEP), ("Asking for roles is turned on or off", roles is not KEEP),
+                        ("Letting agents in is turned on or off", agents is not KEEP)):
         if given and everything:
             raise Stop(f"{what} for floors you name, never for --all.")
     if repos is not None and (everything or len(chosen) != 1):
@@ -1507,6 +1633,13 @@ def update(aws: Aws, names: list[str], everything: bool, version: str | None, de
             roles_fits(aws, one, version or one["version"], roles, account, region)
         elif one["roles"] and version and (version_of(version) or (0,)) < version_of(ROLES_SINCE):
             raise Stop(f"{one['name']} asks for roles, which version {version} knows nothing of. Nothing was changed. Give --roles off as well.")
+        if agents is True:
+            agents_fit(aws, one, version or one["version"], clicks)
+        elif one["agents"] and agents is KEEP:
+            if secret is None:
+                raise Stop(f"{one['name']} lets agents in, which goes with signing in by one click: the app would refuse to start. Nothing was changed. Give --agents off as well.")
+            if version and (version_of(version) or (0,)) < version_of(AGENTS_SINCE):
+                raise Stop(f"{one['name']} lets agents in, which version {version} knows nothing of. Nothing was changed. Give --agents off as well.")
         if often is True:
             often_fits(aws, one, version or one["version"], told)
         route_fits(aws, one, version or one["version"])
@@ -1581,6 +1714,10 @@ def update(aws: Aws, names: list[str], everything: bool, version: str | None, de
             env.pop(ROLES, None)
         elif roles is not KEEP:
             env[ROLES] = roles + "-roles"
+        if agents is True:
+            env[AGENTS] = "on"
+        elif agents is False:
+            env.pop(AGENTS, None)
         if builders is None:
             env.pop(BUILDERS, None)
         elif builders is not KEEP:
@@ -1609,6 +1746,7 @@ def update(aws: Aws, names: list[str], everything: bool, version: str | None, de
             if new_key:                                  # its leave is written again all the same: held to this key and this address, whatever an earlier run left
                 floor.give_key_leave(aws, role, new_key, one["address"])
             aws.say(f"{name}: already so, left alone." + (" (Its leave to use the key was written again, for its own address.)" if new_key else ""))
+            say_loose(aws, one, env)
             continue
         changing = secret is not KEEP and secret is not None and had != secret
         if changing:
@@ -1659,6 +1797,7 @@ def update(aws: Aws, names: list[str], everything: bool, version: str | None, de
                                           *([] if copied is KEEP else ["it keeps what GitHub last said of each project, and asks again only what moved" if copied
                                                                        else f"it keeps no copy of what GitHub said (the table {copy_name(name)} is left, and what is in it lapses within 14 days)"]),
                                           *([] if roles is KEEP else [f"it asks {roles}-roles what role a person holds" if roles else "it asks nobody for roles"]),
+                                          *([] if agents is KEEP else ["people may connect their agents, which look and do nothing else" if agents else "it lets no agent in"]),
                                           *([] if auto is KEEP else ["it signs people in by itself when they arrive with no sign-in" if auto else "it shows the button to sign in, and begins nothing by itself"]),
                                           *([] if builders is KEEP else [f"its Request page trusts the builder at {len(builders.split(','))} commit{'' if len(builders.split(',')) == 1 else 's'}: {builders}"
                                                                          if builders else "its Request page trusts no builder commit, so it sends from no project"]),
@@ -1666,7 +1805,9 @@ def update(aws: Aws, names: list[str], everything: bool, version: str | None, de
                                           *([] if key is KEEP else [(f"it locks its sign-ins with the key floors here share ({SHARED_ALIAS})" if key == "shared" else f"it locks its sign-ins with a key of its own ({floor.key_alias(name)})")
                                                                     + (", which its role may use only for its own address" if moving else ", as before; its leave was written again, for its own address")])])
                 + ("." + " EVERYBODY ON THIS FLOOR SIGNS IN AGAIN, ONCE: what the key it had locked does not open with the new one, so the sessions kept are dropped as their cookies come back."
-                   + old_key_words(aws, name, had_key, kinds[name], shared_key) if moving else ". Nobody was signed out: sessions are in its table."))
+                   + old_key_words(aws, name, had_key, kinds[name], shared_key) if moving else ". Nobody was signed out: sessions are in its table.")
+                + (agents_over(name, one) if agents is False and one["agents"] else ""))
+        say_loose(aws, one, env)
     return 0
 
 
@@ -1711,6 +1852,7 @@ def move_projects(aws: Aws, name: str, to: str, repos: list[str] | None, checked
         if repos and [r.lower() for r in repos] != [r.lower() for r in one["repos"]]:
             raise Stop(f"{name} already serves a list. Nothing was changed: give --repo without --projects to change it.")
         aws.say(f"{name}: already so, left alone.")
+        say_loose(aws, one, one["env"])
         return 0
     account, region, env = aws.account(), aws.region(), dict(one["env"])
     absent = [setting for setting in ("FACTORY_HOSTED", "FACTORY_SIGN_IN", "FACTORY_STORE", "FACTORY_KEEP", floor.KEY_VAR) if not env.get(setting)]
@@ -1732,7 +1874,7 @@ def move_projects(aws: Aws, name: str, to: str, repos: list[str] | None, checked
         env.pop("GITHUB_REPOSITORIES", None)
         env[PROJECTS] = STORED
     else:
-        dropped = [setting for setting in (LINK, NEWS, OFTEN, COPY, ROLES) if env.pop(setting, None) is not None]      # the app refuses to start with these on a list
+        dropped = [setting for setting in (LINK, NEWS, OFTEN, COPY, ROLES, AGENTS) if env.pop(setting, None) is not None]      # the app refuses to start with these on a list
         env.pop(PROJECTS)
         floor.set_repos(env, repos)
     whatever = "" if to == STORED else " Every project named is served, and may be decided on where the floor decides, whatever its record says."
@@ -1765,7 +1907,7 @@ def move_projects(aws: Aws, name: str, to: str, repos: list[str] | None, checked
     if ROLES in dropped:
         aws("iam", "delete-role-policy", "--role-name", role_name(name), "--policy-name", ROLES_LEAVE, missing=("NoSuchEntity",))
     undo = f" Back: update {name} --projects list " + " ".join(f"--repo {r}" for r in repos)
-    aws.say(f"{name}: now serves {STORED_WORDS if to == STORED else ', '.join(repos)}. Nobody was signed out." + (undo if to == STORED else " Its records were left." + whatever) + also)
+    aws.say(f"{name}: now serves {STORED_WORDS if to == STORED else ', '.join(repos)}. Nobody was signed out." + (undo if to == STORED else " Its records were left." + whatever) + also + (agents_over(name, one) if AGENTS in dropped else ""))
     return 0
 
 
@@ -1774,7 +1916,7 @@ def show(aws: Aws) -> int:
     if not there:
         aws.say("No floors on Lambda here yet.")
     shared = alias_arn(aws, SHARED_ALIAS) if there else None
-    behind, shut = [], []
+    behind, shut, loose = [], [], []
     for f in there:
         fn, led = function_name(f["name"]), True
         if at_own_address(f["env"]):                     # reached through its API: public once the API may call it and the domain leads to the API; and led to once the name says so
@@ -1796,11 +1938,12 @@ def show(aws: Aws) -> int:
         else:
             public = f["address"] and aws("lambda", "get-policy", "--function-name", fn, missing=("ResourceNotFoundException",)) is not None \
                 and aws("lambda", "get-function-url-config", "--function-name", fn, missing=("ResourceNotFoundException",)) is not None
+        loose.append(agents_loose(aws, f, f["env"]))
         running = "not ready" if f["state"] not in ("Active", "Inactive") or f["updating"] != "Successful" else "unfinished" if not public else "behind" if not led \
             else "running" if f["state"] == "Active" else "asleep"
         key = "shared key" if shared and f["key"] == shared else "own key   "
         aws.say(f"{f['name']:<16} {f['version']:<9} {running:<10} {'decides' if f['decide'] else 'looks  '}  {'click' if f['secret'] else 'code '}  {key}  {f['address'] or '(no address yet)'}  ({STORED_WORDS if f['stored'] else floor.shown(f['repos'])})"
-                + ("  signs in by itself" if f["auto"] else "") + ("  measuring readings" if f.get("measuring") else "") + ("  told by GitHub" if f.get("news") else "") + ("  checks often" if f.get("often") else "") + ("  stored copy" if f.get("copy") else "") + (f"  asks {f['roles']}" if f.get("roles") else "")
+                + ("  signs in by itself" if f["auto"] else "") + ("  measuring readings" if f.get("measuring") else "") + ("  told by GitHub" if f.get("news") else "") + ("  checks often" if f.get("often") else "") + ("  stored copy" if f.get("copy") else "") + (f"  asks {f['roles']}" if f.get("roles") else "") + ("  lets agents in" if f.get("agents") else "")
                 + (f"  app {f['slug']}" if f.get("slug") else "") + (f"  sets up at {f['account']}" if f.get("account") else "") + (f"  trusts {len(f['builders'].split(','))} builder commit{'' if len(f['builders'].split(',')) == 1 else 's'}" if f["builders"] else ""))
     if any(not f["address"] for f in there):
         aws.say("A floor with no address yet was stopped part-way through being made: `create` with the same words carries on.")
@@ -1808,6 +1951,8 @@ def show(aws: Aws) -> int:
         aws.say(f"{name} is ready behind its address, which still leads elsewhere: `switch {name} --zone {zone or 'ZONE'}` takes the name to it (`--plan` first shows how).")
     for name, version in shut:
         aws.say(f"{name}'s open pages do not update: its API has the route `{VERSION_ROUTE}`, which version {version} does not take. Move it to {OFTEN_SINCE} or later, or take the route off its API.")
+    for words in filter(None, loose):
+        aws.say(words)
     sharers, alone = [f["name"] for f in there if shared and f["key"] == shared], [f["name"] for f in there if not (shared and f["key"] == shared)]
     if sharers:
         aws.say(f"{len(sharers)} floor{'' if len(sharers) == 1 else 's'} lock{'s' if len(sharers) == 1 else ''} with the one shared KMS key ({SHARED_ALIAS}): {', '.join(sharers)}. "
@@ -2262,6 +2407,9 @@ def main(argv: list[str] | None = None, aws: Aws | None = None) -> int:
     up.add_argument("--roles", choices=("on", "off"), help="for floors named that serve the projects kept as records: `on`, with --service, has the floor ask that account service what role a person "
                     "holds in an organisation (docs/SERVERLESS.md, \"Roles\"). `off` takes it away. Needs version " + ROLES_SINCE + " or later")
     up.add_argument("--service", metavar="NAME", help="with --roles on: the account service's own function, in this account and region")
+    up.add_argument("--agent-routes", action="store_true", help="for one floor, by itself, and before --agents on: make the two routes agents come by on its API, and print how their limits are given by hand")
+    up.add_argument("--agents", choices=("on", "off"), help="for floors named that serve the projects kept as records and sign in with one click: `on` lets people connect their own agents, to look and "
+                    "nothing else (docs/YOUR_AGENTS.md). Refused until --agent-routes was run and the routes have their limits. `off` refuses every agent at once")
     which = up.add_mutually_exclusive_group()
     which.add_argument("--shared-key", action="store_true", help="move the floors named to the one KMS key the floors here share. Everybody on them signs in again, once")
     which.add_argument("--own-key", action="store_true", help="give each floor named a KMS key of its own. Everybody on them signs in again, once")
@@ -2312,6 +2460,10 @@ def main(argv: list[str] | None = None, aws: Aws | None = None) -> int:
                 if args.projects == "list" and (args.records_checked or not args.repo):
                     raise Stop("--projects list goes with --repo OWNER/REPO, once for each project, and not with --records-checked. Nothing was changed.")
                 return move_projects(aws, args.names[0], args.projects, floor.checked_repos(args.repo) if args.repo else None, args.records_checked, args.plan)
+            if args.agent_routes:
+                if args.all or len(args.names) != 1 or not floor.NAME.fullmatch(args.names[0]) or any(value not in (None, False) for key, value in vars(args).items() if key not in ("what", "names", "agent_routes")):
+                    raise Stop("--agent-routes goes by itself, for one floor you name. Nothing was changed.")
+                return agent_routes(aws, args.names[0])
             if args.plan or args.records_checked:
                 raise Stop("--plan and --records-checked go with --projects. Nothing was changed.")
             if args.not_served_link not in (None, "none") and not link_fits(args.not_served_link):
@@ -2329,7 +2481,8 @@ def main(argv: list[str] | None = None, aws: Aws | None = None) -> int:
                           None if args.no_app_slug or args.app_slug == "" else KEEP if args.app_slug is None else args.app_slug,
                           None if args.no_account or args.account == "" else KEEP if args.account is None else args.account,
                           KEEP if args.github_news is None else args.github_news == "on", KEEP if args.check_often is None else args.check_often == "on",
-                          KEEP if args.stored_copy is None else args.stored_copy == "on", KEEP if args.roles is None else args.service)
+                          KEEP if args.stored_copy is None else args.stored_copy == "on", KEEP if args.roles is None else args.service,
+                          KEEP if args.agents is None else args.agents == "on")
         stored = args.projects == STORED
         builders = builders_fit(args.builder_commits) if args.builder_commits is not None else None
         if args.builder_commits is not None and builders is None:

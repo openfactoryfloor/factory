@@ -410,7 +410,7 @@ class ThePage(unittest.TestCase):
           answerVersion = well; await next(); await next();
           answerVersion = down; await next(); const once = await (answerVersion = well, next()), pace = await next();
           console.log(JSON.stringify({words, beside, after, once, pace}));""")
-        self.assertTrue(got["words"].endswith("it is asked again in half a minute."), got)
+        self.assertTrue(got["words"].endswith("Trying again in half a minute."), got)
         self.assertEqual(got["beside"], "could not check just now: trying again in half a minute")
         for took, wanted in zip(got["after"], (30, 600, 1200, 1800)):
             self.assertAlmostEqual(took, wanted, delta=3)

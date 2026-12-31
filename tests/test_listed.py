@@ -701,8 +701,8 @@ class SigningOut(unittest.TestCase):
             status, body, mine = floor.sign_in()
             self.assertEqual((status, mine), (403, None))
             self.assertIn(app.NOT_SERVED_HERE.encode(), body)
-            self.assertNotIn(b"does not say you may work", body)
-            self.assertEqual(f'href="{LINK}">How to have a project served here</a>'.encode() in body, link is not None)
+            self.assertNotIn(b"You need access", body)
+            self.assertEqual(f'href="{LINK}">Add a project</a>'.encode() in body, link is not None)
             me = floor.ask(None, "/api/v1/me")[1]
             self.assertEqual((me["listed"], me.get("not_served_link")), (True, link))
             self.doCleanups()
@@ -746,8 +746,8 @@ class SigningOut(unittest.TestCase):
     def test_the_page_says_a_listed_floors_own_words(self):
         page = pathlib.Path(app.PAGE).read_text()
         self.assertIn('body.ended === "not_served"', page)
-        self.assertIn('"None of the projects you can reach on GitHub is served by this floor, so you have been signed out."', page)
-        self.assertIn(f'<button id="floors-more" type="button" hidden title="Lists more of the projects open to you here.">{app.MORE}</button>', page)
+        self.assertIn('"None of your projects is on this floor."', page)
+        self.assertIn(f'<button id="floors-more" type="button" hidden>{app.MORE}</button>', page)
         self.assertEqual(app.MORE, "Show more projects")
         self.assertNotIn("at most 50", page)
         self.assertIn('if (now === "not_allowed" && me && me.listed)', page)

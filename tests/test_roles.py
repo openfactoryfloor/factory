@@ -278,7 +278,7 @@ class ThePage(unittest.TestCase):
     def test_with_no_roles_or_for_an_account_not_listed_the_page_is_as_it_was_and_asks_nothing(self):
         for me, repos in ((self.ME, self.REPOS), ({**self.ME, "roles": "yes"}, self.REPOS), ({**self.ME, "roles": True}, {**self.REPOS, "accounts": []})):
             out = shell.run_node(self.SHOW % """goSection("people"); seen.push(els.panel.all().find(n => n.className === "sub").textContent, ...line());""", **shell.EVERY, me=me, repos=repos)
-            self.assertEqual((out["seen"], out["asked"]), (["Not available on this floor. Who can use it is decided by access to the projects on GitHub."], []))
+            self.assertEqual((out["seen"], out["asked"]), (["Access is managed on GitHub."], []))
 
 
 if __name__ == "__main__":

@@ -14,9 +14,9 @@ class TheCard(unittest.TestCase):
 
     def test_the_words_the_plain_link_and_its_target(self):
         card = self.card()
-        self.assertIn('Enjoying Open Factory Floor? <a href="https://github.com/openfactoryfloor/factory" target="_blank" '
-                      'rel="noopener noreferrer">Give us a star on GitHub</a> to let us know.', card)
-        self.assertIn('<button id="star-dismiss" type="button">Dismiss</button>', card)
+        self.assertIn('<a href="https://github.com/openfactoryfloor/factory" target="_blank" '
+                      'rel="noopener noreferrer">★ Star us on GitHub</a>', card)
+        self.assertIn('<button id="star-dismiss" type="button" aria-label="Dismiss">✕</button>', card)
         self.assertEqual(re.findall(r'href="([^"]+)"', card), ["https://github.com/openfactoryfloor/factory"])
         self.assertNotIn("<img", card)
         self.assertNotIn("<script", card)
@@ -29,9 +29,11 @@ class TheCard(unittest.TestCase):
             self.assertIn(f"#{card}:not([hidden]) ~ #star", PAGE)
             self.assertLess(PAGE.index(f'<section id="{card}"'), PAGE.index('<aside id="star"'))     # (a later sibling, so the rule applies)
 
+    def test_only_on_the_floor_itself(self):
+        self.assertIn('body:not([data-section="floor"]) #star,', PAGE)      # (0.150.0) never under a page with little on it
+
     def test_in_the_flow_below_the_floor_never_over_it(self):
         self.assertLess(PAGE.index('<div id="stage">'), PAGE.index('<aside id="star"'))
-        self.assertLess(PAGE.index('<aside id="star"'), PAGE.index("<footer>"))
         rules = re.search(r"#star \{[^}]*\}", PAGE).group(0)
         for never in ("position", "z-index", "fixed", "absolute", "sticky"):
             self.assertNotIn(never, rules)

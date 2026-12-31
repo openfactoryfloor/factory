@@ -650,7 +650,7 @@ class WhatWasLeft(unittest.TestCase):
         self.assertEqual(again["github"]["allowance"]["remaining"], 4419)        # 4,419, though the login now has 3,377
         # So the page does not call it what is left now: it is what was left after the reading whose time it gives.
         page = app.PAGE.read_text(encoding="utf-8")
-        self.assertIn('" GitHub requests left after it"', page)
+        self.assertIn('" left then"', page)
         self.assertNotIn("left this hour", page)
 
 
@@ -709,7 +709,7 @@ class ThePage(unittest.TestCase):
     def test_somebody_let_in_to_none_is_told_so_with_their_name_and_a_way_out(self):
         self.assertIn("if (!floors.length) {", self.page)
         none = self.part("function noFloor()", "\n}\n")
-        self.assertIn('"You are signed in" + (me && me.login ? " as @" + me.login : "")', none)
+        self.assertIn('me && me.login ? "Signed in as @" + me.login : ""', none)
         self.assertIn('.textContent = ', none)
         self.assertIn('<button id="nofloor-out" type="button">Sign out</button>', self.page)
         self.assertIn('document.getElementById("nofloor-out").addEventListener("click", signOut);', self.page)
@@ -722,7 +722,7 @@ class ThePage(unittest.TestCase):
         go = self.part('document.getElementById("signin-go").addEventListener', "const got = await send(\"sign-in\", {});")
         self.assertIn('if (oneClick) { location.assign("/signin/start"); return; }', go)
         self.assertIn("oneClick = !!me.one_click;", self.page)
-        self.assertIn('<p id="signin-ended" hidden>Your sign-in here has ended. Sign in again to carry on.</p>', self.page)
+        self.assertIn('<p id="signin-ended" hidden>Your sign-in has ended.</p>', self.page)
         self.assertIn("if (me && me.sign_in) oneClick = !!me.one_click;", self.page)      # known for somebody signed in too: their sign-in may end while they look
 
     def test_a_sign_in_the_server_ended_shows_the_sign_in_card_with_the_reason(self):
@@ -730,7 +730,7 @@ class ThePage(unittest.TestCase):
         ask = self.part("function askToSignIn()", "\n}\n")
         self.assertIn('briefly("factory.ended", endedWhy || "1"); return location.reload();', ask)      # nothing of the session stays in the page
         self.assertIn('const ended = briefly("factory.ended") || endedWhy', ask)
-        self.assertIn('if (ended === "no_access") said.textContent = "GitHub no longer lets you in to any project here, so you have been signed out.', ask)
+        self.assertIn('if (ended === "no_access") said.textContent = "You no longer have access to a project here. Ask for access on GitHub.', ask)
         self.assertIn("said.hidden = !ended;", ask)
 
 

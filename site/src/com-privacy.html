@@ -54,6 +54,15 @@ description: Who is responsible for your data, what the hosted service, the inte
 <li><strong>While you are signed in there:</strong> your GitHub name and your GitHub sign-in, locked with a key only it can use, for up to a week.</li>
 <li><strong>To limit how often sign-ins can be begun:</strong> a scrambled form (a hash) of your IP address, for ten minutes.</li>
 <li><strong>For each project:</strong> a history of what went along its line, such as pull request titles and what was reviewed, sent back or merged, which can include the GitHub names of the people involved. It is kept with no end date, and is not deleted when a project is removed from your factory. Ask us through <a href="/#register">the form</a>, and we will delete it.</li>
+<li><strong id="agents">If you connect an agent of your own</strong> (Claude or Codex, for example), where the factory floor offers it:
+<ul>
+<li><strong>What it is given:</strong> what you can see on the factory floor, private projects included, in the organisations you choose. It can look and change nothing.</li>
+<li><strong>Where that goes:</strong> to your agent, and so to whoever makes or runs it, under their terms.</li>
+<li><strong>What we keep to do it:</strong> access to GitHub as you, locked in the same way as your sign-in, <strong>for up to six months, whether you are signed in or not</strong>. Your agent is never given that access. We also keep the agent's name, the organisations you chose, and when it was connected and last used, until you turn it off or about a month after its last use; and the last reading of each project made for agents, with that project's history. Its key is shown to you once, and we keep only a scrambled form (a hash).</li>
+<li><strong>To end it:</strong> on your factory's page, open the menu under your name, press "Your agents", then "Turn off". The agent stops at once. When you turn off your last one, the GitHub access is deleted and we ask GitHub to end it. Signing out does not end it. An agent also ends by itself after 30 days unused; the access may then stay, locked and unused, until its six months are up.</li>
+<li><strong>What stays after that:</strong> your GitHub number, on a list of who has connected an agent, for six months from when you last connected one, or until somebody next connects one after that. We use it to end everybody's access if we switch agents off.</li>
+<li><strong>If a wrong key is tried:</strong> the IP address it came from is held in memory for ten minutes, to stop guessing.</li>
+</ul></li>
 <li><strong>Its own log:</strong> lines saying how it started, which projects it serves, and the kind of anything that went wrong; never a sign-in, a cookie or a token. Each line is deleted {{where:floor_log}} after it is written.</li>
 </ul>
 <p>Your project's factory floor also keeps a few of your own choices in your browser (how the page looks, what you folded open, which project's floor you last opened, whether it reads again by itself, and that you dismissed a request), and, only while the tab is open, a note of why it last signed you out or left a project; they never leave it.</p>
@@ -90,7 +99,7 @@ description: Who is responsible for your data, what the hosted service, the inte
 <li><strong>Amazon Web Services</strong> hosts the service and the sites for us, and sends the form's email. It acts on our instructions.</li>
 <li><strong>{{where:mailbox}}</strong> provides our business email, where the form's messages are received and kept.</li>
 <li><strong>GitHub</strong> is where you sign in, and where everything we do for you is done. GitHub decides for itself what it keeps about your GitHub account, under its own privacy statement; it is not acting for us.</li>
-<li><strong>Your AI provider</strong> is your own choice and your own relationship. The automatic reviewer runs in your own GitHub repository with your own credential, so what it sends to your AI provider goes from GitHub to them, not through us.</li>
+<li><strong>Your AI provider</strong> is your own choice and your own relationship. The automatic reviewer runs in your own GitHub repository with your own credential, so what it sends to your AI provider goes from GitHub to them, not through us. <a href="#agents">An agent you connect</a> is different: it asks your factory floor, and what we answer goes to it.</li>
 </ul>
 <p>We do not sell personal data, and we do not give it to anybody else, unless the law requires us to.</p>
 
@@ -101,6 +110,7 @@ description: Who is responsible for your data, what the hosted service, the inte
 <li><strong>The form's</strong> function, its counts, its log and the sending of its email: {{where:form}}.</li>
 <li><strong>The sites'</strong> pages and their access logs: {{where:sites}}. But the sites are delivered through Amazon's network of locations around the world, from whichever is nearest to you, so your IP address and the other details of each request are handled outside the UK when the location that serves you is.</li>
 <li><strong>The form's messages</strong> are kept in our business email, which {{where:mailbox}} provides. {{where:mailbox}} is based in the United States, and may handle them outside the UK, under its own terms.</li>
+<li><strong>An agent you connect</strong> may take what it reads outside the UK: where depends on whoever makes or runs it.</li>
 <li><strong>GitHub</strong> is in the United States. When you sign in with GitHub, or we act on your GitHub for you, what GitHub handles is handled by GitHub, in the United States and wherever else it works, under its own terms.</li>
 </ul>
 

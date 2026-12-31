@@ -924,6 +924,19 @@ class AnAddressOfItsOwn(unittest.TestCase):
         asked = {name for _, name, *_ in self.world.table.asked}
         self.assertTrue(asked and all(name.startswith(NAME + "|") for name in asked), asked)      # everything it keeps is under its own address
 
+    def test_a_request_that_came_by_a_route_of_its_own_is_answered_as_if_nothing_were_there(self):
+        """The front check takes `$default` alone. Whoever would give one question a route of its own on the floor's API
+        (for a limit of its own, say) must change that check, which is a decision of its own, and this test with it: a
+        page takes a 404 on "has this project changed?" to mean the floor is closed to it, and stops updating."""
+        mine = next(c for c in self.sign_in()[1][2] if c.startswith("__Host-factory_session=")).split(";")[0]
+        path = f"/api/v1/projects/{SHOP}/version"
+        self.assertEqual(read(self.copy(through_gateway("GET", path, cookies=(mine,))))[0], 200)
+        asked = len(self.world.table.asked)
+        for route in ("GET /api/v1/projects/{owner}/{repo}/version", "GET " + path, "ANY /{proxy+}", "GET /api/v1/projects/{proxy+}"):
+            status, said, cookies, _ = read(self.copy(through_gateway("GET", path, cookies=(mine,), route=route)))
+            self.assertEqual((status, said, cookies), (404, {"error": "There is nothing at that address."}, []), route)
+        self.assertEqual(len(self.world.table.asked), asked)                             # none of them reached the app
+
     def test_a_request_sent_to_any_other_address_is_refused_before_the_app_sees_it_whatever_its_host_header_says(self):
         read(self.copy(through_gateway("GET", "/")))
         asked = len(self.world.table.asked)

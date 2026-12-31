@@ -992,7 +992,7 @@ On a floor that serves the records, for each project, in this order (the person 
 
 ## Told by GitHub
 
-From 0.146.0, and off unless it is turned on. A floor [serving the records in its store](#serving-the-records-factory_projectsstore) can be told by GitHub when something happens, so that an open page shows it within seconds. **Nothing here has been run against a real GitHub or a real AWS yet**, only against made-up ones in the tests, and `hosting/aws_serverless.py` does not make the parts yet: they are made by hand, as below.
+From 0.146.0, and off unless it is turned on. A floor [serving the records in its store](#serving-the-records-factory_projectsstore) can be told by GitHub when something happens, so that an open page shows it within half a minute or so. **Nothing here has been run against a real GitHub or a real AWS yet**, only against made-up ones in the tests, and `hosting/aws_serverless.py` does not make the parts yet: they are made by hand, as below.
 
 **How it goes.** GitHub sends a delivery to `https://FLOOR/api/v1/github/events`. A small function of its own (`factory.github_events.handler`, in the floor's own image) checks it and leaves a mark in a table of its own: "something happened at this repository, at this time". The floor reads the mark when somebody's page asks whether their project has changed, and has GitHub read again, with that person's own access. With no mark, no table or no answer from it, the floor does what it does without any of this.
 
@@ -1011,6 +1011,8 @@ From 0.146.0, and off unless it is turned on. A floor [serving the records in it
 3. What was sent for another App, what the floor has no use for, a repository the floor has no record of (by GitHub's number for it, not its name alone; one just renamed or moved is looked for under its old name as well), and a delivery that came before.
 
 Everything GitHub signed is answered 202, kept or dropped. The function answers 503 when a setting is missing or its table cannot be reached. GitHub does not send a delivery again by itself, so a lost one is made up for by the floor's own reading, five minutes later (up to fifteen for a project where nothing has happened for a day).
+
+**What waits its ordinary time.** A plain comment, a check still running and a workflow run starting are not marked: they show at the ordinary five minutes.
 
 **It decides nothing.** Every deciding press reads GitHub at that moment ([what is decided on](APP.md#what-is-decided-on)), and a mark never lets anybody in or keeps anybody out: it only has GitHub asked.
 
@@ -1031,10 +1033,13 @@ Everything GitHub signed is answered 202, kept or dropped. The function answers 
 2. The webhook's secret: at least 32 random characters, made by whoever runs the floor and put in Secrets Manager. It is not typed after a command.
 3. A role for the function that may do four things and no more: read that secret (and the same name with `-next`), read (`GetItem`) the floor's own table under `FLOOR-HOST|project/` only, read and add by name (`GetItem`, `PutItem`) in the inbox, and write its own log.
 4. The function, from the floor's image with `factory.github_events.handler` as its command: arm64, 256 MB, 10 seconds, 2 copies at most, its log kept 30 days, and the settings above.
-5. A route `POST /api/v1/github/events` on the floor's API leading to it, with a limit of its own (20 a second, 100 at once). `hosting/aws_serverless.py` does not know this route yet: until it does, `create` and `switch` refuse to touch a floor whose API has one. `update` and `list` work.
-6. On the GitHub App's page: the webhook's address and secret, "Active" ticked, and these events: pull request, pull request review, issues, issue comment, push, status, check suite, workflow run, repository.
-7. `python3 hosting/aws_serverless.py update NAME --github-news on`. The floor's role is given leave to read the inbox and nothing more. `off` puts all of it back.
-8. Once the route that answers "has this project changed?" has a limit of its own, `update NAME --check-often on`: a page in use then asks every few seconds in place of every half minute, which is what makes it seconds. Without it, up to half a minute.
+5. A route `POST /api/v1/github/events` on the floor's API leading to it, with a limit of its own (20 a second, 100 at once). `hosting/aws_serverless.py` does not make this route yet: until it does, `create` and `switch` refuse to touch a floor whose API has it. `update` and `list` work.
+6. An alarm on the function's log, for the line "unlisted installation created": a metric filter on those words, and an alarm that e-mails whoever runs the floor when it counts one. It says that somebody not on the list has installed the App.
+7. **Look at who has the App installed** (the App's settings on GitHub, and its installations). From the next step the deliveries of every installation arrive here, and each is dropped unless its number is on the list. Check that the list holds yours, and decide whether anybody else should be able to install the App.
+8. On the GitHub App's page: the webhook's address and secret, "Active" ticked, and these events: pull request, pull request review, issues, issue comment, push, status, check suite, workflow run, repository.
+9. `python3 hosting/aws_serverless.py update NAME --github-news on`. The floor's role is given leave to read the inbox and nothing more. `off` puts all of it back.
+
+An open page then asks within half a minute, and shows what happened as soon as GitHub has been read again, rather than when the reading is old enough. **Asking every few seconds is not available yet**, and `update NAME --check-often on` is refused: a few open pages would use up what the whole floor may be asked, and there is no way yet to give that one question a limit of its own. **Do not make a route for it, or any other route that leads to the floor's own function**: the floor answers "There is nothing at that address" to whatever did not come by `$default`, and open pages would stop updating by themselves.
 
 ## What comes next
 

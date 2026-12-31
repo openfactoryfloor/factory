@@ -193,6 +193,36 @@ class WhoMayLook(Opened):
         self.floor.about(self.mine, SHOP, "state")
         self.assertNotEqual(self.floor.about(self.mine, SHOP, "state")[0], 200)
 
+    def test_it_ends_too_when_read_again_had_let_go_of_githubs_answer(self):
+        """The reviewer's sequence (0.146.1): "Read again" while GitHub is down drops the kept answer; then a delivery."""
+        self.floor.gh.rights[SHOP] = "down"
+        self.floor.later(5)
+        self.assertEqual(self.floor.about(self.mine, SHOP, "state?fresh=1")[0], 200)
+        self.assertEqual(self.floor.about(self.mine, SHOP, "state")[0], 200)      # the while a yes is good for
+        self.assertIsNone(self.floor.floors(self.mine).floors[SHOP].kept.get((SHOP, "access")))
+        self.floor.later(60)
+        self.floor.came()                                                         # nothing to do with access: the while goes on
+        self.assertEqual(self.floor.about(self.mine, SHOP, "state")[0], 200)
+        self.floor.came(moved=True)
+        self.floor.later(2)
+        for what in ("state", "history", "version"):
+            self.assertNotEqual(self.floor.about(self.mine, SHOP, what)[0], 200, what)
+        self.floor.gh.rights[SHOP] = tl.WRITE                                      # GitHub answers again, and says yes
+        self.floor.later(120)
+        self.assertEqual(self.floor.about(self.mine, SHOP, "state")[0], 200)
+
+    def test_it_is_githubs_yes_the_mark_is_held_against_and_not_when_that_yes_was_last_used(self):
+        real, unread = REAL.of, mock.patch.object(REAL, "of", lambda self, repository: (None, None))
+        self.floor.later(60)
+        self.floor.came(moved=True)
+        self.floor.later(60)
+        with unread:                                                              # the marks could not be read just then: the kept yes is used again
+            self.assertEqual(self.floor.about(self.mine, SHOP, "state")[0], 200)
+            self.floor.gh.rights[SHOP] = "down"
+            self.assertEqual(self.floor.about(self.mine, SHOP, "state?fresh=1")[0], 200)
+        self.assertIs(REAL.of, real)
+        self.assertNotEqual(self.floor.about(self.mine, SHOP, "state")[0], 200)
+
     def test_a_mark_never_says_no_by_itself_and_never_says_yes(self):
         self.floor.came(moved=True)                                               # wrong: nothing about access has changed
         self.floor.later(2)
@@ -297,6 +327,27 @@ class ThePage(unittest.TestCase):
         used, quiet = refresh.run_node(script % '{}')
         self.assertTrue(1 <= used <= 3, used)
         self.assertTrue(3 <= quiet <= 6, quiet)
+
+    def test_one_failure_while_asking_often_is_tried_again_in_half_a_minute_and_more_back_off(self):
+        got = refresh.run_node("""
+          const said_ = [];
+          answerVersion = () => ({version: "v" + iso(shownAt) + "/", reading: false, failed: false, often: true});
+          const shownAt = now; show(floor(1, now));
+          await advance(40 * 1000);
+          const well = answerVersion, down = () => { throw Object.assign(new Error("Too many requests"), {}); };
+          const next = async () => { const n = checks.length, from = now; while (checks.length === n) { autoSeen = Date.now(); await advance(1000); } return Math.round((now - from) / 1000); };
+          answerVersion = down; await next();
+          const words = said[said.length - 1], beside = els["auto-said"].textContent, after = [];
+          for (let i = 0; i < 4; i++) after.push(await next());
+          answerVersion = well; await next(); await next();
+          answerVersion = down; await next(); const once = await (answerVersion = well, next()), pace = await next();
+          console.log(JSON.stringify({words, beside, after, once, pace}));""")
+        self.assertTrue(got["words"].endswith("it is asked again in half a minute."), got)
+        self.assertEqual(got["beside"], "could not check just now: trying again in half a minute")
+        for took, wanted in zip(got["after"], (30, 600, 1200, 1800)):
+            self.assertAlmostEqual(took, wanted, delta=3)
+        self.assertAlmostEqual(got["once"], 30, delta=3)
+        self.assertLessEqual(got["pace"], 5)                                       # and straight back to every few seconds
 
 
 if __name__ == "__main__":

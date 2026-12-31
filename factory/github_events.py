@@ -18,7 +18,10 @@ THE ORDER (`Door.take`). Each step returns on a no, and nothing is written or ma
        list that is missing, empty or cannot be read drops everything; there is no word for "all".
     5. That it was sent for this GitHub App, and is an event the floor has a use for.
     6. That the repository is one the floor serves: its record is there, and holds GitHub's very number for it.
-    7. That this delivery has not come before. It is remembered only after its marks are left.
+    7. That this delivery has not come before. It is remembered only after its marks are left. The delivery's id and the
+       kind of event come in headers, which GitHub's signature does not cover, so somebody holding one signed body could
+       send it again under another id or kind: what that can do is bounded by the marks themselves (a time, for a project
+       the body names; one reading in 15 seconds, within the allowance's share; GitHub asked again), not by this step.
 
 THE ANSWER says nothing about why: 400 to whatever fails 1 or 2, always the same; 202 to everything GitHub signed,
 kept or dropped; 503 when it could not be checked or kept just now. GitHub does not send a delivery again by itself:

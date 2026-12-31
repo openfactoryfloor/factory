@@ -346,6 +346,11 @@ class OnLambda(unittest.TestCase):
         self.send(copy=copy)
         self.assertEqual(len(self.secrets.asked), before)                        # not asked again at every delivery
 
+    def test_it_is_reached_by_a_route_of_its_own(self):
+        route = "POST " + ge.PATH                        # (the floor's own function refuses whatever came by one: on_lambda.front)
+        found = self.send(routeKey=route, requestContext={"domainName": HOST, "stage": "$default", "routeKey": route, "http": {"method": "POST", "sourceIp": "192.0.2.1"}})
+        self.assertEqual(found["statusCode"], 202)
+
     def test_it_answers_at_the_floors_address_and_that_path_alone(self):
         for change in ({"rawPath": "/"}, {"rawPath": "/prod" + ge.PATH}, {"rawPath": "/api/v1/me"}, {"version": "1.0"},
                        {"requestContext": {"domainName": "other.example.com", "http": {"method": "POST"}}}):

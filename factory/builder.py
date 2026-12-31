@@ -653,6 +653,7 @@ def to_start_again(gh, cfg: dict, number: int) -> int | None:
 # ── a built change that no longer fits: rebuilt on the latest code (v0.129.0; docs/BUILDER.md) ─────────────────────
 PUSHED_CONTEXT = "factory-builder/pushed"        # a status the builder's record job sets on every commit it pushes, with the workflow's own token
 PUSHED_SAID = "Pushed by the builder"
+PUSHED_WITH = "Pushed by the builder, run {run}, {name}"      # ...and which of its run's pictures are of exactly that commit (intake.PUSHED_WITH reads it)
 REBUILD_ASKED = "<!-- factory-rebuild-asked head={sha} versions={versions} -->"
 REBUILD_SEEN = re.compile(r"<!-- factory-rebuild-asked head=([0-9a-f]{40}) versions=([1-9][0-9]{0,2}) -->")
 REBUILDS_MOST = 2                                # rebuilds asked for one change, at most, whatever the builder then did
@@ -661,11 +662,13 @@ REBUILD_WHY = ("WHAT YOU BUILT BEFORE NO LONGER FITS. This request was built bef
                "since. This directory holds the project as it is NOW, without your earlier change. Build the request again on this code.")
 
 
-def mark_pushed(gh, sha: str) -> None:
-    """The record job's word that it pushed commit `sha` (PUSHED_CONTEXT). Never raises: without it, the change is
-    simply never rebuilt by itself."""
+def mark_pushed(gh, sha: str, check: list[str] | None = None) -> None:
+    """The record job's word that it pushed commit `sha` (PUSHED_CONTEXT), and which pictures its own check took of it,
+    where it took any (`check`: the lines it writes on the pull request). Never raises: without it, the change is
+    simply never rebuilt by itself, and its pictures are not taken as this version's."""
+    pics = next((seen for seen in map(PICTURES_SEEN.fullmatch, check or []) if seen), None)
     try:
-        gh.set_status(sha, "success", PUSHED_SAID, None, PUSHED_CONTEXT)
+        gh.set_status(sha, "success", PUSHED_WITH.format(run=pics.group(1), name=pics.group(2)) if pics else PUSHED_SAID, None, PUSHED_CONTEXT)
     except (urllib.error.URLError, OSError, ValueError, AttributeError):
         pass
 
@@ -1285,7 +1288,7 @@ def _record(gh, result, work, cfg, branch, start, start_with_pr, now, run, run_g
     if shut:
         return f"Item #{number} was closed while it was being built: nothing recorded."
     git(work, "push", "-q", "origin", f"HEAD:refs/heads/{name}", run=run)
-    mark_pushed(gh, git(work, "rev-parse", "HEAD", run=run).strip())      # (v0.129.0: what lets it be rebuilt by itself later)
+    mark_pushed(gh, git(work, "rev-parse", "HEAD", run=run).strip(), check)      # (v0.129.0: what lets it be rebuilt by itself later)
     try:
         made = json.loads((opener or gh)._request("POST", "pulls", {"title": title, "head": name, "base": branch, "body": describe(result, hoppers.requester(picked["item"]), door_record(picked["item"]), check)}))
     except urllib.error.HTTPError as e:
@@ -1441,7 +1444,7 @@ def record_again(gh, result: dict, work: str, cfg: dict, branch: str, start, sta
     pushed_now = git(work, "rev-parse", "HEAD", run=run).strip()
     try:
         if pushed_by_builder(gh, result["base"]) and git(work, "rev-parse", "HEAD~1", run=run).strip().lower() == result["base"].lower():
-            mark_pushed(gh, pushed_now)
+            mark_pushed(gh, pushed_now, check)
     except BuilderError:
         pass
     if config.lessons_merge_when_clean(cfg) and only_lessons(cfg, now):
@@ -1512,7 +1515,7 @@ def record_rebuild(gh, result: dict, work: str, cfg: dict, branch: str, start, s
     if shut:
         return f"Item #{item} was closed while pull request #{number} was being rebuilt: nothing recorded."
     git(work, "push", "-q", f"--force-with-lease=refs/heads/{name}:{result['head']}", "origin", f"HEAD:refs/heads/{name}", run=run)
-    mark_pushed(gh, git(work, "rev-parse", "HEAD", run=run).strip())
+    mark_pushed(gh, git(work, "rev-parse", "HEAD", run=run).strip(), check)
     quote = lambda words: [f"> `{reviewer.clean_code(w, 300)}`" for w in words if w]      # noqa: E731
     gh._request("POST", f"issues/{number}/comments", {"body": "\n".join(
         [REBUILT_SAID + " It clashed with what was merged since, so the builder built its request again on the code as it is "

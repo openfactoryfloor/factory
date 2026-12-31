@@ -214,7 +214,7 @@ class TheServersFile(unittest.TestCase):
         """A route declared by a pattern of another form is seen here: read it, and only then change these."""
         named, others = patterns(self.SOURCE)
         self.assertEqual(named, routes() | {"PROJECT", "INLINE", "ADDRESS", "CURSOR", "COOKIE_VALUE", "APP_SLUG"})
-        self.assertEqual((len(routes()), others), (7, 3))      # (written in place: a login, a token, where a checkout came from)
+        self.assertEqual((len(routes()), others), (8, 3))      # (written in place: a login, a token, where a checkout came from)
 
     def test_what_is_behind_the_deciding_door_is_deciding_or_a_persons(self):
         behind = {("POST", one) for one in spelled(_parser.parse(app.ACT.pattern))}

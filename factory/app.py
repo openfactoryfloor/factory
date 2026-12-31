@@ -4262,7 +4262,7 @@ def build(argv: list[str] | None = None, sharing: dict | None = None, proxied: b
                 how["auto_callers"] = shared.Callers(table, most=AUTO_MOST, kind="auto-caller/")
         if table is not None:
             signins = shared.SignIns(args.sign_in, () if by_records else project if len(projects) == 1 else projects, table, locker, "https://" + site.host, deciding=args.decide,
-                                     let_in=args.let_in, secret=secret, places=places, serving=serving, say=lambda text: print(f"The store: {text}", file=sys.stderr, flush=True),
+                                     let_in=args.let_in, secret=secret, places=places, serving=serving, say=lambda text: print(text, file=sys.stderr, flush=True),
                                      **({"listed": True, "reaching": reaching} if by_records else {}), **({"news": told} if told is not None else {}), **({"copies": copies} if copies is not None else {}), listing=listing, **(sharing or {}))
             signins.roles = asks_roles
             return handler(None, page, signins, site, shared.Callers(table), **({"door": intake.Door("", hosted=True)} if args.intake else {}), **how), signins

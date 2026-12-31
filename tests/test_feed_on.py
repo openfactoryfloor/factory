@@ -1,6 +1,7 @@
 """The page drawn from the stored copy and what GitHub's deliveries say, before GitHub is asked (`--feed on`): feed.shown,
 copied.draw, shared.Projects._show_first. The project and GitHub are made up."""
 import copy as copying
+import datetime
 import json
 import pathlib
 import random
@@ -346,6 +347,27 @@ class MoreThanAMinutesShare(unittest.TestCase):
         self.assertEqual(next(one["tests"] for one in report["open"] if one["number"] == self.READY), "failed")
         self.assertEqual((report["partial"], report["reading"]), (True, True))      # the rest was not asked: it is said
 
+    def test_even_when_the_minutes_share_is_used_up(self):
+        floor = On()
+        self.flood(floor, 40)
+        floor.looked(1)
+        self.assertEqual(floor.room.copies.feed.asked[1][1], feed.ASKS)
+        sha = self.fails(floor)
+        self.assertTrue(floor.comes(*delivery(floor.busy, "status", None, sha=sha, context="x")))
+        report = floor.looked(5)[1]
+        self.assertEqual(next(one["tests"] for one in report["open"] if one["number"] == self.READY), "failed")
+        self.assertIs(report["partial"], True)
+
+    def test_and_so_is_a_new_version_of_one(self):
+        floor = On()
+        self.assertTrue(floor.comes(*change(floor.busy, self.READY, title="T", updated_at=floor.when(), head={"sha": "9" * 40, "ref": f"change-{self.READY}"})))
+        seen = floor.there()
+        rows_ = [{**row, "value": {**row["value"], "number": self.READY, "head": {**row["value"]["head"], "sha": "9" * 40}}} for row in seen.rows if row["kind"] == "change"]
+        fed = seen._replace(rows=rows_, needs={})
+        self.assertTrue(rows_)
+        asked = feed.Seen(1, fed, floor.clock(), None, True, [floor.clock(), feed.ASKS], set()).asks({"changes": frozenset({7}), "commits": frozenset(), "runs": frozenset()}, floor.room.history.reading)
+        self.assertEqual((asked["changes"], asked["commits"]), ({self.READY}, {"9" * 40}))
+
     def test_what_was_left_out_is_asked_by_the_readings_that_follow_until_there_is_none(self):
         floor = On()
         self.flood(floor)
@@ -439,6 +461,12 @@ class Merging(unittest.TestCase):
     def test_or_when_github_cannot_be_asked(self):
         with mock.patch.object(shared.decide.review_gate, "CONTEXT", None), mock.patch("factory.events.export", side_effect=OSError("x")):
             self.refused("GitHub could not be asked how that change stands")
+
+    def test_or_when_something_came_of_it_within_the_second(self):
+        head = self.floor.busy.prs[self.READY]["head"]["sha"]
+        soon = (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(seconds=30)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        self.floor.busy.statuses[head].append({**self.floor.busy.statuses[head][-1], "id": 99, "created_at": soon, "updated_at": soon, "state": "failure", "description": f"Review of {head[:7]} has open findings"})
+        self.refused("Something has just happened")
 
     def test_or_from_a_page_that_is_not_whole(self):
         self.refused("not fresh enough to merge by", partial=True, reading=True)

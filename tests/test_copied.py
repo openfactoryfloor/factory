@@ -1,0 +1,547 @@
+"""The stored copy (factory/copied.py): what a reading costs with it and how long a change takes to be on the page, that
+the floor drawn through it is the floor GitHub's whole answers draw, what is in it, who is shown it, and that nothing
+is decided from it. On the made-up busy project (tests/made_up_busy.py), never a real one."""
+import ast
+import json
+import os
+import pathlib
+import subprocess
+import sys
+import time
+import unittest
+from unittest import mock
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+
+import made_up_busy as mb  # noqa: E402
+import test_github_news as told  # noqa: E402
+import test_listed as tl  # noqa: E402
+import test_read_what_changed as slice_one  # noqa: E402
+from factory import app, copied, hoppers, kept, news, served, shared, store  # noqa: E402
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+ENTRY = served.Entry(mb.SHOP, 1, "always", True, None)
+KEY = copied.key(1)              # (the made-up project's number, as its GitHub gives it)
+
+
+class Floor(slice_one.Floor):
+    """One person's floor on a hosted server that keeps the copy, over the made-up wire. `table`: the table of copies,
+    which outlives a floor: another Floor given the same one is another copy of the server, just started."""
+
+    def __init__(self, busy=None, table=None, deciding=False, copies=True, at=1000.0):
+        super().__init__(busy, deciding)
+        self.at[0], clock = at, lambda: mb.NOW.timestamp() + self.at[0] - 1000      # (the project's own "now", moved on with the floor's clock)
+        self.clock = clock
+        self.table = table or store.Memory(clock)
+        self.table.clock = clock
+        self.room = shared.Room(mb.SHOP, ("admin", "write"), store.Memory(clock), told.Place(), "h", "c", clock=clock, own_clock=clock)
+        self.room.copies = copied.Copies(self.table, clock) if copies else None
+        hub = lambda name, tok: kept.KeptHub(name, tok, kept.Store(), opener=self.wire)      # noqa: E731
+        self.projects = shared.Projects({mb.SHOP: "t"}, hub=hub, deciding=deciding, opener=self.wire, clock=clock, whoami=lambda: {"login": "bob", "id": 8}, room=self.room,
+                                        entry_of=lambda: ENTRY)
+
+    def told(self, **about):
+        """This floor is told by GitHub, and a delivery came now, about these numbers."""
+        if self.room.news is None:
+            self.marks = store.Memory(self.clock)
+            self.room.news = news.News(self.marks, clock=self.clock)
+        news.leave(self.marks, 1, self.clock(), about=about)
+
+    def reading(self, later=30):
+        """A reading behind the scenes, as a delivery starts one: (the report, charged, free, the paths asked)."""
+        self.at[0] += later
+        self.wire.asked.clear()
+        self.wire.counted()
+        self.projects.kept.pop((mb.SHOP, "report"), None)
+        with self.timed():
+            self.projects._still_let_in(mb.SHOP)
+            report = self.projects._read(mb.SHOP)
+        return (report, *self.wire.counted(), list(self.wire.asked))
+
+    def held(self):
+        return copied.unpack(self.table.get(KEY).value["answers"])
+
+
+def drawn(report):
+    """The report, but for what each reading says of itself, and when it wrote each event down."""
+    def without(found):
+        if isinstance(found, dict):
+            return {k: without(v) for k, v in found.items() if k not in ("github", "serial", "as_of", "recorded")}
+        return [without(one) for one in found] if isinstance(found, (list, tuple)) else found
+    return without(report)
+
+
+def comment(busy, number, words, minutes=-1):
+    busy.edit_comment(number, words)
+    busy.prs[number]["updated_at"] = mb.at(minutes)
+
+
+class WhatItCosts(unittest.TestCase):
+    def test_a_server_just_started_pays_for_nothing_it_already_holds(self):
+        first = Floor()
+        self.assertGreater(first.reading()[1], 150)
+        again, paid, free, asked = Floor(first.busy, first.table, at=first.at[0]).reading()
+        self.assertLessEqual(paid, 5, asked)             # the factory file, whether the person is let in, and what is on no list of fields
+        self.assertLessEqual(paid + free, 60)
+        self.assertEqual(drawn(again), drawn(Floor(first.busy, copies=False, at=first.at[0]).reading()[0]))
+
+    def test_one_change_moved_and_only_what_that_needs_is_asked(self):
+        floor = Floor()
+        floor.reading()
+        comment(floor.busy, 103, "Edited after all.")
+        _, paid, free, asked = floor.reading()
+        self.assertLessEqual(paid, 4, asked)
+        self.assertLessEqual(paid + free, 60)
+        self.assertIn("issues/103/comments?per_page=100&page=1", asked)
+        self.assertNotIn("issues/104/comments?per_page=100&page=1", asked)
+
+    def test_a_whole_reading_is_made_every_few_minutes_and_when_somebody_asks_for_one(self):
+        floor = Floor()
+        floor.reading()
+        few = len(floor.reading()[3])
+        self.assertLess(len(floor.reading(copied.WHOLE_SECONDS)[3]), 2 * few)      # the first after that long is put off once
+        self.assertGreater(len(floor.reading()[3]), 2 * few)
+        self.assertLessEqual(len(floor.reading()[3]), few)
+        floor.projects.forget(mb.SHOP)
+        self.assertGreater(len(floor.reading()[3]), 2 * few)
+        self.assertLessEqual(len(floor.reading()[3]), few)
+
+    def test_a_change_github_told_nobody_of_and_no_list_shows_is_seen_at_the_next_whole_reading(self):
+        floor = Floor()
+        floor.reading()
+        shown = lambda later: [e["time"] for c in floor.reading(later)[0]["open"] if c["number"] == 103 for e in c["events"] if e["type"] == "change.updated"]      # noqa: E731
+        was = shown(30)
+        floor.busy.commits[103][0]["commit"]["committer"]["date"] = mb.at(2000)      # (its change's own time left as it was)
+        self.assertEqual(shown(30), was)
+        shown(copied.WHOLE_SECONDS)
+        self.assertNotEqual(shown(5), was)
+
+    def test_the_first_look_after_a_night_away_asks_only_the_lists_and_what_they_do_not_show(self):
+        floor = Floor()
+        floor.reading()
+        floor.reading()
+        comment(floor.busy, 104, "words")
+        started = Floor(floor.busy, floor.table, at=floor.at[0] + 40_000)
+        report, paid, free, _ = started.reading()
+        self.assertLessEqual(paid, 8)                    # (the change that moved, and the lists that name the day)
+        self.assertLessEqual(paid + free, 60)
+        self.assertEqual(drawn(report), drawn(Floor(floor.busy, copies=False, at=floor.at[0] + 40_000).reading()[0]))
+
+    def test_whole_readings_are_never_put_off_twice_while_the_page_is_read(self):
+        for every in (5, 60, 300, 900):
+            now = whole = at = 1000.0
+            for _ in range(2000 // every + 6):
+                now += every
+                part, _ = copied.due(now, whole, at)
+                self.assertLess(now - whole, copied.WHOLE_SECONDS + 2 * every + 1)
+                at, whole = now, whole if part else now
+        self.assertEqual(copied.due(5.0, 1000.0, 1000.0), (False, False))      # a clock put back: whole
+
+    @staticmethod
+    def stands(report, number):
+        return next(c for c in report["open"] if c["number"] == number)["stands"]
+
+    def test_a_status_set_is_seen_though_no_list_says_so(self):
+        floor = Floor()
+        self.assertEqual(self.stands(floor.reading()[0], 105), "ready")
+        head = floor.busy.prs[105]["head"]["sha"]
+        floor.busy.statuses[head].append({**floor.busy.statuses[head][-1], "id": 99, "created_at": mb.at(1), "state": "failure", "description": f"No independent review recorded for {head[:7]}"})
+        self.assertEqual(self.stands(floor.reading()[0], 105), "waiting")
+
+    def test_the_figures(self):
+        """What the guide says (docs/SERVERLESS.md). FACTORY_SAY_FIGURES=0.15 prints them, with how long each reading
+        takes when GitHub takes 0.15 of a second over every answer."""
+        rows, wait = {}, float(os.environ.get("FACTORY_SAY_FIGURES") or 0)
+        for copies in (False, True):
+            floor = Floor(copies=copies)
+            floor.told(changes=[100])
+            floor.reading(copied.LATE + 1)
+            floor.at[0] += copied.LATE + 60
+            comment(floor.busy, 103, "Edited.")
+            floor.told(changes=[103])
+            started = Floor(floor.busy, floor.table, copies=copies, at=floor.at[0] + 30)      # another copy of the server, told by the same table
+            started.room.news = floor.room.news
+            for name, one, late in (("a comment", floor, 30), ("just started", started, 30)):
+                answer = one.wire
+                one.projects.hubs[mb.SHOP].opener = slow = lambda req, timeout=None, answer=answer: (time.sleep(wait), answer(req, timeout))[1]
+                if copies:
+                    hub = one.projects.reading_hub = one.projects.reading_hub or one.projects.costing(mb.SHOP)
+                    hub.opener = slow
+                began = time.monotonic()
+                _, paid, free, _ = one.reading(late)
+                rows[name, copies] = (paid, free, round(time.monotonic() - began, 1))
+        self.assertLess(len(json.dumps(floor.table.get(KEY).value)), 20_000)
+        for name in ("a comment", "just started"):
+            self.assertLess(sum(rows[name, True][:2]) * 2.5, sum(rows[name, False][:2]))
+        if wait:
+            print(*rows.items(), f"stored: {len(json.dumps(floor.table.get(KEY).value))} bytes, {len(floor.held())} answers", sep="\n")
+
+
+    def test_a_reading_a_mark_has_come_since_is_made_again_after_five_seconds_and_within_the_allowance(self):
+        for copies, soonest in ((True, shared.COPIED_SECONDS), (False, shared.MARKED_SECONDS)):
+            floor = Floor(copies=copies)
+            marks = store.Memory(floor.clock)
+            floor.room.news = news.News(marks, clock=floor.clock)
+            report = {**floor.reading()[0], "github": {"last_reading": {"paid": 0}, "allowance": {"limit": 5000}}}
+            floor.projects.kept[mb.SHOP, "report"] = (floor.clock(), report)
+            floor.at[0] += 5
+            news.leave(marks, 1, floor.clock(), False)
+            floor.at[0] += news.REMEMBERED if hasattr(news, "REMEMBERED") else 5
+            self.assertEqual(floor.projects._kept_for(mb.SHOP, report), soonest)
+            dear = {**report, "github": {"last_reading": {"paid": 100}, "allowance": {"limit": 5000}}}
+            floor.projects.kept[mb.SHOP, "report"] = (floor.clock(), dear)
+            self.assertGreater(floor.projects._kept_for(mb.SHOP, dear), 60 - 1)
+
+
+class WhatDeliveriesSaid(unittest.TestCase):
+    """The numbers GitHub's deliveries were about (news.py) spare the questions no list answers; without them, or with any
+    doubt, all of those are asked."""
+
+    def setUp(self):
+        self.floor = Floor()
+        self.floor.told(changes=[100])
+        self.floor.reading(copied.LATE + 1)
+        self.floor.at[0] += copied.LATE + 60
+
+    def kinds(self, asked):
+        return slice_one.kinds(asked)
+
+    def test_only_what_they_named_is_asked_and_the_page_is_the_same(self):
+        head = self.floor.busy.prs[105]["head"]["sha"]
+        self.floor.busy.statuses[head].append({**self.floor.busy.statuses[head][-1], "id": 99, "created_at": mb.at(1), "state": "failure", "description": f"No independent review recorded for {head[:7]}"})
+        self.floor.told(commits=[head])
+        report, paid, free, asked = self.floor.reading(2)
+        self.assertEqual(self.kinds(asked)["commits/SHA/statuses"], 1)
+        self.assertLessEqual(paid + free, 12, asked)
+        self.assertEqual(drawn(report), drawn(Floor(self.floor.busy, copies=False, at=self.floor.at[0] - 30).reading()[0]))
+        comment(self.floor.busy, 103, "Edited.")
+        self.floor.told(changes=[103])
+        report, paid, free, asked = self.floor.reading(2)
+        self.assertLessEqual(paid + free, 20, asked)
+        self.assertIn("pulls/103", asked)
+        self.assertEqual(drawn(report), drawn(Floor(self.floor.busy, copies=False, at=self.floor.at[0] - 30).reading()[0]))
+
+    def test_with_any_doubt_every_open_change_is_asked_about(self):
+        for doubt in (lambda: self.floor.told(), lambda: self.floor.told(changes=["a title"]), lambda: self.floor.marks.put("what/1", {"from": 1.0, "changes": "x"}),
+                      lambda: self.floor.marks.delete("what/1"), lambda: setattr(self.floor.marks, "get", None)):
+            self.floor.told(changes=[103])
+            doubt()
+            self.assertGreaterEqual(self.kinds(self.floor.reading(2)[3])["commits/SHA/statuses"], 12)
+
+    def test_what_github_had_not_worked_out_is_asked_until_it_has(self):
+        self.floor.busy.prs[105].update(mergeable=None, updated_at=mb.at(-3))
+        self.floor.told(changes=[105])
+        self.floor.reading(2)
+        self.floor.at[0] += 100
+        self.floor.busy.prs[105]["mergeable"] = False    # GitHub says nothing of it
+        self.assertIn("pulls/105", self.floor.reading(2)[3])
+
+
+class TheSameFloor(unittest.TestCase):
+    """The floor drawn from cut answers is the floor drawn from whole ones."""
+
+    def test_the_busy_project(self):
+        busy = mb.Busy()
+        whole, cut = Floor(busy, copies=False), Floor(busy)
+        self.assertEqual(drawn(cut.reading()[0]), drawn(whole.reading()[0]))
+        for n, change in enumerate((lambda: comment(busy, 104, "words"), lambda: busy.issues[11].update(labels=[{"name": "factory-bin"}], updated_at=mb.at(-1)), busy.push,
+                                    lambda: busy.prs.pop(107), lambda: busy.issues.pop(12), lambda: busy.runs.append({**busy.runs[-1], "id": 5100, "run_number": 60, "created_at": mb.at(5), "run_started_at": mb.at(5), "updated_at": mb.at(4)}))):
+            change()
+            self.assertEqual(drawn(cut.reading()[0]), drawn(whole.reading()[0]), n)
+
+    def test_the_reports_own_tests_pass_over_cut_answers(self):
+        """Every test of the report, the hoppers, the release lines and the lessons, with each answer cut to its fields."""
+        script = """
+import sys, unittest
+sys.path[:0] = [%r, %r]
+from factory import copied, status
+class Cut:
+    def __init__(self, gh): object.__setattr__(self, "gh", gh)
+    def __getattr__(self, name): return getattr(self.gh, name)
+    def __setattr__(self, name, value): setattr(self.gh, name, value)
+    def cut(self, path, said):
+        fields = copied.fields_of(path) or copied.fields_of(path + "?")
+        if fields is None: return said
+        once = copied.pick(said, fields)
+        assert copied.pick(once, fields) == once, path
+        cuts.append(path)
+        return once
+    def get(self, path): return self.cut(path, self.gh.get(path))
+    def pages(self, path, limit): return self.cut(path, self.gh.pages(path, limit))
+cuts, real = [], status.gather
+status.gather = lambda gh, *a, **k: real(Cut(gh), *a, **k)
+done = unittest.TextTestRunner(verbosity=0).run(unittest.defaultTestLoader.loadTestsFromNames(["test_status", "test_hoppers", "test_lessons_hopper", "test_release_events", "test_report_numbers"]))
+sys.exit(0 if done.wasSuccessful() and len(cuts) > 500 else 1)""" % (str(ROOT), str(ROOT / "tests"))
+        done = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, timeout=300)
+        self.assertEqual(done.returncode, 0, done.stderr[-4000:])
+
+
+SECRET = "a-private-word"
+
+
+class Everything(dict):
+    """An answer of GitHub's with every field there could be: what is cut from it names every field that is kept."""
+
+    def __contains__(self, name): return True
+    def __missing__(self, name): return Everything()
+    def get(self, name, other=None): return self[name]
+
+
+def named(cut) -> set[str]:
+    """The names in an answer already cut, `outer.inner`, of whatever is at the end of each."""
+    if isinstance(cut, dict) and cut:
+        return {name + ("." + more if more else "") for name, inner in cut.items() for more in named(inner)}
+    return set().union(*map(named, cut)) if isinstance(cut, list) and cut else {""}
+
+
+def kept_of(fields) -> set[str]:
+    """Every field that `fields` lets through, found by giving them everything."""
+    whole = Everything(event="issue_comment", display_title="x", name=copied.STEPS[0], title=copied.NOTICES[0], context=copied.OURS[0], pull_requests=[Everything()],
+                       body=f"<!-- independent-review sha={'c' * 40} verdict=pass by=person -->")
+    def under(fields):                                   # noqa: E306
+        if isinstance(fields, dict):
+            return {name + ("." + more if more else "") for name, inner in fields.items() for more in under(inner)}
+        if isinstance(fields, list) and not callable(fields[0]):
+            return under(fields[0])
+        given = [whole, Everything({**whole, "event": "labeled"})]
+        if isinstance(fields, list):                     # a function of each in a list
+            return set().union(*(named(fields[0](one)) for one in given)) - {""}
+        if callable(fields):                             # a function of the field, which may be one thing or a list
+            found = set().union(*(named(fields(one)) for one in (*given, [whole])))
+            return found - {""} or {""}
+        return {""}
+    return under(fields) - {""}
+
+
+class WhatIsKept(unittest.TestCase):
+    def test_none_of_the_words_people_wrote_and_nothing_with_no_fields(self):
+        busy = mb.Busy()
+        for pr in busy.prs.values():
+            pr["body"] = f"{SECRET}\n\nFixes #10\nmore {SECRET}"
+            pr["head"]["repo"] = {"full_name": mb.SHOP, "description": SECRET}
+        for issue in busy.issues.values():
+            issue["body"] = f"{SECRET}\n<!-- {SECRET} -->\n"
+        for said in busy.comments.values():
+            said[1]["body"] = SECRET
+            said[0]["body"] += f"\n{SECRET}\n"
+        for commits in busy.commits.values():
+            for one in commits:
+                one["commit"].update(message=SECRET, author={"email": f"{SECRET}@example.com"})
+        for run in busy.runs + busy.ci:
+            run.update(display_title=SECRET, head_commit={"message": SECRET})
+        for said in busy.statuses.values():
+            said.append({"id": 1, "context": "other", "state": "success", "description": SECRET, "created_at": mb.at(9), "target_url": f"https://ci.example/{SECRET}"})
+        floor = Floor(busy)
+        floor.reading()
+        held = floor.held()
+        self.assertGreater(len(held), 50)
+        self.assertNotIn(SECRET, json.dumps(held))
+        self.assertNotIn(SECRET, json.dumps(floor.table.get(KEY).value))
+        self.assertFalse([path for path in held if path.startswith("contents/")])
+        for path in held:
+            self.assertTrue(copied.fields_of(path.removeprefix("final ")) or copied.fields_of(path.removeprefix("final "), copied.FINAL), path)
+
+    def test_the_marks_are_where_they_were_and_cutting_twice_is_cutting_once(self):
+        key = "0" * 32
+        for body in ("words", f"{hoppers.DOOR}\n\nwords {hoppers.DOOR}", "<!-- factory-release-hold line=api -->", "a\n<!-- factory-release-hold line=api -->\nb",
+                     "a\r\n\r\n<!-- factory-timer line=api -->\r\n", hoppers.builds_line(3) + "\nwords", key):
+            once = copied.request_bones(body)
+            self.assertEqual(copied.request_bones(once), once, body)
+            self.assertNotIn("words", once)
+        self.assertIsNone(copied.request_bones(None))
+
+    def test_what_is_not_text_is_not_kept(self):
+        for wrong in ({"words": SECRET}, [SECRET], 7, True):
+            for cut in (copied.change_bones, copied.request_bones):
+                self.assertIsNone(cut(wrong))
+            self.assertEqual(copied.labels([{"name": wrong}]), [{"name": None}])
+            self.assertNotIn(SECRET, copied.record_lines(wrong))
+        self.assertEqual([copied.change_bones(""), copied.request_bones(""), copied.change_bones(None)], ["", "", None])
+
+    def test_the_fields_kept_are_these_and_no_others(self):
+        # TO ADD A FIELD here is to keep more of what people wrote or are: say so in docs/SERVERLESS.md, "The stored copy", too.
+        user = ("user.id", "user.login", "user.type")
+        change = {"auto_merge", "base.ref", "body", "closed_at", "commits", "created_at", "draft", "head.ref", "head.repo.full_name", "head.sha", "html_url", "labels.name", "merge_commit_sha",
+                  "mergeable", "mergeable_state", "merged_at", "merged_by.id", "merged_by.login", "merged_by.type", "number", "state", "title", "updated_at", *user}
+        request = {"body", "closed_at", "created_at", "html_url", "labels.name", "number", "pull_request", "state", "state_reason", "title", "updated_at", *user}
+        self.assertEqual({shape.pattern: kept_of(fields) for shape, fields in copied.FIELDS + copied.FINAL}, {
+            r"pulls\?.*": change, r"pulls/\d+": change, r"issues\?.*": request, r"issues/\d+": request,
+            r"pulls/\d+/commits\?.*": {"sha", "commit.committer.date", "author.id", "author.login", "author.type"},
+            r"issues/\d+/comments\?.*": {"id", "html_url", "created_at", "updated_at", "body", *user},
+            r"issues/\d+/events\?.*": {"event", "label.name", "actor.login"},
+            r"issues/comments/\d+": {"body"},
+            rf"commits/{copied.SHA}/statuses\?.*": {"id", "context", "state", "created_at", "updated_at", "target_url", "description", "creator.id", "creator.login", "creator.type"},
+            rf"commits/{copied.SHA}/check-runs\?.*": {"check_runs." + one for one in ("id", "name", "status", "conclusion", "started_at", "completed_at", "html_url", "check_suite.id")},
+            r"actions/(workflows/[^/?]+/)?runs\?.*": {"workflow_runs." + one for one in (
+                "id", "run_number", "run_attempt", "status", "conclusion", "event", "head_branch", "head_sha", "created_at", "run_started_at", "updated_at", "path", "html_url", "display_title",
+                "triggering_actor.login", "actor.login", "pull_requests.number", "repository.full_name", "head_repository.full_name")},
+            r"actions/runs/\d+/jobs\?.*": {"jobs." + one for one in ("id", "name", "status", "conclusion", "run_attempt", "completed_at", "steps.name", "steps.conclusion")},
+            r"check-runs/\d+/annotations\?.*": {"title", "message"},
+            r"collaborators/[^/]+/permission": {"permission"}, r"branches/[^/]+": {"commit.sha"}, r"commits\?path=.*": {"commit.committer.date"},
+            rf"compare/{copied.SHA}\.\.\.{copied.SHA}": {"commits.commit.message"}, rf"commits/{copied.SHA}": {"commit.message"}})
+        # and of the words that are not cut to a title: whose, or which
+        self.assertNotIn("description", copied.commit_status({"context": "other", "description": SECRET}))
+        self.assertEqual(copied.notes([{"title": "other", "message": SECRET}]), [])
+        self.assertNotIn("display_title", copied.run({"event": "push", "display_title": SECRET}))
+        self.assertEqual(copied.merges(f"{SECRET} (#7)\n\n{SECRET}"), "(#7)")
+
+    def test_it_lapses_and_is_removed_whole(self):
+        floor = Floor()
+        floor.reading()
+        item = floor.table.get(KEY)
+        self.assertEqual(item.until, floor.clock() + 14 * 86_400)      # as docs/SERVERLESS.md and the hosting tool say
+        self.assertEqual(sorted(item.value), ["answers", "at", "format", "of", "whole"])
+        copied.remove(floor.table, 1)
+        self.assertFalse(floor.table.there(KEY))
+
+    def test_a_very_large_one_leaves_the_largest_out_and_one_that_cannot_be_read_is_none(self):
+        answers = {f"issues/{n}": ["t", os.urandom(n * 10).hex()] for n in range(1, 400)}
+        text = copied.pack(answers)
+        kept_ = copied.unpack(text)
+        self.assertLessEqual(len(text), copied.PACKED)
+        self.assertIn("issues/1", kept_)
+        self.assertNotIn("issues/399", kept_)
+        for bad in (None, "", "%%%", "aGVsbG8=", copied.pack({})[:-6]):
+            self.assertRaises(ValueError, copied.unpack, bad)
+        floor = Floor()
+        floor.reading()
+        floor.table.put(KEY, {**floor.table.get(KEY).value, "answers": "%%%"})
+        self.assertGreater(floor.reading()[2], 100)      # everything is asked again (and, here, answered "not modified")
+
+
+class WhoIsShownIt(unittest.TestCase):
+    def setUp(self):
+        self.floor = Floor()
+        self.floor.reading()
+        self.other = Floor(self.floor.busy, self.floor.table, at=self.floor.at[0])
+        self.asked = []
+        real = self.floor.table.get
+        patch = mock.patch.object(self.floor.table, "get", lambda key: (self.asked.append(key), real(key))[1])
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def test_somebody_github_does_not_let_in_is_shown_nothing_and_the_copy_is_not_even_read(self):
+        self.other.busy.repo = None
+        with self.assertRaises(app.CannotAnswer):
+            self.other.reading()
+        with self.assertRaises(app.CannotAnswer):
+            self.other.room.copies.read(self.other.projects, mb.SHOP)
+        self.assertEqual(self.asked, [])
+
+    def test_somebody_who_may_only_read_neither_reads_nor_writes_it(self):
+        # GitHub lets them in, and says which repository it is: what keeps them from the copy is that they may only read.
+        before = json.dumps(self.floor.table.get(KEY).value)
+        self.asked.clear()
+        self.other.busy.repo["permissions"] = {"admin": False, "push": False, "pull": True}
+        self.other.room.allowed = (*self.other.room.allowed, "read")
+        self.other.projects._still_let_in(mb.SHOP)
+        self.assertEqual((self.other.projects.standing, self.other.projects.repository[0]), ("read", 1))
+        self.assertEqual(self.other.room.copies.read(self.other.projects, mb.SHOP), ({}, 0.0, 0.0))
+        self.other.room.copies.write(self.other.projects, mb.SHOP, {}, 1.0, 1.0)
+        with mock.patch.object(self.other.projects, "_through_the_copy", side_effect=AssertionError("a reader's reading goes nowhere near the copy")):
+            self.assertTrue(self.other.reading()[0]["open"])                      # they have a floor, read from GitHub
+        self.assertEqual(self.asked, [])
+        self.assertEqual(json.dumps(self.floor.table.get(KEY).value), before)
+
+    def test_one_made_when_the_repository_was_seen_by_others_or_had_another_name_is_not_used(self):
+        self.other.busy.repo["private"] = True
+        self.other.projects._still_let_in(mb.SHOP)
+        public = self.other.projects.repository[1]
+        for of in ([mb.SHOP, not public], ["example/before", public]):
+            self.floor.table.put(KEY, {**self.floor.table.get(KEY).value, "of": of})
+            self.assertEqual(self.other.room.copies.read(self.other.projects, mb.SHOP), ({}, 0.0, 0.0))
+        self.floor.table.put(KEY, {**self.floor.table.get(KEY).value, "of": [mb.SHOP, public]})
+        self.assertTrue(self.other.room.copies.read(self.other.projects, mb.SHOP)[0])
+
+    def test_one_that_has_lapsed_is_not_there(self):
+        self.other.at[0] += 14 * 86_400
+        self.assertEqual(self.other.room.copies.read(self.other.projects, mb.SHOP), ({}, 0.0, 0.0))
+
+
+class NothingIsDecidedFromTheCopy(slice_one.DecidedOnGitHubNotOnWhatIsKept):
+    """[F1] Every one of the guards of 0.145.0 again, on a floor whose page is drawn through the copy."""
+
+    def floor(self):
+        with mock.patch.object(app, "Projects", self.copying):
+            return super().floor()
+
+    @staticmethod
+    def copying(tokens, hub, histories, deciding, opener, clock, whoami):
+        room = shared.Room(mb.SHOP, ("admin", "write"), store.Memory(clock), told.Place(), "h", "c", clock=clock, own_clock=clock)
+        room.copies = copied.Copies(store.Memory(clock), clock)
+        room.news = news.News(store.Memory(clock), clock=clock)      # wrong on purpose: nothing has come but a change that is not there
+        news.leave(room.news.store, 1, clock(), about={"changes": [999]})
+        return shared.Projects(tokens, hub=hub, deciding=deciding, opener=opener, clock=clock, whoami=whoami, room=room, entry_of=lambda: ENTRY)
+
+    def test_what_a_press_reads_through_has_never_been_near_the_copy(self):
+        floor = Floor(deciding=True)
+        floor.reading()
+        floor.reading()
+        deciding = floor.projects.hubs[mb.SHOP]
+        self.assertIsNot(deciding, floor.projects.reading_hub)
+        self.assertEqual({key.split(" ", 1)[1] for key in deciding.store.kept}, {"", "contents/factory.yml"})
+
+    def test_no_deciding_route_reaches_what_a_mark_holds(self):
+        """The numbers in a mark are read by the page's reading alone: every press goes through with that way shut."""
+        with mock.patch.object(news.News, "numbers_since", side_effect=AssertionError("a press read a mark's numbers")) as read:
+            self.test_each_route_does_what_is_asked_when_github_agrees_with_what_was_shown()
+            read.assert_not_called()
+        found = set()
+        for path in sorted((ROOT / "factory").glob("*.py")):
+            for one in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+                if isinstance(one, ast.FunctionDef) and any(isinstance(n, ast.Attribute) and n.attr == "numbers_since" for n in ast.walk(one)):
+                    found.add((path.name, one.name))
+        self.assertEqual(found, {("shared.py", "_through_the_copy"), ("shared.py", "page_reading")})      # (the one is inside the other)
+        self.assertEqual([p.name for p in sorted((ROOT / "factory").glob("*.py")) if "what/{" in p.read_text(encoding="utf-8")], ["news.py"])
+
+    def test_it_is_used_in_one_place(self):
+        """Who loads the copy, and who uses it, in the whole package: a new one is a reviewed change to this list."""
+        loads, uses = set(), set()
+
+        def walk(node, path, where):
+            for child in ast.iter_child_nodes(node):
+                if isinstance(child, ast.ImportFrom) and child.level == 1 and "copied" in {a.name for a in child.names} | {child.module}:
+                    loads.add((path.name, where))
+                if isinstance(child, ast.Attribute) and child.attr in ("copies", "reading_hub"):
+                    uses.add((path.name, where, child.attr))
+                walk(child, path, child.name if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)) else where)
+        for path in sorted((ROOT / "factory").glob("*.py")):
+            walk(ast.parse(path.read_text(encoding="utf-8")), path, "")
+        self.assertEqual(loads, {("app.py", "build"), ("shared.py", "_through_the_copy"), ("served.py", "main")})
+        self.assertEqual(uses, {("shared.py", "room_for", "copies"), ("shared.py", "__init__", "copies"),      # handed on
+                                ("shared.py", "_read", "copies"), ("shared.py", "page_reading", "copies"),            # a page's reading
+                                ("shared.py", "_kept_for", "copies"), ("shared.py", "forget", "copies"),        # whether there is one
+                                ("shared.py", "page_reading", "reading_hub"), ("shared.py", "renew", "reading_hub")})
+
+
+COPY = {"FACTORY_COPY": "dynamodb://factory-floor"}      # (the made-up AWS has one table)
+
+
+class Settings(unittest.TestCase):
+    refused = tl.Settings.refused
+
+    def test_what_cannot_be_is_refused_at_start(self):
+        self.refused("goes with --projects store", **COPY)
+        self.refused("takes dynamodb://TABLE", FACTORY_PROJECTS="store", GITHUB_REPOSITORY=None, FACTORY_COPY="factory-copy")
+
+    def test_a_listed_floor_given_one_has_it_and_one_that_is_not_loads_nothing(self):
+        floor = tl.Floor(self, **COPY)
+        mine = floor.sign_in()[2]
+        floor.about(mine, tl.SHOP, "state")
+        self.assertTrue(all(isinstance(room.copies, copied.Copies) for room in floor.copy.signins.rooms.values()))
+        done = subprocess.run([sys.executable, "-c", "import sys; from factory import app, on_lambda, shared, served; print('factory.copied' in sys.modules)"], cwd=ROOT, capture_output=True, text=True, timeout=60)
+        self.assertEqual((done.returncode, done.stdout.strip()), (0, "False"), done.stderr)
+
+    def test_a_project_taken_off_takes_its_copy_with_it(self):
+        tables = {"dynamodb://a": store.Memory(), "dynamodb://b": store.Memory()}
+        tables["dynamodb://a"].put(served.key(mb.SHOP), served.record(mb.SHOP, 1, "always", True))
+        tables["dynamodb://b"].put(KEY, {"format": 1})
+        made = lambda where, environ, space=None: tables[where]      # noqa: E731
+        with mock.patch("builtins.print"):
+            self.assertEqual(served.main(["--store", "dynamodb://a", "--hosted", "https://floor.example", "--copy", "dynamodb://b", "remove", mb.SHOP], environ={}, make=made), 0)
+        self.assertFalse(tables["dynamodb://a"].there(served.key(mb.SHOP)) or tables["dynamodb://b"].there(KEY))
+
+
+if __name__ == "__main__":
+    unittest.main()

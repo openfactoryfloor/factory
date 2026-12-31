@@ -47,7 +47,7 @@ class Shell(unittest.TestCase):
         start, board = tt.function("startLoading"), tt.function("trWaiting")
         self.assertIn('room.setAttribute("aria-hidden", "true")', start)
         self.assertIn('b.setAttribute("aria-hidden", "true")', board)
-        self.assertIn('<p class="notice" id="reading">Reading the factory\'s shape…</p>', PAGE)      # the one line said
+        self.assertIn('<p class="notice" id="reading">Loading…</p>', PAGE)      # the one line said
         self.assertNotIn("aria-live", start + board)
 
 

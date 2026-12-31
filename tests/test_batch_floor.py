@@ -210,7 +210,6 @@ class Floor(unittest.TestCase):
         window = part("function openBatch(", "function showMore(")
         self.assertNotIn("innerHTML", window)
         self.assertIn('waited: (Math.round((c.waited_hours || 0) * 10) / 10) + " hours" + (c.by ? ", by " + c.by : "")', window)
-        self.assertIn("An agent can ask for it by command; a person can release by hand.", window)
         self.assertNotIn("dispatches", PAGE)
         self.assertIsNone(re.search(r'post\([^)]*batch', PAGE, re.IGNORECASE))
         self.assertNotIn("innerHTML", part("function batchOf(id) {", "function liveLayout() {"))
@@ -231,7 +230,7 @@ class Floor(unittest.TestCase):
         self.assertIn("|| !!batchUnread(line.id);", part("function needsLooking(line) {", "function foldsWanted("))
         window = part("function openUnread(", "const utcWhen")
         self.assertIn('["The batch could not be read", why.charAt(0).toUpperCase() + why.slice(1) + "."]', window)
-        self.assertIn("Nothing here says whether anything waits: it may.", window)
+        self.assertIn("Something may be waiting.", window)
 
     def test_a_change_with_no_pull_request_number_is_drawn_as_its_commit(self):
         live = part("function liveLayout() {", "\n}\n")
@@ -245,7 +244,7 @@ class Floor(unittest.TestCase):
         why = part("function batchWhy(b) {", "function liveLayout() {")
         self.assertIn('timeZone: "UTC"', why)
         self.assertIn('"outside release hours: opens " + opens + " UTC"', why)
-        self.assertIn('["Release hours", "They next open " + utcWhen(b.next_open) + " UTC."]', PAGE)
+        self.assertIn('["Release hours", "Next open " + utcWhen(b.next_open) + " UTC."]', PAGE)
         self.assertIn('due: ["due: the next start asks the gate", "due: next start asks gate", "due"]', why)
         self.assertNotIn("it goes next", PAGE)
         self.assertNotIn("due now", PAGE)

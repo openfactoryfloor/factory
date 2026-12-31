@@ -394,12 +394,11 @@ class Page(unittest.TestCase):
         self.assertIn("no.notSetUp = body.not_set_up === true; no.guide = body.guide;", page)
         self.assertIn("else if (e.notSetUp) notSetUp(e.guide);", page)                    # in place of the error's words
         card = self.part('<section id="notsetup"', "</section>")
-        self.assertIn("This project is not set up yet", card)
-        self.assertIn("<code>factory.yml</code> on this project's default branch", card)
-        self.assertIn("Only projects that have one are shown.", card)
+        self.assertIn("No factory here yet", card)
+        self.assertIn("Merge a pull request that adds <code>factory.yml</code>, then press “Refresh”.", card)      # (0.147.1) what to do, alone
         shown = self.part("function notSetUp(", "function noFloor(")
         self.assertIn('guide.startsWith("https://")', shown)                              # the server's address, used only when it is an https one
-        self.assertIn('el("a", null, "Read the setup guide")', shown)
+        self.assertIn('el("a", null, "Setup guide")', shown)
         self.assertIn('a.rel = "noopener noreferrer"', shown)
         self.assertNotIn("onclick", card + shown)
         self.assertIn("#notsetup a { color: var(--accent); text-decoration: underline;", page)      # a link is underlined in every theme: not told by colour alone
@@ -809,9 +808,9 @@ class Page(unittest.TestCase):
     def test_what_was_left_of_the_allowance_is_said_as_of_the_reading_it_came_with(self):
         stamp = self.part("function stamp() {", "async function read(")
         said = self.part("function allowanceWords() {", "function sectionSettings() {")      # (0.142.0) in Numbers and cost, not in the menu's foot
-        self.assertIn('" GitHub requests left after it"', said)                  # after THIS reading:
-        self.assertIn('"The last reading, at " + readingAt(state.as_of) + ", used " + plural(g.last_reading.paid, "request")', said)
-        self.assertNotIn("left after it", stamp)                                 # the foot says only when it was updated
+        self.assertIn('" left then"', said)                  # after THIS reading:
+        self.assertIn('"Used " + plural(g.last_reading.paid, "request") + " at " + readingAt(state.as_of)', said)
+        self.assertNotIn("left then", stamp)                                 # the foot says only when it was updated
         self.assertIn('when = updatedWords(state.as_of, Date.now())', stamp)
         self.assertNotIn("left this hour", pathlib.Path(app.PAGE).read_text(encoding="utf-8"))                          # it is not what is left now
 
@@ -822,12 +821,12 @@ class Page(unittest.TestCase):
         self.assertIn('api("projects/" + project + "/cost")', show)              # the section "Numbers and cost" asks for it,
         # (v0.137.0) and nothing else does: no reading. "Cost" goes to that section, and the section is the one caller
         self.assertEqual(page.replace("function showCost(", "").count("showCost("), 1)
-        self.assertIn('smallButton("Work out where the minutes went", true, () => {', self.part("function sectionNumbers()", "function sectionSettings()"))      # asked only on a press, as "Cost" was
+        self.assertIn('smallButton("Work it out", true, () => {', self.part("function sectionNumbers()", "function sectionSettings()"))      # asked only on a press, as "Cost" was
         self.assertIn('try { d = showCost(); }', self.part("function sectionNumbers()", "function sectionSettings()"))
         self.assertIn("if (!d.isConnected) return;", show)                       # closed, it asks no more
         self.assertIn("++tries < 60", show)                                      # and it never asks without end
         fill = self.part("function fillCost(", "function showCost(")
-        for said in ("at list price", "not a bill", "worked out \" + agoWords(got.age_seconds) + \" ago", "By kind of work", "By how each change ended", "By release line", "by the hopper", "How it has moved"):
+        for said in ("At list price", "not a bill", "worked out \" + agoWords(got.age_seconds) + \" ago", "By kind of work", "By how each change ended", "By release line", "by hopper", "How it has moved"):
             self.assertIn(said, fill, said)
         # A workflow file's name is somebody else's word: every cell of every table is set as text.
         table = self.part("function table(", "function movedChart(")

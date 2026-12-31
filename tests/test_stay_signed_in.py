@@ -1252,11 +1252,11 @@ class ThePagesWords(unittest.TestCase):
         self.assertEqual(self.words([{"sign_in_lasts": WEEK, "sign_in_survives_restart": True}, {"sign_in_lasts": WEEK, "sign_in_survives_restart": False},
                                      {"sign_in_lasts": app.SESSION_SECONDS, "sign_in_survives_restart": False}, {"sign_in_lasts": 3600, "sign_in_survives_restart": False},
                                      {"sign_in_lasts": 86400, "sign_in_survives_restart": True}, {"sign_in": True}, {"sign_in_lasts": 0}, {"sign_in_lasts": "<b>7</b>"}, None]),
-                         ["You stay signed in on this browser for up to 7 days, also after closing it. An update of this floor no longer signs you out. " + shared,
-                          "You stay signed in on this browser for up to 7 days, also after closing it. An update of this floor still signs everybody out. " + shared,
-                          "You stay signed in on this browser for up to 12 hours, also after closing it. An update of this floor still signs everybody out. " + shared,
-                          "You stay signed in on this browser for up to 1 hour, also after closing it. An update of this floor still signs everybody out. " + shared,
-                          "You stay signed in on this browser for up to 1 day, also after closing it. An update of this floor no longer signs you out. " + shared,
+                         ["You stay signed in for up to 7 days. " + shared,
+                          "You stay signed in for up to 7 days. " + shared,
+                          "You stay signed in for up to 12 hours. " + shared,
+                          "You stay signed in for up to 1 hour. " + shared,
+                          "You stay signed in for up to 1 day. " + shared,
                           "", "", "", ""])                                        # a server that does not say (your own machine, an older one) is told nothing of
 
     def test_it_is_on_the_sign_in_card_and_on_both_sign_out_buttons_as_plain_text(self):

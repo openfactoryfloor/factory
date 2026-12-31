@@ -493,7 +493,7 @@ class FromTheApp(unittest.TestCase):
         looking = app.Projects({"example/shop": "t"}, hub=lambda n, t: Hub(archived=True), whoami=lambda: {"login": "bob", "name": None}, deciding=True, room=room)
         self.assertEqual((looking.access("example/shop")["standing"] in room.allowed, looking.access("example/shop")["may"]), (True, ["look"]))
         page = app.PAGE.read_text(encoding="utf-8")
-        self.assertIn('access.archived && access.standing !== "none" ? "this project is archived: nobody can change it"', page)
+        self.assertIn('access.standing === "none" ? "No access" : access.archived ? "Archived" : access.standing === "read" ? "Read only" : ""', page)
 
     def test_what_cannot_be_read_or_found_is_turned_away(self):
         deciding = projects(True)

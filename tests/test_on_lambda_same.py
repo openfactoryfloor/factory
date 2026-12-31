@@ -577,7 +577,7 @@ class HostedListed(Same):
         listing = json.loads(first[4][3])
         self.assertEqual(([one["id"] for one in listing["projects"]], listing["more"]), (["example/shop", "Example/Site"], False))
         self.assertEqual(len({first[n][3] for n in (11, 12, 13, 14)}), 1)          # every no, word for word
-        self.assertIn(b"How to have a project served here", first[-1][3])
+        self.assertIn(b"Add a project", first[-1][3])
 
 
 if __name__ == "__main__":

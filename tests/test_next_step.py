@@ -113,19 +113,17 @@ class Shown(unittest.TestCase):
         self.assertIn('<p id="next" class="next" hidden></p>', PAGE)
         self.assertIn('nextStep();\n}', PAGE)                             # decided once the access is known
 
-    def test_each_step_is_one_sentence_with_one_link_to_a_section_of_the_guide_that_is_there(self):
+    def test_each_step_is_one_short_link_to_a_section_of_the_guide_that_is_there(self):
         self.assertIn('const GUIDE = "https://openfactoryfloor.org/guides/app/#";', STEPS)
         guide = (ROOT / "docs" / "APP.md").read_text(encoding="utf-8")
         anchors = {markup.slug(h) for h in re.findall(r"^#{2,3} (.+)$", guide, re.M)}
-        found = re.findall(r'\[s => .*?, "([a-z-]+)", "([^"]+)", "([^"]+)"\],', STEPS)
+        found = re.findall(r'\[s => .*?, "([a-z-]+)", "([^"]+)"\],', STEPS)
         self.assertEqual([f[0] for f in found], ["name-your-tests", "turn-on-the-automatic-reviewer", "name-what-needs-extra-care", "name-a-release-line"])
-        for anchor, words, after in found:
+        for anchor, words in found:
             self.assertIn(anchor, anchors)
-            sentence = "Next step: " + words + after
-            self.assertEqual(sentence.count("."), 1, sentence)
-            self.assertTrue(sentence.endswith("."), sentence)
+            sentence = "Next step: " + words                                # (0.147.1) the link alone
             self.assertNotIn("the floor", sentence)
-            self.assertLessEqual(len(sentence), 100, sentence)
+            self.assertLessEqual(len(sentence), 45, sentence)
 
     @unittest.skipUnless(NODE, "no node here to run the page's own functions")
     def test_the_starter_files_areas_as_shipped_are_not_counted_and_the_guides_example_is(self):

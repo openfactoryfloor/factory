@@ -306,7 +306,7 @@ class NeverALoop(Wire):
         self.refused("GitHub could not be asked", [OSError("unreachable")], 503, code="the-code")
         self.standings["R"] = "read"
         _, body = self.refused("not open to you", [click.pair("R")], code="the-code")
-        self.assertIn(b"GitHub knows you as @person-R, but does not say you may work on this project", body)
+        self.assertIn(b"You are @person-R on GitHub. You need access to this project on GitHub.", body)
         self.refused("mismatch", status=400, code="the-code")
         self.signins.standing = lambda mine: (_ for _ in ()).throw(OSError("no answer"))
         self.refused("GitHub would not say", [click.pair("U")], 503, code="the-code")
@@ -692,7 +692,7 @@ class SameOnLambda(same.Same):
         first, asked = self.held(make, lambda ask, world: self.conversation(ask, world), hosted=True)
         statuses = self.statuses(first)
         self.assertEqual(statuses, [200, 200, 302, 302, 200, 403, 200, 200, 200, 302])
-        self.assertIn(b"None of the projects you can reach on GitHub is served by this floor, so it is not open to you.", first[5][3])
+        self.assertIn(b"None of your projects is on this floor.", first[5][3])
         self.assertIn(html_of(app.AUTO_SAID).encode(), first[5][3])
         self.assertTrue(any(line.startswith(f"{MARK}=rest;") for line in first[5][2]))
         self.assertEqual((first[6][3], first[7][3]), (same.SERVED, same.SERVED))       # and then NOT bounced again: the page, by a link and typed in

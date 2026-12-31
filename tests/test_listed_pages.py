@@ -405,7 +405,7 @@ class NoneHere(unittest.TestCase):
         self.assertIn('<button id="floors-more" type="button" hidden', page)
         self.assertIn('document.getElementById("floors-more").addEventListener("click", loadMore);', page)
         self.assertIn('if (now === "not_yet")', page)
-        self.assertIn("What is shown is kept.", page)
+        self.assertNotIn("floors = []", page[page.index("async function loadMore()"):page.index("async function startAgain()")])      # what is shown is kept
         # Followed by itself three times at most, then the person is asked (tried in a browser: see the commit).
         self.assertIn("const FOLLOW_ON = 3;", page)
         self.assertEqual(page.count("i < FOLLOW_ON"), 3)

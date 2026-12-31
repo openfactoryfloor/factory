@@ -823,7 +823,7 @@ class Facts(unittest.TestCase):
 
 @unittest.skipUnless(NODE, "no node here to run the page's own functions")
 class Windows(unittest.TestCase):
-    """The windows: the same rows in both drawings, and the factory's words as they were."""
+    """The windows: the same rows in both drawings, in as few words as say it."""
 
     DRIVER = """
     shape = {lines: [{id: "api", feeds: ["api/**"], watch: null}]}; state = null;
@@ -833,26 +833,18 @@ class Windows(unittest.TestCase):
       hopper: WINDOWS.hopper(h, look), agent: WINDOWS.hopper({...h, pick_up: "agent"}, look), prs: WINDOWS.prs(look), bin: WINDOWS.bin(), station: WINDOWS.station(shape.lines[0]), released: WINDOWS.released(shape.lines[0])};
     console.log(JSON.stringify(out));
     """
-    # The factory drawing's windows as 0.91.0 wrote them: what a person is told there stays as it was.
+    # The factory drawing's windows (0.147.1: as few words as say it).
     FACTORY = {
-        "built": [["What it is", "Where a request becomes a change: a person, or their agent, or the factory's builder writes it and opens a pull request."],
-                  ["Sent back", "A change that fails its tests or its review comes round the rework loop to here, and waits below until a new version is pushed."]],
-        "merge": [["What it is", "Where a change that has passed is accepted onto the branch. From here it rides to the line that releases it, or it is done."],
-                  ["Waiting below", "Changes that have passed their tests and their review, and are waiting for a person to merge them. The factory does not merge by itself."],
-                  ["When nothing waits", "A change merged as soon as it passed (by a person, or by GitHub's own auto-merge where the project has switched it on) goes straight through this station and never sits in the bay."]],
-        "done": [["What it is", "A change that was accepted and that no release line carries: a document, a test, a setting. It is finished the moment it is accepted: this station takes it in, ticks it as done, and it carries straight on down the right side into “completed”."],
-                 ["Other accepted work", "Rides past, is turned back along the return belt at the turntable, and goes round to its release line to wait for that line's next release."],
-                 ["The count under it", "The changes the kept history shows needed no release: no release carried them, and every line that was releasing when they were accepted has decided a release since, without them."],
-                 ["“More, release not known”", "Changes no kept release carried, where the history cannot say why: accepted before a line's releases were first on record, or with no release decided since. In the replay they leave by this station too."]],
-        "hopper": [["What it is", "Where requests wait before anybody works on them (the label “idea”)."], ["Who may start work", "Each waits for a person to give the go-ahead (the amber valve)."], ["Also", "A review's leftover points land here."]],
-        "agent": [["What it is", "Where requests wait before anybody works on them (the label “idea”)."], ["Who may start work", "An agent may start on these by itself (the green valve)."], ["Also", "A review's leftover points land here."]],
-        "prs": [["What it is", "The front door for finished work: a change that a person, their agent, or the factory's builder has written and opened as a pull request. It drops onto the belt here."],
-                ["Who may start work", "Nobody has to: the work is already done. The line takes it from here."], ["The number on it", "Pull requests that are open now."]],
-        "bin": [["What it is", "Where work lands when the line could not sort it. Each item waits for a person to decide. What a person put here, a person can take out again; what the factory put here leaves when its cause is dealt with."]],
-        "station": [["Line", "api"], ["What it is", "A step of this line's own. The project decides what happens here."]],
-        "tests": [["What it does", "Runs the project's checks on every change."], ["Must pass", ["tests"]], ["A change that fails", "Goes round the rework loop, back to whoever built it."]],
-        "review": [["What it does", "A reviewer who did not write the change reads it."], ["Automatic reviewer", "Yes. Its pass counts for: code. A higher-risk change still needs a person."],
-                   ["Skipped for", "Changes that touch only: docs/**"], ["Sent back", "Goes round the rework loop."]],
+        "built": [["What it is", "Where changes are written, by people, agents or the builder."], ["Sent back", "Waits below for a new version."]],
+        "merge": [["What it is", "Where a passed change is merged."], ["Merging", "A person merges."]],
+        "done": [["What it is", "Merged changes that need no release."], ["“More, release not known”", "Changes whose release the kept history does not show."]],
+        "hopper": [["What it is", "Requests waiting, labelled “idea”."], ["Starts", "When a person gives the go-ahead"], ["Also", "A review's leftover points."]],
+        "agent": [["What it is", "Requests waiting, labelled “idea”."], ["Starts", "By itself"], ["Also", "A review's leftover points."]],
+        "prs": [["What it is", "Open pull requests."]],
+        "bin": [["What it is", "Set aside until a person decides."]],
+        "station": [["Line", "api"], ["What it is", "One of this line's own steps."]],
+        "tests": [["What it does", "Runs the project's checks."], ["Must pass", ["tests"]], ["If it fails", "Back to whoever built it."]],
+        "review": [["What it does", "Someone who did not write the change reads it."], ["Automatic reviewer", "Yes, for: code. Higher risk needs a person."], ["Skipped for", "Only: docs/**"]],
     }
 
     @classmethod
@@ -868,10 +860,7 @@ class Windows(unittest.TestCase):
             factory, transit = self.got["factory"][name], self.got["transit"][name]
             self.assertEqual(len(factory), len(transit), name)
             for (k1, v1), (k2, v2) in zip(factory, transit):
-                if name == "merge" and k1 == "Waiting below":
-                    self.assertEqual(k2, "Waiting before it")                    # the bay is the factory's picture
-                else:
-                    self.assertEqual(k1, k2, name)
+                self.assertEqual(k1, k2, name)
                 if v1 != v2:                                                    # only the words about the picture differ
                     self.assertTrue(re.search(r"belt|valve|bay|below|station|turntable|right side", v1), (name, k1, v1))
                     self.assertFalse(re.search(r"belt|valve|bay|turntable", v2), (name, k1, v2))

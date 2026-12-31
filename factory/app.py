@@ -135,8 +135,8 @@ SETUP_GUIDE = "https://openfactoryfloor.org/guides/setup/"
 # (tests/test_reach.py keeps it so).
 ROOMS_KEPT = 500                 # listed: the most projects' Rooms (and kept places) one copy keeps in memory at once (OnDemand)
 NOT_SERVED = "None of the projects you can reach on GitHub is served by this floor, so you have been signed out."
-NOT_SERVED_HERE = "None of the projects you can reach on GitHub is served by this floor, so it is not open to you."
-NOT_SERVED_LINK = "How to have a project served here"      # the words of the link FACTORY_NOT_SERVED_LINK names, when it is given
+NOT_SERVED_HERE = "None of your projects is on this floor."
+NOT_SERVED_LINK = "Add a project"      # the words of the link FACTORY_NOT_SERVED_LINK names, when it is given
 MORE = "Show more projects"      # the page's button for the listing's next page (`more`, `next`), a listed floor's alone
 # A listed floor's listing is worked out A PAGE AT A TIME, walking the repositories GitHub says the person can reach,
 # in GitHub's order, from where the last page stopped (Floors.page). One page stops at whichever comes first:
@@ -154,7 +154,7 @@ FLOORS_KEPT = 200                # listed: a person's floors kept at most, the l
 CURSOR = re.compile(r"([1-9][0-9]{0,3})\.([0-9a-f]{12})")      # `next`: where the next page starts, and which list it is a place in (Floors._position)
 BAD_CURSOR = "That is not a place in the list of your projects. Ask for the list again from the start."
 STALE_CURSOR = "The list of repositories you can reach on GitHub has changed since that page. Ask for the list again from the start."
-NOT_YET = "This floor looked through as many of the repositories you can reach on GitHub as it can while you sign in, and none of them is a project it serves that is open to you. Nothing was signed in."
+NOT_YET = "None of your projects was found on this floor. Nothing was signed in."
 
 
 SHARED = ipaddress.ip_network("100.64.0.0/10")
@@ -2505,7 +2505,7 @@ AUTO_OUT = RENEWED_SECONDS       # "out": signed out here: for as long as a sign
 AUTO_MOST = 2                    # sign-ins begun by themselves for one caller in ten minutes; each counts within the caller's Callers allowance too
 AUTO_HOUSE = 150                 # one is begun only while fewer than this many of the MAX_SESSIONS places are taken, and it never puts anybody out
 AUTO_BUSY = "This floor begins no sign-in by itself while it is this busy."      # (never shown: the person is given the page with its button)
-AUTO_SAID = "This floor takes people to GitHub to sign in as soon as they arrive. It will not take this browser there by itself again for twelve hours: to sign in now, press “Try again”."
+AUTO_SAID = "To sign in now, press “Try again”."
 NOT_A_VISIT = ("Sec-Purpose", "Purpose", "X-Purpose", "X-Moz")      # a browser fetching ahead (prefetch, prerender) says so in one of these
 
 
@@ -3411,14 +3411,14 @@ def handler(projects: Projects | None, page: bytes, signins: SignIns | None = No
                 # A listed floor: GitHub knows them, and none of the projects they can reach is served here (or GitHub
                 # lets them in to none of those that are). Its words never say GitHub refused them: it may not have.
                 return self._said(403, "This factory is not open to you",
-                                  [f"GitHub knows you{' as @' + name if name else ''}. {NOT_SERVED_HERE}",
-                                   "Nothing was signed in. To come in as somebody else, change accounts on github.com first.", *paused],
+                                  [f"{'You are @' + name + ' on GitHub. ' if name else ''}{NOT_SERVED_HERE}",
+                                   "Nothing was signed in. To switch account, do it on github.com first.", *paused],
                                   (((not_served, NOT_SERVED_LINK),) if not_served else ()) + AGAIN, more=gone)
             if how == "not_allowed":
                 several = len(every_one(signins.serving)) > 1      # A WALK (how many): a listed floor says this another way, above
                 return self._said(403, "This factory is not open to you",
-                                  [f"GitHub knows you{' as @' + name if name else ''}, but does not say you may work on {'any project here' if several else 'this project'}, so this factory is not open to you.",
-                                   "Nothing was signed in. Ask whoever runs the project for access. To come in as somebody else, change accounts on github.com first.", *paused], more=gone)
+                                  [f"{'You are @' + name + ' on GitHub. ' if name else ''}You need access to {'a project here' if several else 'this project'} on GitHub.",
+                                   "Nothing was signed in. To switch account, do it on github.com first.", *paused], more=gone)
             code, title, words = SIGN_IN_SAID.get(how, SIGN_IN_SAID["expired"])
             return self._said(code, title, [*words, *paused], more=gone)
 

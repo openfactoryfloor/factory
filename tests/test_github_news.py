@@ -384,7 +384,7 @@ class OnlyWhereItSays(unittest.TestCase):
             ("copied.py", "__init__", "feed"), ("copied.py", "write", "feed"),      # (`write`: only whether there is one, for how long the copy is kept)
             ("copied.py", "fed", "feed"), ("copied.py", "against", "feed"), ("copied.py", "against", "against"),
             ("shared.py", "page_reading", "fed"), ("shared.py", "page_reading", "against"),             # the page's reading: what there is, and the line for the log
-            # (0.160.2, `on`) What the page is drawn with before GitHub is asked, and what GitHub is then asked: the page's reading, and nothing else.
+            # (0.160.5, `on`) What the page is drawn with before GitHub is asked, and what GitHub is then asked: the page's reading, and nothing else.
             ("shared.py", "page_reading", "draw"), ("shared.py", "page_reading", "shown"), ("shared.py", "page_reading", "asks"), ("shared.py", "page_reading", "dropped"), ("shared.py", "page_reading", "young"),
             ("copied.py", "ask_again", "asks"), ("copied.py", "_request", "asks"), ("builder.py", "with_failed_output", "shown"),      # (others of the same names: Touched.asks, and what a check printed)
             ("shared.py", "__init__", "compare"), ("shared.py", "page_reading", "compare"), ("shared.py", "_run_job", "compare")})      # which is written once the reading is done

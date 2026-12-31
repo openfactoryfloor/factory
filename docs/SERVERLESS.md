@@ -1149,7 +1149,7 @@ The list of fields is `FIELDS` in `factory/copied.py`; an answer not on it is no
 
 ## The feed
 
-From 0.159.2 (0.159.3 for the function that takes the deliveries), and off unless it is turned on. With `shadow` nothing is shown from it. With [`on`](#on) (0.160.2) the page is drawn from it first. For a floor [told by GitHub](#told-by-github) that keeps [the stored copy](#the-stored-copy). The function that takes GitHub's deliveries keeps, of each, the few fields the page is drawn from. Each reading then compares them with what GitHub answers, and writes one line in the floor's log. That shows whether a page could be drawn from them. **It has not been run against a real GitHub or a real AWS yet.**
+From 0.159.2 (0.159.3 for the function that takes the deliveries), and off unless it is turned on. With `shadow` nothing is shown from it. With [`on`](#on) (0.160.5) the page is drawn from it first. For a floor [told by GitHub](#told-by-github) that keeps [the stored copy](#the-stored-copy). The function that takes GitHub's deliveries keeps, of each, the few fields the page is drawn from. Each reading then compares them with what GitHub answers, and writes one line in the floor's log. That shows whether a page could be drawn from them. **It has not been run against a real GitHub or a real AWS yet.**
 
 **What the function may keep.** The part that hears from GitHub may now store titles, labels, states and usernames from GitHub's messages, and the page may show them without asking GitHub first; it still never stores descriptions, comments, code or e-mail addresses, and nothing is ever decided from what it stores. (Only with `on` does the page show them.) It may store branch names and a fork's repository name as well. With them go what a row needs to be used: numbers, times, commit ids, links, account numbers, and the factory's own marks. The list is `FORMS` in `factory/feed.py`.
 
@@ -1197,11 +1197,11 @@ The last makes the table, gives the floor's role and the function's leave to get
 |---|---|
 | `whole`, `part` | Whether that reading asked GitHub everything |
 | `told`, `rows`, `missed` | The deliveries since the last reading, how many rows they left, and whether any may be missing: past a limit, or (from 0.160.0) the feed was made anew |
-| `same`, `different` | What the feed says as GitHub does, and what it does not, or lost. **`different` should be 0**: each needs a cause |
+| `same`, `different` | What the feed says as GitHub does, and what it does not, or lost. **`different` should be 0**: each needs a cause. From 0.160.2 `different runs 123456`, after `better`, names each by GitHub's number for it, 30 at most. A list in another order, and a branch, have none |
 | `asked` | What would not have been shown until GitHub had answered |
 | `later` | What changed on GitHub again before the reading, after the last delivery about it |
 | `behind` | From 0.160.0: GitHub's answer was older than its own delivery, by GitHub's own times. What its answer does not list has no time, and is `different`. `behind 104, 107`, after `better`, gives GitHub's numbers for them. The same number in two readings more than a minute apart needs a cause: the script below lists those |
-| `untold` | What changed with no delivery to say so |
+| `untold` | What changed with no delivery to say so. From 0.160.3 also what GitHub says otherwise with no later time, where the feed changed nothing and no delivery told of the thing. GitHub does that by itself: it takes a merged change off its runs |
 | `better` | What would have looked better than GitHub says. **This must be 0** |
 | `saw` | From 0.160.0: what the reading shows to have happened, in the fixed words of `SAW` in `factory/feed.py`. Left out when there is nothing |
 
@@ -1228,7 +1228,7 @@ GitHub's list is under "Advanced" in the App's settings. A person reads it there
 
 ### On
 
-From 0.160.2. **Refused until a shadow has shown enough**, and only for a floor where every account on the list is its owner's own. **It has not been run against a real GitHub or a real AWS yet.**
+From 0.160.5. **Refused until a shadow has shown enough**, and only for a floor where every account on the list is its owner's own. **It has not been run against a real GitHub or a real AWS yet.**
 
 **What it does.** A delivery starts a reading, as before. That reading first draws the page from the stored copy and what the deliveries said, asking GitHub nothing but the factory file, and everybody is shown it, people and [their agents](YOUR_AGENTS.md) alike, as still being updated. Then it asks GitHub, and shows the page again.
 

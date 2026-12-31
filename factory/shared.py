@@ -97,6 +97,7 @@ PROGRESS_STALE = 40              # progress written longer ago than this is said
 PROGRESS_MOST = 30               # writes of it at most, for one reading
 MARKED_SECONDS = 15              # a reading that a delivery has come since is still handed out this long after it was made: a burst of deliveries is one reading, not one each
 COPIED_SECONDS = 5               # the same, on a floor that keeps the stored copy (copied.py), where a reading asks only what moved
+PAID_AHEAD = 1800                # seconds of the readings' share of the allowance that may be used ahead of time through the stored copy (`Projects._kept_for`): a tenth of an hour's allowance
 OFTEN_EVERY, OFTEN_READING = 0.9, 0.3      # app.VERSION_EVERY where a page may ask often (--check-often): just under the page's own second (AUTO_AT_IT) and its soonest ask again (AUTO_SOON)
 SETTLE = 2                       # a reading, or GitHub's yes, from less than this after a delivery's mark counts as from before it: GitHub's answers can run
                                  # a moment behind its deliveries, and two machines' clocks differ a little
@@ -1550,6 +1551,7 @@ class Room(app.Room):
         self.kept_as = kept_as or project
         self.key, self.kick, self.woke = "room/" + self.kept_as, (lambda: None), threading.Event()
         self.say, self.told = say or (lambda text: None), None      # the server's log, and what was last said there (`tell`)
+        self.unwritten = False       # the last try at writing the stored copy failed (said in the log once)
         self.copies = None           # copied.Copies, on a floor that keeps the stored copy (0.155.0)
         self.news = None             # news.News, on a floor that GitHub's deliveries are marked for (0.146.0)
         self.later = False           # True: nothing is read from GitHub inside a request. Every reading, the first and "Read again" too, is left as a job
@@ -1801,8 +1803,18 @@ class Projects(app.Projects):
             return max(app.KEPT_SECONDS, usual)
         # What the last reading cost: this person's own, or else what everybody's newest cost whoever made it (a copy that
         # has just started holds none of GitHub's earlier answers, and pays for a whole reading). Never slower than untold.
-        cost = self._last_cost(project, report) or (self.room.glance().get("newest") or {}).get("cost")
-        return min(usual, max(MARKED_SECONDS if self.room.copies is None else COPIED_SECONDS, app.afforded(cost)))
+        said = self.room.glance()
+        newest, until = said.get("newest") or {}, said.get("paid_until")
+        wait = app.afforded(self._last_cost(project, report) or newest.get("cost"))
+        if self.room.copies is None:
+            return min(usual, max(MARKED_SECONDS, wait))
+        # Through the stored copy most readings cost next to nothing and one in a while is dear, so it is what they have all
+        # cost that counts, and not the last alone: `paid_until` is when the share will have made up for every one of them,
+        # and a delivery is held back only while that is more than PAID_AHEAD away. So an hour's readings use the share, and
+        # at most a tenth of the allowance and one reading more. (Counted, as `wait` is, from when the last one ended.)
+        if self.standing in ("admin", "write") and type(until) in (int, float):
+            wait = until - PAID_AHEAD - newest.get("at", self.room.clock())
+        return min(usual, max(COPIED_SECONDS, wait))
 
     def version(self, project: str) -> dict:
         said = super().version(project)
@@ -1866,7 +1878,8 @@ class Projects(app.Projects):
             return report
         everybodys = self.standing in ("admin", "write")
         began = room.clock()
-        gather = (lambda *a, **k: app.status.gather(app.kept.Reading(self.hubs[project]), *a, **k)) if room.copies is None or not everybodys else self._through_the_copy(project)
+        through = room.copies is not None and everybodys
+        gather = self._through_the_copy(project) if through else lambda *a, **k: app.status.gather(app.kept.Reading(self.hubs[project]), *a, **k)
         report = self._ask(project, "report", work)
         tag = room.history.save()
         held = self.kept.get((project, "report"))
@@ -1874,11 +1887,14 @@ class Projects(app.Projects):
             at = self._wall(held[0])
 
             def share(said):                             # not when somebody decided something after it began: the reading that decision started is coming
+                if through:                              # (it was paid for, whatever becomes of it)
+                    before, now = said.get("paid_until"), room.clock()
+                    said = {**said, "paid_until": max(now, before if type(before) in (int, float) else 0) + app.afforded(report.get("github"))}
                 if said.get("decided") is not None and began < said["decided"]:
-                    return None
+                    return said if through else None
                 was = said.get("newest")
                 if isinstance(was, dict) and later_of(report, was) is not report:      # a later reading is everybody's already: an earlier one that ended after it does not take its place
-                    return {**said, "history": tag} if said.get("history") != tag else None
+                    return {**said, "history": tag} if said.get("history") != tag or through else None
                 return {**said, "history": tag, "newest": {"began": began, "at": at, "as_of": report.get("as_of"), "tag": tag, **({"serial": report["serial"]} if "serial" in report else {}),
                                                            **({"cost": report.get("github")} if room.news is not None else {})}}
             quietly(lambda: room.alter(share))
@@ -1901,11 +1917,13 @@ class Projects(app.Projects):
             hub.start_counting()
             held, whole, at = room.copies.read(self, project)
             reading = copied.Reading(hub, held)
-            part, late = copied.due(now, whole, at)
+            came = room.news.of(self.repository[0])[0] if room.news is not None else None
+            part, late = copied.due(now, whole, at, came is not None and came > at - SETTLE)
             part = bool(held) and part and (room.glance().get("whole_asked") or 0) < at
             try:
                 if part:
-                    reading.look(now, room.news.numbers_since(self.repository[0], at - copied.LATE) if room.news is not None and not late else None)
+                    told = [room.news.numbers_since(self.repository[0], at - ago) if room.news is not None and not late else None for ago in (copied.LATE, copied.SETTLING)]
+                    reading.look(now, *told)
                 else:
                     reading.look_whole()
                 report = app.status.gather(reading, cfg, *a, **k)
@@ -1917,7 +1935,13 @@ class Projects(app.Projects):
                         was[0], was[1] = was[0] + paid, was[1] + free
             answers = reading.next_copy()
             if not part or late or answers != held:
-                quietly(lambda: room.copies.write(self, project, answers, whole if part else now, now))
+                try:
+                    room.copies.write(self, project, answers, whole if part else now, now)
+                    room.unwritten = False
+                except Exception as e:  # noqa: BLE001  (this reading stands; the next asks everything again)
+                    if not room.unwritten:
+                        room.say(f"The stored copy of {project} could not be written ({type(e).__name__}): until it can, a reading asks GitHub more than it need.")
+                    room.unwritten = True
             return report
         return page_reading
 

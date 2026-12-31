@@ -8,6 +8,7 @@ import json
 import os
 import pathlib
 import re
+import subprocess
 import unittest
 from unittest import mock
 
@@ -2453,6 +2454,186 @@ class ServingTheRecords(unittest.TestCase):
                 self.assertIn('"FACTORY_NOT_SERVED_LINK": "https://example.com/served/"', whole)
 
 
+class MovingAFloorToTheRecordsAndBack(unittest.TestCase):
+    MOVE, BACK = ("update", "shop", "--projects", "store"), ("update", "shop", "--projects", "list", "--repo", "example/shop")
+    TWO = {"GITHUB_REPOSITORIES": "example/Shop,example/till"}
+
+    def floor(self, version="0.146.1", **env):
+        return Cloud(images=STORED_IMAGES).function(version=version, **{"FACTORY_DECIDE": "1", "FACTORY_SIGN_IN_SECRET_FROM": SECRET, "FACTORY_ACCOUNT": "https://account.example.com/setup", **env})
+
+    def silent(self, cloud, said, before):
+        """No setting's value is said but the address, the projects and where things are kept."""
+        for name, value in before.items():
+            if name not in ("FACTORY_HOSTED", "GITHUB_REPOSITORY", "GITHUB_REPOSITORIES", "FACTORY_DECIDE", "FACTORY_KEEP", "FACTORY_STORE", "FACTORY_PROJECTS"):
+                self.assertNotIn(value, said, name)
+
+    def test_the_move_is_one_change_of_the_settings_and_the_way_back_puts_them_as_they_were(self):
+        for given in ({}, self.TWO):
+            cloud = self.floor(**given)
+            before, roles = dict(env_of(cloud)), json.dumps(cloud.roles)
+            code, said = run(cloud, *self.MOVE, "--records-checked")
+            self.assertEqual((code, did(cloud)), (0, ["lambda update-function-configuration"]), said)
+            self.assertEqual(env_of(cloud), {**{k: v for k, v in before.items() if not k.startswith("GITHUB_")}, "FACTORY_PROJECTS": "store"})
+            self.silent(cloud, said, before)
+            self.assertEqual(run(cloud, *self.MOVE, "--records-checked")[0], 0)      # again: harmless
+            self.assertEqual(len(cloud.did), 1)
+            back = said.split(" Back: ")[1].split()      # the very words it gives for the way back
+            for more in (("--plan",), ()):
+                code, said = run(cloud, *back, *more)
+                self.assertIn("Every project named is served, and may be decided on where the floor decides, whatever its record says.", said)
+            self.assertEqual((code, len(cloud.did), env_of(cloud), json.dumps(cloud.roles)), (0, 2, before, roles), said)
+            self.silent(cloud, said, before)
+            self.assertEqual(run(cloud, *back)[0], 0)
+            self.assertEqual(len(cloud.did), 2)
+
+    def test_without_the_flag_it_is_refused_and_says_how(self):
+        cloud = self.floor()
+        before = cloud.state()
+        code, said = run(cloud, *self.MOVE)
+        self.assertEqual((code, cloud.did, cloud.state()), (2, [], before))
+        self.assertIn("--projects store --plan", said)
+        self.assertIn("--records-checked", said)
+
+    def test_the_plan_changes_nothing_and_its_commands_run_as_printed(self):
+        for given, repos, olds in (({}, ["example/shop"], ["example__shop."]), (self.TWO, ["example/Shop", "example/till"], ["example/shop/", "example/till/"])):
+            for decide in ("1", None):
+                cloud = self.floor(**given)
+                if decide is None:
+                    del env_of(cloud)["FACTORY_DECIDE"]
+                for back in (False, True):
+                    if back:
+                        run(cloud, *self.MOVE, "--records-checked")
+                    before, since = dict(env_of(cloud)), len(cloud.did)
+                    code, said = run(cloud, "update", "shop", "--projects", *(["list", *(w for r in repos for w in ("--repo", r))] if back else ["store"]), "--plan")
+                    self.assertEqual((code, len(cloud.did), env_of(cloud)), (0, since, before), said)
+                    self.silent(cloud, said, before)
+                    lines = [line.strip() for line in said.splitlines() if line.startswith("   ")]
+                    self.assertEqual(lines[0], f"export AWS_REGION={REGION}")
+                    script = "gh() { echo 42; }; aws() { echo aws \"$@\"; }; served() { echo served \"$@\"; }\n" + "\n".join(lines).replace(".venv/bin/python", "served")
+                    ran = subprocess.run(["bash", "-c", script], capture_output=True, text=True, check=True).stdout.splitlines()
+                    wanted = []
+                    for repo, old in zip(repos, olds):
+                        start = f"served -m factory.served --store dynamodb://{TABLE} --hosted {HERE}"
+                        if not back:
+                            wanted += [f"{start} put {repo} --repo 42 --show always" + (" --decide" if decide else ""), f"{start} show {repo}"]
+                        for file in ("history.json", "cost.json"):
+                            pair = [f"s3://{BUCKET}/shop/{old}{file}", f"s3://{BUCKET}/shop/{repo.lower()}/42/{file}"]
+                            wanted.append("aws s3 cp " + " ".join(reversed(pair) if back else pair))
+                    self.assertEqual(ran, wanted)
+
+    def test_a_number_that_cannot_be_had_runs_nothing_more(self):
+        said = run(self.floor(), *self.MOVE, "--plan")[1]
+        lines = [line.strip() for line in said.splitlines() if line.startswith("   n=")]
+        ran = subprocess.run(["bash", "-c", "gh() { echo no; return 1; }; aws() { echo aws; }\n" + "\n".join(lines).replace(".venv/bin/python", "echo") + "\ntrue"], capture_output=True, text=True, check=True)
+        self.assertEqual((len(lines), ran.stdout), (2, ""))
+
+    def test_the_paths_are_the_ones_the_app_keeps_things_under(self):
+        from factory import keep
+        self.assertEqual(tool.kept_paths("shop", ["example/Shop"], "example/Shop")[0], "shop/" + keep.name_for("example/Shop"))
+        with mock.patch.dict(os.environ, {"AWS_REGION": REGION}):
+            place = keep.under(keep.keeper(f"s3://{BUCKET}/shop"), "example/Shop")
+        self.assertEqual(tool.kept_paths("shop", ["example/Shop", "example/till"], "example/Shop")[0], f"{place.prefix}/{keep.SHARED_NAME}")
+
+    def test_a_floor_without_what_the_records_need_is_left_alone(self):
+        def without(name):
+            return lambda cloud: env_of(cloud).pop(name)
+
+        def role(change):
+            return lambda cloud: change(cloud.roles[ROLE])
+        for change, words in ((without("FACTORY_HOSTED"), "has no FACTORY_HOSTED"), (without("FACTORY_SIGN_IN"), "has no FACTORY_SIGN_IN"), (without("FACTORY_STORE"), "has no FACTORY_STORE"),
+                              (without("FACTORY_KEEP"), "has no FACTORY_KEEP"), (without("FACTORY_SESSIONS_KEY"), "has no FACTORY_SESSIONS_KEY"), (without("GITHUB_REPOSITORY"), "names no project"),
+                              (lambda c: env_of(c).update(FACTORY_KEEP="s3://elsewhere/shop"), "not as this tool gives it"), (lambda c: env_of(c).update(FACTORY_STORE="dynamodb://other"), "not as this tool gives it"),
+                              (lambda c: env_of(c).update(BY_HAND="hidden-value"), "BY_HAND"), (role(lambda r: r["inline"].pop("share-own-table")), "role is not the one"),
+                              (role(lambda r: r["inline"].pop("keep-own-folder")), "role is not the one"), (lambda c: c.roles.clear(), "role is not the one"),
+                              (lambda c: c.functions[FN]["Configuration"].update(LastUpdateStatus="InProgress"), "Try again when it is ready")):
+            for more in ("--plan", "--records-checked"):
+                cloud = self.floor()
+                change(cloud)
+                before = cloud.state()
+                code, said = run(cloud, *self.MOVE, more)
+                self.assertEqual((code, cloud.did, cloud.state()), (2, [], before), words)
+                self.assertIn(words, said)
+                self.assertNotIn("hidden-value", said)
+        code, said = run(self.floor(version="0.98.0"), *self.MOVE, "--records-checked")
+        self.assertEqual(code, 2)
+        self.assertIn("0.99.0", said)
+
+    def test_an_address_a_role_or_a_project_that_is_not_plainly_the_floors_own_is_refused_and_never_printed(self):
+        odd = "example/shop;echo${IFS}odd"
+        for change, words in ((lambda c: env_of(c).update(FACTORY_HOSTED="https://floor.example.com:8443/odd"), "address, store or kept place is not"),
+                              (lambda c: env_of(c).update(FACTORY_HOSTED="https://floor.example.com/$(odd)"), "address, store or kept place is not"),
+                              (lambda c: c.functions[FN]["Configuration"].update(Role=f"arn:aws:iam::{ACCOUNT}:role/factory-floor-till-lambda"), "role is not the one this tool makes (factory-floor-shop-lambda)"),
+                              (lambda c: env_of(c).update(GITHUB_REPOSITORY=odd), "--repo is OWNER/REPO")):
+            for more in ("--plan", "--records-checked"):
+                cloud = self.floor()
+                change(cloud)
+                before = cloud.state()
+                code, said = run(cloud, *self.MOVE, more)
+                self.assertEqual((code, cloud.did, cloud.state()), (2, [], before), words)
+                self.assertIn(words, said)
+                self.assertNotIn("odd", said)
+        cloud = stored(Cloud(images=STORED_IMAGES))      # and a project given for the way back
+        for more in ((), ("--plan",)):
+            code, said = run(cloud, *self.BACK[:4], "--repo", odd, *more)
+            self.assertEqual((code, cloud.did), (2, []))
+            self.assertIn("--repo is OWNER/REPO", said)
+            self.assertNotIn("odd", said)
+
+    def test_it_is_held_to_the_apis_own_route_as_every_update_is(self):
+        for version, code_wanted in (("0.146.1", 2), ("0.147.0", 0)):
+            cloud = Cloud(images=(f"{version}-lambda",))
+            self.assertEqual(run(cloud, "create", "shop", "--repo", "example/shop", "--client-id", "Iv23abcdefgh", "--version", version, "--address", ADDRESS, "--zone", ZONE)[0], 0)
+            next(iter(cloud.apis.values()))["routes"].append({"RouteKey": tool.VERSION_ROUTE, "Target": "integrations/int1"})
+            since = len(cloud.did)
+            for argv in ((*self.MOVE, "--plan"), (*self.MOVE, "--records-checked"), (*self.BACK, "--plan"), self.BACK):
+                code, said = run(cloud, *argv)
+                self.assertEqual(code, code_wanted, said)
+                if code_wanted:
+                    self.assertIn("open pages would stop updating", said)
+            self.assertEqual(did(cloud, since), [] if code_wanted else ["lambda update-function-configuration"] * 2)
+
+    def test_it_goes_by_itself_for_one_floor(self):
+        for argv, words in (((*self.MOVE, "--all"), "not both"), (("update", "--all", "--projects", "store"), "--projects moves one floor"),
+                            (("update", "shop", "till", "--projects", "store"), "--projects moves one floor"), ((*self.MOVE, "--github-news", "on"), "--projects goes by itself"),
+                            ((*self.MOVE, "--check-often", "on"), "--projects goes by itself"), ((*self.BACK, "--check-often", "off"), "--projects goes by itself"),
+                            ((*self.BACK, "--version", "0.147.0"), "--projects goes by itself")):
+            cloud = self.floor()
+            code, said = run(cloud, *argv)
+            self.assertEqual((code, cloud.asked), (2, []), argv)      # before AWS is asked anything
+            self.assertIn(words, said)
+        for argv in ((*self.MOVE, "--decide", "on"), (*self.MOVE, "--app-slug", ""), (*self.MOVE, "--all"), ("update", "--all", "--projects", "store"), ("update", "shop", "till", "--projects", "store"),
+                     self.BACK[:4], (*self.BACK, "--records-checked"), ("update", "shop", "--plan", "--decide", "on"), ("update", "shop", "--records-checked"), ("update", "nosuch", "--projects", "store")):
+            cloud = self.floor()
+            self.assertEqual((run(cloud, *argv)[0], cloud.did), (2, []), argv)
+        cloud = self.floor()                             # --projects list is not a way to change a list
+        self.assertEqual((run(cloud, *self.BACK[:4], "--repo", "example/till")[0], cloud.did), (2, []))
+
+    def test_back_on_a_list_it_loses_what_only_the_records_have(self):
+        cloud = stored(Cloud(images=STORED_IMAGES), version="0.146.1", FACTORY_NOT_SERVED_LINK="https://example.com/served/", FACTORY_GITHUB_NEWS="dynamodb://factory-floor-shop-inbox", FACTORY_CHECK_OFTEN="1")
+        cloud.roles[ROLE]["inline"]["read-github-news"] = {}
+        code, said = run(cloud, *self.BACK)
+        self.assertEqual((code, did(cloud)), (0, ["lambda update-function-configuration", "iam delete-role-policy"]), said)
+        self.assertFalse({"FACTORY_PROJECTS", "FACTORY_NOT_SERVED_LINK", "FACTORY_GITHUB_NEWS", "FACTORY_CHECK_OFTEN"} & set(env_of(cloud)))
+        self.assertNotIn("read-github-news", cloud.roles[ROLE]["inline"])
+        self.assertIn("loses FACTORY_NOT_SERVED_LINK, FACTORY_GITHUB_NEWS, FACTORY_CHECK_OFTEN", said)
+        self.assertNotIn("https://example.com/served/", said)
+
+    def test_a_failure_does_not_repeat_what_aws_said(self):
+        cloud, before = self.floor(), None
+
+        def failing(cmd, **more):
+            if cmd[1:3] == ["lambda", "update-function-configuration"]:
+                return Done(code=254, err="An error occurred (ResourceConflictException) when calling it: " + cmd[cmd.index("--environment") + 1])
+            return cloud(cmd, **more)
+        before, err, said = dict(env_of(cloud)), io.StringIO(), []
+        with contextlib.redirect_stderr(err), mock.patch.dict(os.environ, {"AWS_REGION": REGION}):
+            code = tool.main([*self.MOVE, "--records-checked"], tool.Aws(run=failing, say=said.append, sleep=lambda s: None))
+        self.assertEqual((code, env_of(cloud), said), (2, before, []))
+        self.assertIn("ResourceConflictException", err.getvalue())
+        self.silent(cloud, err.getvalue(), before)
+        self.assertNotIn(before["FACTORY_KEEP"], err.getvalue())
+
+
 class UpdatingAFloorServingTheRecords(unittest.TestCase):
     def test_repo_is_refused_before_anything_is_changed_and_says_why_and_what_to_do(self):
         for more in ((), ("--decide", "on", "--version", "0.100.0")):
@@ -2462,16 +2643,10 @@ class UpdatingAFloorServingTheRecords(unittest.TestCase):
             self.assertEqual((code, cloud.did, cloud.state()), (2, [], before), more)
             for words in ("shop serves the projects kept as records in its store (FACTORY_PROJECTS), so it is given no projects at start: --repo would put repositories beside that setting, "
                           "and the floor would refuse to start. Nothing was changed.", ".venv/bin/python -m factory.served put|remove OWNER/REPO",
-                          "a new floor, by another name, made with --repo, is the way"):
+                          "give --projects list with --repo"):
                 self.assertIn(words, said)
 
-    def test_projects_store_is_refused_on_a_floor_given_its_projects_and_is_nothing_to_change_on_one_that_serves_the_records(self):
-        cloud = Cloud(images=STORED_IMAGES).function(version="0.99.0")
-        before = cloud.state()
-        code, said = run(cloud, "update", "shop", "--projects", "store")
-        self.assertEqual((code, cloud.did, cloud.state()), (2, [], before))
-        self.assertIn("shop serves the projects it was given (example/shop). Nothing was changed: this tool does not change a floor from serving the projects given with --repo "
-                      "to serving the projects kept as records in its store, or back, in this version. A new floor, by another name, made with --projects store, is the way.", said)
+    def test_projects_store_is_nothing_to_change_on_a_floor_that_serves_the_records(self):
         cloud = stored(Cloud(images=STORED_IMAGES))
         code, said = run(cloud, "update", "shop", "--projects", "store")
         self.assertEqual((code, cloud.did), (0, []))

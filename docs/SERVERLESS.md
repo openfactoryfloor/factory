@@ -1098,9 +1098,9 @@ From 0.151.0, and off unless `FACTORY_ROLES` is set. For a floor [serving the re
 
 **What is kept:** the answer, in one copy's memory, for that person's session alone: five minutes, or five seconds for "could not be checked". Signing out drops it.
 
-**What the floor's role in AWS needs:** `dynamodb:GetItem` on the service's table, for names beginning `signup|roleson/` alone, and `lambda:InvokeFunction` on that one function.
+**What the floor's role in AWS needs:** `dynamodb:GetItem` on the service's table, for names beginning `signup|roleson/` alone. **It needs no permission of its own to call the function:** the function's own permission, which the account service gives and takes away, names this floor's role. That this is enough by itself is unproven until a real run.
 
-**Turning it on** (from 0.152.0), once the account service has its function for roles:
+**Turning it on** (from 0.154.0), once the account service has its function for roles:
 
 ```bash
 python3 hosting/aws_serverless.py update shop --roles on --service SERVICE
@@ -1111,7 +1111,7 @@ python3 hosting/aws_serverless.py update shop --roles on --service SERVICE
 - the service says it adds projects to this floor (`FLOOR_STORE`), and that its own table is `SERVICE` (`OWN_STORE`);
 - the function `SERVICE-roles` reads that same table, and lets this floor's role, and nothing else, call it.
 
-It then gives the floor's role those two permissions, as one policy (`ask-for-roles`), and sets `FACTORY_ROLES`. So a wrong name is refused. One put in the setting by hand reads as "could not be checked", never as "off", because the role may read no other service's table.
+It then gives the floor's role the leave to read the marks (the policy `read-role-marks`), and sets `FACTORY_ROLES`. So a wrong name is refused. One put in the setting by hand reads as "could not be checked", never as "off", because the role may read no other service's table.
 
 **Turning it off:** `update shop --roles off`. The setting goes first, then the policy. `list` shows which floors ask. A floor that asks does not go back to a version before 0.151.0 until it is off.
 

@@ -188,9 +188,10 @@ NEWS_SINCE = "0.146.0"
 OFTEN_SINCE = "0.147.0"
 VERSION_ROUTE = "GET /api/v1/projects/{owner}/{repo}/version"      # as factory/on_lambda.py names it
 NEWS_LEAVE = "read-github-news"                  # a leave a floor's role may carry that `create` does not give (LEAVES)
-# ROLES (`update NAME --roles on --service SERVICE | --roles off`, from 0.152.0: docs/SERVERLESS.md, "Roles"). The floor is
+# ROLES (`update NAME --roles on --service SERVICE | --roles off`, from 0.154.0: docs/SERVERLESS.md, "Roles"). The floor is
 # told the account service's function for roles (factory/roles.py), and its role gets one leave more: to read that
-# service's marks, and to call that one function. A WRONG NAME WOULD READ AS "OFF" FOR EVERYBODY (another table has no
+# service's marks. THE LEAVE TO CALL THE FUNCTION IS NOT GIVEN HERE: it is the function's own permission, which the
+# account service's tool gives and takes away, so that there is one such leave and not two. A WRONG NAME WOULD READ AS "OFF" FOR EVERYBODY (another table has no
 # marks in it), so none is taken on trust: the service's own function, which writes the marks, must say it adds to THIS
 # floor and which table is its own; the function for roles must read that same table, and let this floor's role, and
 # nothing else, call it (`roles_fits`). The leave names that one table: a name put in the setting by hand is refused by
@@ -198,7 +199,7 @@ NEWS_LEAVE = "read-github-news"                  # a leave a floor's role may ca
 ROLES, ROLES_SINCE = "FACTORY_ROLES", "0.151.0"
 SERVICE = re.compile(r"[A-Za-z0-9_-]{3,58}")     # what factory/roles.py FUNCTION takes before "-roles" (tests keep the two in step)
 MARKS = "signup|roleson/"                        # how a mark's name begins in the service's table (factory/roles.py SPACE, Roles.ask)
-ROLES_LEAVE = "ask-for-roles"                    # as NEWS_LEAVE: `create` does not give it
+ROLES_LEAVE = "read-role-marks"                  # as NEWS_LEAVE: `create` does not give it
 # THE REPOSITORIES LISTING'S TWO LINKS (`update NAME --app-slug SLUG` / `--account ADDRESS`, from 0.144.0: docs/APP.md,
 # "Every repository you can reach"). The GitHub App's slug, for GitHub's page to install it on another account; and an
 # account service's setup page, where "Set it up" hands over. Each held to the app's own form (`slug_fits`,
@@ -440,12 +441,12 @@ def roles_fits(aws: Aws, one: dict, version: str, service, account: str, region:
 
 
 def roles_policy(account: str, region: str, service: str) -> dict:
-    """The two things a floor with roles may do, and nothing more: read a mark, by its name, in the service's table
-    (`dynamodb:LeadingKeys`, as `writer_policy` says), and call the service's one function for roles."""
+    """All that a floor with roles is given: to read a mark, by its name, in the service's table
+    (`dynamodb:LeadingKeys`, as `writer_policy` says). Not to call the function for roles: that is the function's own
+    permission, which `roles_fits` reads."""
     return {"Version": "2012-10-17", "Statement": [
         {"Sid": "ReadRoleMarks", "Effect": "Allow", "Action": "dynamodb:GetItem", "Resource": f"arn:aws:dynamodb:{region}:{account}:table/{service}",
-         "Condition": {"ForAllValues:StringLike": {"dynamodb:LeadingKeys": [MARKS + "*"]}, "Null": {"dynamodb:LeadingKeys": "false"}}},
-        {"Sid": "AskForRoles", "Effect": "Allow", "Action": "lambda:InvokeFunction", "Resource": f"arn:aws:lambda:{region}:{account}:function:{service}-roles"}]}
+         "Condition": {"ForAllValues:StringLike": {"dynamodb:LeadingKeys": [MARKS + "*"]}, "Null": {"dynamodb:LeadingKeys": "false"}}}]}
 
 
 def often_fits(aws: Aws, one: dict, version: str, told) -> None:

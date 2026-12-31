@@ -1147,6 +1147,16 @@ class Legal(unittest.TestCase):
                       "The note goes in through that pull request, where you can read it."):
             self.assertIn(words, text)
 
+    def test_the_privacy_notice_says_what_an_agent_is_given_and_how_long_its_access_is_kept(self):
+        from factory import agents
+        text = self.text(built(), "privacy/index.html")
+        for words in ("what you can see on the factory floor, private projects included", "to whoever makes or runs it",
+                      "for up to six months, whether you are signed in or not", "Your agent is never given that access",
+                      'press "Your agents", then "Turn off"', "Signing out does not end it", "about a month after its last use",
+                      "held in memory for ten minutes", "An agent you connect may take what it reads outside the UK"):
+            self.assertIn(words, text)
+        self.assertEqual((agents.MOST, agents.UNUSED, agents.WRONG_SECONDS), (182 * 86400, 30 * 86400, 600), "the notice says these: change it first")
+
     def test_the_privacy_notice_says_what_uk_gdpr_needs(self):
         text = self.text(built(), "privacy/index.html")
         for words in ("we are the controller", "our lawful bases", "Amazon Web Services", "GitHub", "London region",

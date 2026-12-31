@@ -173,7 +173,7 @@ SETTINGS = ("FACTORY_HOSTED", "FACTORY_SIGN_IN", "GITHUB_REPOSITORY", "GITHUB_RE
 # (`--secret`), which is what it begins; the app refuses to start with it otherwise.
 AUTO = "FACTORY_SIGN_IN_AUTO"                    # its one value here is `on`: off is the setting taken away
 # MEASURING READINGS (`update NAME --measure-readings on|off`, from 0.143.0: docs/APP.md, "Measuring what a reading is
-# made of"). On, the floor writes one line to its log for each reading, naming the project read: meant to be switched
+# made of"). On, the floor writes a few lines to its log for each reading, naming the project read: meant to be switched
 # on briefly, to measure, and off again. Never at create, never for --all; `list` says so beside a floor that has it on.
 MEASURE = "FACTORY_MEASURE_READINGS"             # its one value here is `1`: off is the setting taken away
 # TOLD WHAT GITHUB SAYS (`update NAME --github-news on|off`, from 0.146.0: docs/SERVERLESS.md, "Told by GitHub"). On, the
@@ -2398,7 +2398,7 @@ def main(argv: list[str] | None = None, aws: Aws | None = None) -> int:
     accounts.add_argument("--account", metavar="ADDRESS", help="for floors named: the https address of an account service's setup page, where \"Set it up\" hands over; "
                           "an empty value takes it away")
     accounts.add_argument("--no-account", action="store_true", help="take the setup page away: the page then shows the steps to set a project up by a pull request")
-    up.add_argument("--measure-readings", choices=("on", "off"), help="for floors named: `on` writes one line to the floor's log for each reading, naming the project read "
+    up.add_argument("--measure-readings", choices=("on", "off"), help="for floors named: `on` writes a few lines to the floor's log for each reading, naming the project read "
                     "and what the reading was made of (docs/APP.md); meant to be on briefly, to measure. `off` takes it away")
     up.add_argument("--github-news", choices=("on", "off"), help="for floors named that serve the projects kept as records: `on` has the floor read what GitHub's deliveries marked in its table "
                     "factory-floor-NAME-inbox, which must be there (docs/SERVERLESS.md, \"Told by GitHub\"). `off` takes it away. Needs version " + NEWS_SINCE + " or later")

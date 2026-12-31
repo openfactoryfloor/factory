@@ -57,11 +57,14 @@ import base64
 import binascii
 import hashlib
 import io
+import time
+
+LOADING = time.perf_counter()    # (how long this module and all it needs take to load: `loaded`)
+
 import json
 import os
 import re
 import sys
-import time
 import urllib.error
 import urllib.request
 
@@ -351,6 +354,7 @@ class Copy:
         # The app takes the client secret out of the environment as it reads it. Held here as well, in memory and
         # nowhere else, so that a copy that has to build itself a second time is built with the same sign-in.
         self._secret = environ.get("FACTORY_SIGN_IN_SECRET") or ""
+        self.events, self.built = None, None             # (measure.Events, only where readings are measured; the seconds it took to build this copy)
 
     def ready(self) -> bool:
         """Is this copy built? Built now if it is not, and no more often than every AGAIN_SECONDS."""
@@ -359,7 +363,7 @@ class Copy:
         now = self.clock()
         if self.tried is not None and 0 <= now - self.tried < AGAIN_SECONDS:
             return False
-        self.tried = now
+        self.tried, began = now, time.perf_counter()
         try:
             if not self.environ.get("FACTORY_HOSTED") or not self.environ.get("FACTORY_STORE"):
                 # (Without its address a copy cannot know which requests are its own page's; without a store it
@@ -375,6 +379,7 @@ class Copy:
             handler = in_process(made.handler())
             self.handler, self.signins, self.chores, self.host = handler, made.signins, list(getattr(made, "later", ())), made.site.host
             self.told.clear()
+            self.built = time.perf_counter() - began
             served_here = "the projects kept as records in its store" if app.listed(made) else ", ".join(app.every_one(made.serving))      # (A WALK on the fixed list)
             self.say(f"The factory floor for {served_here} answers at https://{made.site.host}/ on AWS Lambda. People sign in with GitHub "
                      f"({'one click, begun by itself when somebody arrives with no sign-in' if getattr(made, 'auto', False) else 'one click' if made.one_click else 'a code to type'}). Readings and cost reports are left to be done by a run of this function of their own.")
@@ -424,6 +429,19 @@ class Copy:
         self._tell("invoke", f"The jobs could not be started ({why}). What was left to be done is still in the store; the next request that finds it asks again.")
 
     def __call__(self, event, context=None) -> dict:
+        if not kept.measuring(self.environ):
+            return self._event(event)
+        if self.events is None:
+            from . import measure                        # (loaded only then)
+            self.events = measure.Events(self.say, LOADED)
+        began = time.perf_counter()
+        found = self._event(event)
+        path = event["rawPath"] if is_request(event) else ""
+        self.events.took("jobs" if jobs_asked(event)[0] else "version" if VERSION_PATH.fullmatch(path) else "state" if path.endswith("/state") else "other",
+                         time.perf_counter() - began, self.built)
+        return found
+
+    def _event(self, event) -> dict:
         kept.thawed()                                    # whatever was open before this copy was frozen is not used again
         ours, project = jobs_asked(event)
         if ours:
@@ -485,6 +503,7 @@ class Copy:
 
 
 COPY = None
+LOADED = time.perf_counter() - LOADING
 
 
 def handler(event, context=None):

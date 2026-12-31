@@ -226,12 +226,16 @@ FIELDS = [(re.compile(shape), fields) for shape, fields in (
 FINAL = [(re.compile(rf"compare/{SHA}\.\.\.{SHA}"), {"commits": [MERGED]}), (re.compile(rf"commits/{SHA}"), MERGED)]
 
 
-def due(now: float, whole: float, at: float) -> tuple[bool, bool]:
+def due(now: float, whole: float, at: float, told: bool = False) -> tuple[bool, bool]:
     """(whether a reading may ask only what moved, whether it is one that puts the whole one off). A whole one is due
     WHOLE_SECONDS after the last. But the first after a while waits for the lists alone, as somebody is waiting for
-    it, and the next is whole: never two put off in a row while the page is being read."""
+    it, and the next is whole: never two put off in a row while the page is being read. `told`: a delivery has come since
+    the copy was made. What it was about is then read first, not kept waiting for all the rest, until the last whole one
+    is twice as old as that."""
     if not 0 <= now - whole:
         return False, False
+    if told and at > 0 and now - whole < 2 * WHOLE_SECONDS:
+        return True, False
     late = now - whole >= WHOLE_SECONDS
     return not late or at <= whole or now - at >= AWAY, late
 
@@ -241,13 +245,15 @@ def fields_of(path: str, table=None):
 
 
 # ── what is asked again ───────────────────────────────────────────────────────────────────────────────────────────
-class Touched(collections.namedtuple("Touched", "numbers commits runs told", defaults=(False,))):
+class Touched(collections.namedtuple("Touched", "numbers commits runs told still", defaults=(False, frozenset()))):
     """What may have moved since the copy was made: the numbers of the changes and requests, the commits, the runs (sets).
-    `told`: GitHub's deliveries said so, and what they did not name has not moved. THE ONE RULE for what is asked of
-    GitHub again, whatever said what moved."""
+    `told`: GitHub's deliveries said so, and what they did not name has not moved. `still`: the questions they show to have
+    the answer they had. THE ONE RULE for what is asked of GitHub again, whatever said what moved."""
 
     def asks(self, path: str) -> bool:
         part = path.split("?", 1)[0].split("/")
+        if path in self.still:
+            return False
         if path.startswith(("pulls?", "issues?", "commits?", "branches/")) or part[-1] == "runs":
             return True                                  # a list, or a branch's tip
         if part[0] == "pulls" and len(part) == 2:
@@ -255,7 +261,7 @@ class Touched(collections.namedtuple("Touched", "numbers commits runs told", def
         if part[0] in ("pulls", "issues") and part[1].isdigit():
             return int(part[1]) in self.numbers
         if part[0] == "issues":
-            return not self.told or bool(self.numbers)   # one record, by a number of its own: which change's is not known
+            return not self.told or bool(self.numbers)   # one record, by a number of its own: whose is not known (`still` has those of which it is)
         if part[0] == "commits":
             return part[1] in self.commits
         if part[:2] == ["actions", "runs"]:
@@ -263,11 +269,26 @@ class Touched(collections.namedtuple("Touched", "numbers commits runs told", def
         return False                                     # a finished job's notes, who may write: until the next whole reading
 
 
-def by_lists(reading, held: dict, now: float, pool) -> Touched:
+def runs_pages(held: dict, ran: frozenset) -> frozenset:
+    """The pages of all the project's runs that have not moved when the runs that ended are `ran`. The floor counts only
+    ended ones from them, and is told of every one that ends. One begun today may be on no page yet; one of the days
+    before is on the page it was on."""
+    def moved(path):
+        return ran and (".." not in path or any(r.get("id") in ran for r in json.loads(held[path][1]).get("workflow_runs") or []))
+    return frozenset(path for path in held if path.startswith("actions/runs?") and not moved(path))
+
+
+def records_of_others(held: dict, numbers: frozenset) -> frozenset:
+    """The questions about one review record each whose change is known, and is none of `numbers`."""
+    found = ((re.match(r"issues/(\d+)/comments\?", path), said) for path, said in held.items())
+    return frozenset(f"issues/comments/{c['id']}" for of, said in found if of and int(of.group(1)) not in numbers for c in json.loads(said[1]) if "id" in c)
+
+
+def by_lists(reading, held: dict, now: float, pool, still: frozenset = frozenset()) -> Touched:
     """What GitHub's own lists show to have moved: every row that is not as it was when the copy was made, or that moved
     within SETTLING of now. The lists are asked first, and are then answers this reading has. The commits: the present
-    version of every open change, since no list says when a status or a check was set."""
-    lists = [path for path in held if path.startswith(("pulls?", "issues?")) or path.split("?", 1)[0].endswith("/runs")]
+    version of every open change, since no list says when a status or a check was set. `still`: lists not asked."""
+    lists = [path for path in held if path not in still and (path.startswith(("pulls?", "issues?")) or path.split("?", 1)[0].endswith("/runs"))]
     late = datetime.datetime.fromtimestamp(now - SETTLING, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     found, heads = {True: set(), False: set()}, set()    # runs, and changes or requests
 
@@ -318,14 +339,15 @@ class Reading(kept.Reading):
         with concurrent.futures.ThreadPoolExecutor(max_workers=AT_ONCE) as pool:
             self.ask_again(pool)
 
-    def look(self, now: float, told: dict | None = None) -> None:
+    def look(self, now: float, told: dict | None = None, lately: dict | None = None) -> None:
         """Ask the lists, and from here on only what they show to have moved. `told`: the numbers GitHub's deliveries were about since the copy was
-        made (News.numbers_since), None when that is not known."""
+        made (News.numbers_since), None when that is not known. `lately`: the same since SETTLING before it, as GitHub's lists can run behind."""
         with concurrent.futures.ThreadPoolExecutor(max_workers=AT_ONCE) as pool:
-            touched = by_lists(self, self.held, now, pool)
+            still = runs_pages(self.held, lately["runs"]) if told is not None and lately is not None else frozenset()
+            touched = by_lists(self, self.held, now, pool, still)
             if told is not None:
                 numbers = touched.numbers | told["changes"] | self.unsettled()
-                touched = Touched(numbers, told["commits"], touched.runs | told["runs"], True)
+                touched = Touched(numbers, told["commits"], touched.runs | told["runs"], True, still | records_of_others(self.held, numbers))
             self.touched = touched
             self.ask_again(pool)
 

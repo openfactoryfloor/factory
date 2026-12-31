@@ -191,7 +191,7 @@ class WhatItCosts(unittest.TestCase):
             self.assertEqual(floor.projects._kept_for(mb.SHOP, report), soonest)
             dear = {**report, "github": {"last_reading": {"paid": 100}, "allowance": {"limit": 5000}}}
             floor.projects.kept[mb.SHOP, "report"] = (floor.clock(), dear)
-            self.assertGreater(floor.projects._kept_for(mb.SHOP, dear), 60 - 1)
+            self.assertGreater(floor.projects._kept_for(mb.SHOP, dear), *((60 - 1,) if not copies else (shared.COPIED_SECONDS - 1,)))      # (with the copy it is what all of them cost that counts: tests/test_seconds.py)
 
 
 class WhatDeliveriesSaid(unittest.TestCase):
@@ -221,6 +221,69 @@ class WhatDeliveriesSaid(unittest.TestCase):
         self.assertLessEqual(paid + free, 20, asked)
         self.assertIn("pulls/103", asked)
         self.assertEqual(drawn(report), drawn(Floor(self.floor.busy, copies=False, at=self.floor.at[0] - 30).reading()[0]))
+
+    def same(self, report):
+        self.assertEqual(drawn(report), drawn(Floor(self.floor.busy, copies=False, at=self.floor.at[0] - 30).reading()[0]))
+
+    def test_the_pages_of_all_runs_are_asked_only_when_one_has_ended(self):
+        pages = lambda asked: [p for p in asked if p.startswith("actions/runs?")]      # noqa: E731
+        comment(self.floor.busy, 103, "Edited.")
+        self.floor.told(changes=[103])
+        self.assertEqual(len(pages(self.floor.reading(2)[3])), 2)      # (what came in the minute before the last reading is not all known yet)
+        self.floor.told(changes=[11])
+        report, *_, asked = self.floor.reading(2)
+        self.assertEqual(pages(asked), [])
+        self.assertIn("actions/workflows/deploy.yml/runs?branch=main&per_page=20", asked)      # a release line's own runs are, always: one may have begun
+        self.same(report)
+        self.floor.at[0] += copied.SETTLING
+        run = {**self.floor.busy.ci[-1], "id": 7999, "created_at": mb.at(30), "run_started_at": mb.at(30), "updated_at": mb.at(2)}
+        self.floor.busy.ci.append(run)
+        self.floor.told(runs=[7999])                     # one begun today: on today's page, and on no page of the days before
+        report, *_, asked = self.floor.reading(2)
+        self.assertEqual([".." in p for p in pages(asked)], [False])
+        self.same(report)
+        self.floor.reading(2)
+        self.assertEqual([".." in p for p in pages(self.floor.wire.asked)], [False])      # and again, within the minute that GitHub's list may be behind
+        self.floor.at[0] += copied.SETTLING
+        self.floor.busy.ci[0].update(run_attempt=2, updated_at=mb.at(1))      # one of the days before, run again: on the page it was on
+        self.floor.told(runs=[self.floor.busy.ci[0]["id"]])
+        report, *_, asked = self.floor.reading(2)
+        self.assertEqual(sorted(".." in p for p in pages(asked)), [False, True])
+        self.same(report)
+
+    def test_a_review_record_is_asked_about_only_with_its_own_change(self):
+        records = lambda asked: [p for p in asked if p.startswith("issues/comments/")]      # noqa: E731
+        whole = Floor(self.floor.busy).reading()[3]
+        self.assertGreater(len(records(whole)), 2)
+        self.floor.told(changes=[11])
+        self.assertEqual(records(self.floor.reading(2)[3]), [])
+        said = self.floor.busy.comments[101][0]          # the record of a change sent back, edited
+        said.update(body=said["body"].replace("Looked at it.", "Looked at it again."), updated_at=mb.at(-1))
+        self.floor.busy.prs[101]["updated_at"] = mb.at(-1)
+        self.floor.told(changes=[101])
+        report, *_, asked = self.floor.reading(2)
+        self.assertEqual(records(asked), [f"issues/comments/{said['id']}"])
+        self.assertIn("Looked at it again.", json.dumps(report))
+        self.same(report)
+
+    def test_a_delivery_puts_the_whole_reading_off_but_not_for_ever(self):
+        whole = 1000.0
+        for ago, part in ((copied.WHOLE_SECONDS, True), (2 * copied.WHOLE_SECONDS, False)):
+            self.assertEqual(copied.due(whole + ago, whole, whole + ago - 20, True)[0], part)
+            self.assertFalse(copied.due(whole + ago, whole, whole + ago - 20)[0])
+
+    def test_a_copy_that_cannot_be_written_is_said_in_the_log_once(self):
+        said = []
+        self.floor.room.say = said.append
+
+        def refuse(*a, **k):
+            raise store.Unreachable("words of its own")
+        with mock.patch.object(self.floor.table, "put", refuse):
+            for words in ("Edited.", "Edited again."):
+                comment(self.floor.busy, 103, words)
+                self.floor.told(changes=[103])
+                self.assertEqual(len(self.floor.reading(2)[0]["open"]), 12)
+        self.assertEqual(said, [f"The stored copy of {mb.SHOP} could not be written (Unreachable): until it can, a reading asks GitHub more than it need."])
 
     def test_with_any_doubt_every_open_change_is_asked_about(self):
         for doubt in (lambda: self.floor.told(), lambda: self.floor.told(changes=["a title"]), lambda: self.floor.marks.put("what/1", {"from": 1.0, "changes": "x"}),

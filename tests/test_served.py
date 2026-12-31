@@ -598,7 +598,7 @@ class ARecordThatCannotBeRead(Clocked):
                 if argv[0] == "show":
                     self.assertEqual(err.getvalue(), "")
                 else:                                    # no table of copies was given: what may be left is said
-                    self.assertIn("No table of stored copies was given", err.getvalue())
+                    self.assertIn("No table was given for its stored copy", err.getvalue())
             self.assertNotIn(NAME, self.table.items, what)
 
 

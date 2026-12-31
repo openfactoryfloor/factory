@@ -320,8 +320,9 @@ class Copies:
 
 def remove(store, number: int, feed=None) -> None:
     """Remove everything kept of a repository: its copy, and with `feed` (the feed's table) what is there. Its project has been
-    taken off the floor (served.py)."""
-    store.delete(key(number))
+    taken off the floor (served.py). `store` may be None: then only the feed's."""
+    if store is not None:
+        store.delete(key(number))
     if feed is not None:
         from .feed import remove as unfeed               # (loaded only where there is a feed)
         unfeed(feed, number)

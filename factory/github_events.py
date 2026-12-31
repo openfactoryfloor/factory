@@ -77,7 +77,7 @@ from . import store as stores
 PATH = "/api/v1/github/events"
 LARGEST = 2_000_000              # bytes of a delivery's body
 AGAIN_SECONDS = 15               # a copy that could not be made ready tries again no sooner than this
-REPOSITORIES = 100               # repositories one delivery about an installation may mark: past these the floor's own five minutes hold
+REPOSITORIES = 100               # repositories one delivery about an installation may mark: past these the floor's own five minutes hold. (What is taken away goes from the feed for every one)
 GUID = re.compile(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
 SIGNED = re.compile(r"sha256=([0-9a-f]{64})")
 NAME = re.compile(r"[a-z_]{1,64}")
@@ -168,26 +168,43 @@ class Door:
         only = not about and self.feeding is not None and self.feeding.wants(event) and name == "issue_comment" and event.get("action") in ("edited", "deleted")
         if only:
             about = self.repositories([event.get("repository")])
-        if not about:
+        gone = self.gone(name, event)
+        if not about and not gone:
             return NO_USE, 202
         try:
-            ids = [number for names, number in about if any(self.serves(name, number) for name in names)]
+            found = [(number, next((entry for entry in map(self.serving.has, names) if served.matches(entry, number)), None)) for names, number in about]
+            ids = [number for number, entry in found if entry is not None]
             if not ids:
+                if self.feeding is not None and gone:    # (a record already removed: nothing of it stays here all the same)
+                    self.feeding.drop(gone)
                 return UNSERVED, 202
+            # The feed keeps only what the record lets be shown, as the door does (served.serves_as): one that may be shown
+            # only while it is public, and is not, has nothing here.
+            hidden = [] if gone else [number for number, entry in found if entry is not None and not served.serves_as(entry, number, served.public(event.get("repository")))]
             now = self.clock()
             if news.came_before(self.store, delivery.lower()):
                 return AGAIN, 202
-            gone = name in INSTALLED or name == "repository" and event.get("action") in GONE
-            if self.feeding is not None and not gone and name != "repository":
+            if self.feeding is not None and not gone and not hidden and name != "repository":
                 self.feeding.take(name, event, ids[0], now)      # (before the marks: whoever sees those finds this)
             for number in ids if not only else ():
                 news.leave(self.store, number, now, moved, self.numbers(name, event))
-            if self.feeding is not None and gone:
-                self.feeding.drop(ids)                   # (after them: that who may see it has changed is said whatever becomes of this)
+            if self.feeding is not None and (gone or hidden):
+                self.feeding.drop(gone or hidden)                   # (after them: that who may see it has changed is said whatever becomes of this)
             news.done(self.store, delivery.lower(), now)      # last: a delivery cut short before here is taken whole when it is sent again
         except (stores.StoreError, served.Unavailable):
             return NOT_KEPT, 503
         return KEPT, 202
+
+    @staticmethod
+    def gone(name: str, event: dict) -> list:
+        """GitHub's numbers for the repositories this delivery says were taken away: every one it names, however many (its
+        size is the bound), and whatever is served. [] for any other delivery."""
+        action = event.get("action")
+        if name in INSTALLED:
+            given = event.get(INSTALLED[name]) if action in ("deleted", "suspend", "removed") else None
+        else:
+            given = [event.get("repository")] if name == "repository" and action in GONE else None
+        return list(dict.fromkeys(r["id"] for r in given if isinstance(r, dict) and type(r.get("id")) is int and r["id"] > 0)) if isinstance(given, list) else []
 
     @staticmethod
     def about(name: str, event: dict) -> tuple[list, bool]:
@@ -241,10 +258,6 @@ class Door:
         else:
             return {}
         return news.numbers_of(about)
-
-    def serves(self, project: str, number: int) -> bool:
-        entry = self.serving.has(project)
-        return entry is not None and entry.repo == number
 
 
 def secrets_from(named: str, environ, fetch=secret.fetch) -> list[str]:

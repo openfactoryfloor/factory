@@ -388,30 +388,36 @@ def command_access(environ, run=None):
 
 
 def _let_go(remove, project: str, number, copy, feed, sleep) -> int:
-    """Remove what the floor keeps of a repository (`remove`: copied.remove), by its number, once no record serves it. -> how
-    the command ends."""
-    if copy is None:
-        print("No table of stored copies was given (--copy or FACTORY_COPY), so none was looked in. If this floor keeps stored copies, what GitHub said of the project "
-              "(titles, labels, usernames) is still there, shown to nobody, for up to twelve months"
-              + (f": run `remove {project} --number {number}` again with that table." if _number(number) else ". Its number cannot be read here: find it on GitHub (`gh api repos/OWNER/REPO --jq .id`), and give it with --number."),
-              file=sys.stderr)
-        return 0                                         # (a floor may keep none: then nothing is left)
-    if not _number(number):
-        print("ITS STORED COPY WAS NOT REMOVED: a copy is kept under GitHub's number for the repository, and no record here says it. If the project had one, what GitHub said of it "
-              f"(titles, labels, usernames) is still kept, shown to nobody, for up to twelve months. Run `remove {project} --number NUMBER`; "
-              "`gh api repos/OWNER/REPO --jq .id` says the number.", file=sys.stderr)
+    """Remove what the floor keeps of a repository, by its number, once no record serves it. `copy`, `feed`: (the table as it
+    was given, its store), or None where none was given. Each by itself: what is wrong with one leaves the other to go. `remove`:
+    copied.remove. -> how the command ends: 0 only when every table given holds nothing of it any more."""
+    lines = {"stored copy": ("--copy or FACTORY_COPY", copy), "record of GitHub's deliveries": ("--feed or FACTORY_GITHUB_FEED", feed)}
+    known, again = _number(number), f"`remove {project} --number {number if _number(number) else 'NUMBER'}`"
+    how = "" if known else " `gh api repos/OWNER/REPO --jq .id` says the number."
+    kept = "(titles, labels, usernames) is still kept, shown to nobody, for up to twelve months"
+    for what, (setting, given) in lines.items():
+        if given is None:
+            print(f"No table was given for its {what} ({setting}), so none was looked in. If this floor has one, what GitHub said of the project {kept}: run {again} with that table.{how}", file=sys.stderr)
+    given = {what: one for what, (_, one) in lines.items() if one is not None}
+    if not given:
+        return 0                                         # (a floor may keep neither: then nothing is left)
+    if not known:
+        for what, (where, _) in given.items():
+            print(f"ITS {what.upper()} WAS NOT REMOVED from {where}: it is kept under GitHub's number for the repository, and no record here says it. If there is one, "
+                  f"what GitHub said of the project {kept}: run {again}.{how}", file=sys.stderr)
         return 1
-    if feed is None:
-        print("No table for GitHub's deliveries was given (--feed or FACTORY_GITHUB_FEED), so none was looked in. If this floor has one, give it too.", file=sys.stderr)
     from . import store as stores                        # noqa: PLC0415  (above)
-    try:
-        sleep(CACHE_SECONDS + 1)                         # a reading under way on the floor may still write the copy, until every copy of the floor has seen the record gone
-        remove(copy, number, feed)
-    except stores.StoreError as e:
-        print(f"The store: {e} The project is no longer served, BUT WHAT IS KEPT OF IT MAY STILL BE THERE: run `remove {project} --number {number}` again.", file=sys.stderr)
-        return 1
-    print("Removed its stored copy" + (", and what GitHub's deliveries said of it." if feed is not None else "."))
-    return 0
+    sleep(CACHE_SECONDS + 1)                             # a reading under way on the floor may still write the copy, until every copy of the floor has seen the record gone
+    left = 0
+    for what, (where, store) in given.items():
+        try:
+            remove(*((store, number) if given[what] is copy else (None, number, store)))
+        except stores.StoreError as e:
+            left = 1
+            print(f"The store: {e} The project is no longer served, BUT ITS {what.upper()} MAY STILL BE IN {where}: run {again} again.", file=sys.stderr)
+        else:
+            print(f"Removed its {what} from {where}.")
+    return left
 
 
 def main(argv: list[str] | None = None, environ=None, make=None, clock=time.time, run=None, sleep=time.sleep) -> int:
@@ -460,12 +466,14 @@ def main(argv: list[str] | None = None, environ=None, make=None, clock=time.time
     try:
         def named(where):
             return make(where, environ, space=site.host) if make is not None else stores.named(where, environ, space=site.host, access=access)
-        table, copy, feed = named(args.store), *(named(where) if where and args.step != "show" else None for where in (args.copy, args.feed))
+        table, copy, feed = named(args.store), *((where, named(where)) if where and args.step != "show" else None for where in (args.copy, args.feed))
     except ValueError as e:
         print(str(e), file=sys.stderr)
         return 2
-    if copy is not None:
+    remove = None
+    if copy is not None or feed is not None:
         from . import copied                             # noqa: PLC0415  (as the store above)
+        remove = copied.remove
     name = key(args.project)
     if args.step == "put":
         try:
@@ -494,7 +502,7 @@ def main(argv: list[str] | None = None, environ=None, make=None, clock=time.time
             was = old.value.get("repo") if old is not None and isinstance(old.value, dict) else None
             if _number(was) and was != args.repo:        # another repository at the same name: the one before is taken off the floor by this
                 print(f"The record was for another repository before (GitHub's number {was}).")
-                return _let_go(copied.remove if copy is not None else None, args.project, was, copy, feed, sleep)
+                return _let_go(remove, args.project, was, copy, feed, sleep)
             return 0
         if args.step == "remove":
             item = None
@@ -508,7 +516,7 @@ def main(argv: list[str] | None = None, environ=None, make=None, clock=time.time
             table.delete(name)                           # first: from here on nobody is shown the project, or its copy
             print(f"Removed the record for {args.project}." if there else f"There was no record for {args.project}: nothing to remove.")
             number = args.number or (item.value.get("repo") if item is not None and isinstance(item.value, dict) else None)
-            return _let_go(copied.remove if copy is not None else None, args.project, number, copy, feed, sleep)
+            return _let_go(remove, args.project, number, copy, feed, sleep)
         try:
             item = table.get(name)
             found, why = entry(args.project, item)

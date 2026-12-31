@@ -7,6 +7,7 @@ import os
 import pathlib
 import random
 import sys
+import time
 import types
 import unittest
 from unittest import mock
@@ -487,6 +488,33 @@ class Floods(unittest.TestCase):
             self.assertEqual(self.send(500), 0)
         self.assertIsNotNone(self.table.get(feed.key(1)).value["missed"])
 
+    def test_nothing_is_made_of_one_that_is_not_kept(self):
+        """Its lists and its share are looked at first."""
+        event = change(Busy(), 104)
+        with mock.patch.object(feed, "rows", side_effect=AssertionError("made")):
+            for taking in (feed.Taking(self.table, (5,), (ACCOUNT,), self.log.append), feed.Taking(self.table, (INSTALLATION,), (5,), self.log.append)):
+                self.assertFalse(taking.take(*event, 1, 1000.0))
+            with mock.patch.object(feed, "FOR_ONE", 0):
+                self.assertFalse(self.taking.take(*event, 1, 1000.0))
+        self.assertEqual(self.log[-3:], [f"feed: change: {feed.NOT_LISTED}"] * 2 + [f"feed: change: {feed.INSTALLATION}"])
+
+    def test_two_million_bytes_of_anything_are_done_with_at_once(self):
+        """Bodies made to be slow to look through: as long as a delivery may be, and as long as GitHub lets one be written."""
+        busy, most = Busy(), (0.0, "")
+        fillers = ("closes" + " " * 100, "closes ", " ", "\n", "\r\n", "<!--", "<!--" + " " * 50, "closes #1 ", "Reverts a", "a/", "<!-- factory-release-hold line=", "<!-- factory-lessons ", "<!-- x -->\n",
+                   "<!-- factory-release-went-wrong line=a kind=", "\u2028")
+        for size in (feed.BODY, 2_000_000):
+            for filler in (*fillers, "closes" + " " * size):
+                body = (filler * (size // len(filler) + 1))[:size]
+                for header, event in (change(busy, 104, body=body), request(busy, 11, body=body), delivery(busy, "push", ref="refs/heads/main", before=SHA, after=SHA, commits=[{"id": SHA, "message": body}])):
+                    began = time.process_time()
+                    feed.rows(header, event)
+                    most = max(most, (time.process_time() - began, f"{header} {size} {filler[:40]!r}"))
+        self.assertLess(most[0], 0.25, most)             # (milliseconds here; a shared machine may be many times slower)
+        for made, n, what in ((change, 104, "changes"), (request, 11, "requests")):
+            said = feed.rows(*made(busy, n, body="x" * (feed.BODY + 1)))
+            self.assertEqual((said.rows, said.needs), ([], {what: [n]}))
+
     def test_a_full_one_is_never_emptied(self):
         most, held = 0, 0
         for minute in range(9):
@@ -693,6 +721,79 @@ class AtTheDoor(unittest.TestCase):
         self.assertIn(f"moved/{ev.NUMBER}", floor.kept())      # that who may see it changed is said all the same
         self.assertEqual((floor.send(*ev.MARKS[-1][:2], n=9), floor.there()), (202, []))      # sent again, it is taken whole
 
+    def test_everything_a_delivery_says_was_taken_away_goes_however_many(self):
+        """The hundred are of the marks only. What is not there, or not served, is no reason to leave another."""
+        for name, action, key in (("installation", "deleted", "repositories"), ("installation", "suspend", "repositories"), ("installation_repositories", "removed", "repositories_removed")):
+            for shop in (ev.SHOP, "example/not-served"):
+                floor = Receiver()
+                many = [ev.NUMBER, *range(1000, 1350)]
+                for n in many:
+                    floor.fed.put(feed.key(n), {"rows": []}), floor.fed.put(feed.watched(n), {"at": 1})
+                what = {"action": action, "installation": {"id": ev.OURS}, key: [*({"id": n, "full_name": shop if n == ev.NUMBER else f"example/r{n}"} for n in many), None, {"id": "7"}, {"id": True}]}
+                real, slow = floor.fed.delete, [True]
+
+                def refuses(name, *a, real=real, slow=slow, **k):
+                    if name == feed.key(1200) and slow:
+                        raise store.Unreachable("made up")
+                    return real(name, *a, **k)
+                with mock.patch.object(floor.fed, "delete", refuses):
+                    self.assertEqual(floor.send(name, what), 503)      # not all went: it counts as not having come
+                    self.assertNotIn(f"seen/{ev.guid()}", floor.kept())
+                    slow.clear()
+                    self.assertEqual((floor.send(name, what), floor.there()), (202, []), (name, action, shop))
+
+    def test_one_taken_away_between_the_reading_and_the_writing_is_not_left_behind(self):
+        """`remove` played in between, at every step `leave` takes."""
+        said = feed.rows(*change(self.busy, 104))
+        for step in ("get", "put_new", "put_if"):
+            for before in (True, False):
+                table = store.Memory(lambda: 1000.0)
+                table.put(feed.watched(1), {"at": 900.0})
+                if step == "put_if":
+                    feed.leave(table, 1, said, 1000.0)
+                real, once = getattr(table, step), [True]
+
+                def meanwhile(*a, real=real, once=once, table=table, step=step, before=before, **k):
+                    now = once and (step != "get" or a[0] == feed.key(1))
+                    if now:
+                        once.clear()
+                    if now and before:
+                        feed.remove(table, 1)
+                    got = real(*a, **k)
+                    if now and not before:
+                        feed.remove(table, 1)
+                    return got
+                with mock.patch.object(table, step, meanwhile):
+                    self.assertEqual(feed.leave(table, 1, said, 1000.0), feed.UNWATCHED, (step, before))
+                self.assertEqual((sorted(table.held), once), ([], []), (step, before))
+        table = store.Memory(lambda: 1000.0)             # and the other way round: a delivery that comes in the middle of the removing
+        table.put(feed.watched(1), {"at": 900.0})
+        real = table.delete
+
+        def delete(name):
+            real(name)
+            self.assertEqual(feed.leave(table, 1, said, 1000.0), feed.UNWATCHED)
+        with mock.patch.object(table, "delete", delete):
+            feed.remove(table, 1)
+        self.assertEqual(sorted(table.held), [])
+
+    def test_only_what_the_record_lets_be_shown_is_kept(self):
+        """The door's own rule (served.serves_as), by what the delivery says of the repository."""
+        both = [f"fed/{ev.NUMBER}", f"watched/{ev.NUMBER}"]
+
+        def sent(show, private, header="pull_request", action="edited", **more):
+            floor = Receiver()
+            floor.records.put(served.key(ev.SHOP), served.record(ev.SHOP, ev.NUMBER, show, False, None))
+            floor.fed.put(feed.key(ev.NUMBER), {"rows": []})
+            floor.fed.held.pop(feed.key(ev.NUMBER)) if header == "pull_request" and show == "always" else None
+            said = change(self.busy, 104) if header == "pull_request" else delivery(self.busy, header, action)
+            said[1]["repository"].update({"private": private, **more})
+            self.assertEqual(floor.comes(*said), 202)
+            return floor.there()
+        self.assertEqual([sent("public", False), sent("always", True), sent("always", False)], [both] * 3)
+        self.assertEqual([sent("public", True), sent("public", None), sent("public", False, visibility="internal"), sent("public", True, "repository", "privatized")], [[]] * 4)
+        self.assertEqual(sent("always", True, "repository", "privatized"), both)      # it may be shown all the same
+
     def test_the_ceiling_ends_what_a_lost_message_left(self):
         """[R4] The message that it was taken away never came."""
         floor = Floor()
@@ -775,17 +876,31 @@ class TakenOff(unittest.TestCase):
     def test_the_record_removed_takes_all_three(self):
         code, out, err, slept = self.run_it("remove", mb.SHOP)
         self.assertEqual((code, err, self.left()), (0, "", []))
-        self.assertIn("Removed its stored copy, and what GitHub's deliveries said of it.", out)
+        self.assertIn("Removed its stored copy from b.\nRemoved its record of GitHub's deliveries from c.\n", out)
         self.assertEqual(slept, [served.CACHE_SECONDS + 1])      # (until no copy of the floor still serves it: a reading under way may write the copy until then)
 
     def test_no_table_given_is_said_never_passed_over(self):
         code, out, err, _ = self.run_it("remove", mb.SHOP, copy=False, fed=False)
         self.assertEqual((code, len(self.left())), (0, 3))
-        for words in ("No table of stored copies was given", "still there", "twelve months", f"remove {mb.SHOP} --number 1"):
+        for words in ("No table was given for its stored copy", "No table was given for its record of GitHub's deliveries", "still kept", "twelve months", f"remove {mb.SHOP} --number 1"):
             self.assertIn(words, err)
         code, _, err, _ = self.run_it("remove", mb.SHOP, "--number", "1", fed=False)
         self.assertEqual((code, self.left()), (0, [feed.key(1), feed.watched(1)]))
-        self.assertIn("No table for GitHub's deliveries was given", err)
+        self.assertIn("No table was given for its record of GitHub's deliveries", err)
+
+    def test_each_table_is_cleaned_by_itself_and_one_left_is_never_a_success(self):
+        self.assertEqual((self.run_it("remove", mb.SHOP, copy=False)[0], self.left()), (0, [copied.key(1)]))      # the feed goes with no table of copies given
+        for bad, kept, said in (("b", [copied.key(1)], "ITS STORED COPY MAY STILL BE IN b"), ("c", [feed.key(1), feed.watched(1)], "ITS RECORD OF GITHUB'S DELIVERIES MAY STILL BE IN c")):
+            self.setUp()
+            with mock.patch.object(self.tables[bad], "delete", side_effect=store.Unreachable("made up")):
+                code, _, err, _ = self.run_it("remove", mb.SHOP)
+            self.assertEqual((code, self.left()), (1, kept))
+            self.assertIn(said, err)
+        self.setUp()
+        self.tables["a"].delete(served.key(mb.SHOP))
+        code, _, err, _ = self.run_it("remove", mb.SHOP, copy=False)
+        self.assertEqual((code, len(self.left())), (1, 3))
+        self.assertIn("ITS RECORD OF GITHUB'S DELIVERIES WAS NOT REMOVED from c", err)
 
     def test_a_number_that_cannot_be_read_ends_it_with_a_failure_and_can_be_given(self):
         for spoil in (lambda: self.tables["a"].delete(served.key(mb.SHOP)), lambda: self.tables["a"].put(served.key(mb.SHOP), {"repo": "one"})):
@@ -800,8 +915,8 @@ class TakenOff(unittest.TestCase):
         with mock.patch.object(self.tables["c"], "delete", side_effect=store.Unreachable("made up")):
             code, out, err, _ = self.run_it("remove", mb.SHOP)
         self.assertEqual(code, 1)
-        self.assertIn("MAY STILL BE THERE", err)
-        self.assertNotIn("Removed its stored copy", out)
+        self.assertIn("MAY STILL BE IN c", err)
+        self.assertNotIn("Removed its record", out)
 
     def test_another_repository_at_the_same_name_takes_the_one_before_away(self):
         self.fill(2)

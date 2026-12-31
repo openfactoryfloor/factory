@@ -38,6 +38,7 @@ It never loads the stored copy: it is handed what of it it needs.
 from __future__ import annotations
 
 import collections
+import concurrent.futures
 import datetime
 import json
 import re
@@ -65,6 +66,7 @@ LISTED = tuple(name for name in CHANGE if name not in (*ASKED, "commits", "merge
 
 LARGEST = 40_000                 # bytes of one `fed/N`: past these nothing is added until the floor has taken some
 ROW = 4_000                      # bytes of one row
+BODY = 65_536                    # characters of a description: GitHub lets nobody write a longer one, so a longer one is not looked at
 A_MINUTE, AN_HOUR = 60, 600      # deliveries kept for one repository: every one is a write that is paid for
 FOR_ONE = 3_000                  # an hour, for one installation, counted by each copy of the receiver for itself
 MOST = 200                       # numbers of one kind needed: past these it is full
@@ -202,6 +204,9 @@ def rows(name: str, event) -> Said | None:
         return right
     if kind == "change":
         given = event["pull_request"]
+        if len(str(given.get("body") or "")) > BODY:
+            need("changes", given.get("number"))
+            return Said(kind, of, out, needs)
         cut = {name_: value for name_, value in pick(given, CHANGE).items() if name_ not in ASKED}
         if not add({"kind": "change", "value": cut, "marks": request_bones(given.get("body"))}) or action in ("labeled", "unlabeled", "synchronize", "reopened", "ready_for_review"):
             need("changes", given.get("number"))
@@ -212,7 +217,7 @@ def rows(name: str, event) -> Said | None:
         if action in ("deleted", "transferred"):
             add({"kind": "gone", "what": "request", "n": given.get("number"), "on": given.get("number")})
             need("requests", given.get("number"))
-        elif "pull_request" in given or not add({"kind": "request", "value": pick(given, REQUEST)}) or action in ("labeled", "unlabeled", "reopened"):
+        elif "pull_request" in given or len(str(given.get("body") or "")) > BODY or not add({"kind": "request", "value": pick(given, REQUEST)}) or action in ("labeled", "unlabeled", "reopened"):
             need("requests", given.get("number"))
     elif kind == "comment":
         on, comment = event["issue"].get("number"), event["comment"]
@@ -285,11 +290,17 @@ def _get(store, name: str):
 
 def leave(store, number: int, said: Said, now: float) -> str:
     """Add what a delivery said to the repository's feed. -> one of WORDS. Nothing is kept unless somebody let in has
-    looked within the ceiling. Two reads and at most one write, but where another copy writes at the same moment."""
-    at = _at((_get(store, watched(number)) or stores.Item({}, None, None)).value, "at")
-    if not _time(at, now) or at + DAYS * DAY <= now:
-        return UNWATCHED
+    looked within the ceiling. Three reads and at most one write, but where another copy writes at the same moment.
+
+    WHAT IS TAKEN AWAY MEANWHILE stays away: `remove` lets go of `watched/N` first, and that is looked at again here once
+    the row is written. So either that sees this row, or this sees that it is gone and takes the row back out."""
+    def looked():
+        at = _at((_get(store, watched(number)) or stores.Item({}, None, None)).value, "at")
+        return at if _time(at, now) and at + DAYS * DAY > now else None
     for _ in range(TRIES):
+        at = looked()
+        if at is None:
+            return UNWATCHED
         item = _get(store, key(number))
         if item is False:
             store.delete(key(number))
@@ -319,14 +330,17 @@ def leave(store, number: int, said: Said, now: float) -> str:
             value = {"of": said.of, "rows": base.rows, "needs": base.needs, "told": base.told, "missed": now, **counts}
         until = at + DAYS * DAY
         if (store.put_new(key(number), value, until=until) if item is None else store.put_if(key(number), value, item.version, until=until)) is not None:
+            if looked() is None:
+                store.delete(key(number))
+                return UNWATCHED
             return why or KEPT
     return CLASHED
 
 
 def remove(store, number: int) -> None:
-    """All there is of a repository here: the App or the repository was taken away, or the project was."""
-    store.delete(key(number))
+    """All there is of a repository here: the App or the repository was taken away, or the project was. In this order (`leave`)."""
     store.delete(watched(number))
+    store.delete(key(number))
 
 
 class Taking:
@@ -351,21 +365,35 @@ class Taking:
     def take(self, name: str, event: dict, number: int, now: float) -> bool:
         """Keep what is to be kept of one delivery, for the repository of this number. -> was it kept? It never raises: a
         feed that cannot be written leaves the marks (news.py) as they always were."""
-        said = rows(name, event) if self.keeping else None
-        if said is None or not (said.rows or said.needs):
+        kind = shape(event) if self.keeping else None
+        if kind is None or HEADERS.get(name) != kind:
             return False
-        try:
-            word = NOT_LISTED if not self.wants(event) else leave(self.store, number, said, now) if self._share(event["installation"]["id"], now) else INSTALLATION
-        except stores.StoreError:
-            word = DOWN
-        self.say(f"feed: {said.kind}: {word}" + (f" ({len(said.rows)} rows, {sum(map(len, said.needs.values()))} numbers)" if word == KEPT else ""))
+        said = None
+        if not self.wants(event):                        # both of these before anything is made of what it holds
+            word = NOT_LISTED
+        elif not self._share(event["installation"]["id"], now):
+            word = INSTALLATION
+        else:
+            said = rows(name, event)
+            if said is None or not (said.rows or said.needs):
+                return False
+            try:
+                word = leave(self.store, number, said, now)
+            except stores.StoreError:
+                word = DOWN
+        self.say(f"feed: {kind}: {word}" + (f" ({len(said.rows)} rows, {sum(map(len, said.needs.values()))} numbers)" if word == KEPT else ""))
         return word == KEPT
 
     def drop(self, numbers) -> None:
         """The App, or these repositories, were taken away: nothing of them is kept here any longer. It may raise, and
-        the delivery is then taken whole when it is sent again."""
-        for number in numbers:
-            remove(self.store, number)
+        the delivery is then taken whole when it is sent again. Several at a time: an account may have thousands."""
+        if len(numbers) < 2:
+            for number in numbers:
+                remove(self.store, number)
+        else:
+            with concurrent.futures.ThreadPoolExecutor(8) as several:
+                for _ in several.map(lambda number: remove(self.store, number), numbers):
+                    pass
         self.say(f"feed: {REMOVED} ({len(numbers)} repositories)")
 
 

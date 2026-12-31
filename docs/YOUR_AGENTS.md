@@ -2,7 +2,7 @@
 
 Let your own agent (Claude, Codex, a script) see your factory. **It can look, and nothing else.**
 
-**Off on every floor unless whoever runs it turns it on, and not yet run against a real GitHub or a real AWS.** Everything below is tested against made-up ones.
+From 0.157.0. **Off on every floor unless whoever runs it turns it on, and not yet run against a real GitHub or a real AWS.** Everything below is tested against made-up ones.
 
 ## Connect one
 
@@ -51,24 +51,35 @@ To turn off one person's, from your copy of Open Factory Floor (`gh api users/LO
 .venv/bin/python -m factory.agents --hosted https://YOUR-FLOOR --store dynamodb://TABLE off PERSON_NUMBER
 ```
 
-**To switch agents off:** take `FACTORY_AGENTS` out, which refuses every agent at once. Then end the GitHub access kept for them, which would otherwise stay, locked, for up to six months: the same command with `off all`.
+**To switch agents off:** take `FACTORY_AGENTS` out ([on AWS](#switching-it-on-on-aws), `--agents off`), which refuses every agent at once. Then end the GitHub access kept for them, which would otherwise stay, locked, for up to six months: the same command with `off all`.
 
 Without the client secret this command cannot tell GitHub: the access is no longer kept, and GitHub ends it within eight hours.
 
 ### Switching it on, on AWS
 
-By hand: the hosting tool does not do this yet. While it is on, `update NAME --version VERSION` works as before. Any other setting `update` changes, `create` and `switch` are refused, with nothing changed: take `FACTORY_AGENTS` out first for a setting, and the two routes for the others. Run the version that has this first; an earlier one has no way in for the routes.
+For a floor at [an address of its own](SERVERLESS.md#an-address-of-its-own). Agents come by two routes of their own, each with a limit under the whole floor's, so that they cannot use up what everybody may ask.
 
-The front answers agents by two routes of their own and refuses those addresses by any other, so nothing works until both are there. Each needs a limit, well under the API's own.
+1. Move the floor to 0.157.0 or later.
+2. Make the two routes:
+   ```
+   python3 hosting/aws_serverless.py update NAME --agent-routes
+   ```
+3. **Give them their limits, by hand, once.** The tool may not change a stage, so it prints the command. It looks like this:
+   ```
+   aws apigatewayv2 update-stage --api-id API --stage-name '$default' \
+       --route-settings '{"POST /mcp": {"ThrottlingRateLimit": 2, "ThrottlingBurstLimit": 10}, "GET /agent/{proxy+}": {"ThrottlingRateLimit": 2, "ThrottlingBurstLimit": 10}}'
+   ```
+   **Changing a stage may drop the limits of routes left out of it.** The command as printed carries every limit there is now: run it as printed, soon after it is printed. Then look that every route still has its limit: `aws apigatewayv2 get-stages --api-id API`. None of this has been tried on AWS: try it first on an API that does not matter.
+4. Let agents in. It is refused until all of that is there:
+   ```
+   python3 hosting/aws_serverless.py update NAME --agents on
+   ```
 
-```
-aws apigatewayv2 create-route --api-id API --route-key 'POST /mcp' --target integrations/INTEGRATION
-aws apigatewayv2 create-route --api-id API --route-key 'GET /agent/{proxy+}' --target integrations/INTEGRATION
-aws apigatewayv2 update-stage --api-id API --stage-name '$default' \
-    --route-settings '{"POST /mcp": {"ThrottlingRateLimit": 2, "ThrottlingBurstLimit": 10}, "GET /agent/{proxy+}": {"ThrottlingRateLimit": 2, "ThrottlingBurstLimit": 10}}'
-```
+**Any later change of the stage by hand must carry every route's limits too**, these two among them. While agents are let in and a route or a limit is missing, `list` and every `update` say so, and print what puts it right.
 
-`INTEGRATION` is the one the floor's `$default` route has (`aws apigatewayv2 get-routes --api-id API`). Write in `--route-settings` the limits of every other route that has one as well. Then set `FACTORY_AGENTS` on the function, with every setting it already has. No new table, key or permission is needed. (Take it that whatever is left out of `--route-settings` loses its own limit: this has not been tried on AWS.) To undo it: take the setting out, `off all`, then delete the two routes.
+No new table, key or permission is needed. Every other `update` goes on as before, and so do `create` and `switch`, unless the API has some other route as well.
+
+**Off:** `update NAME --agents off`, then the `off all` command it prints. The two routes may stay: they lead to "nothing at that address". To take them off, `aws apigatewayv2 get-routes --api-id API` gives each one's `RouteId`, then `aws apigatewayv2 delete-route --api-id API --route-id ROUTE`.
 
 ### What is kept, and how it is held
 

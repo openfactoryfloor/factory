@@ -60,7 +60,7 @@ ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,39}")
 LABEL = re.compile(r"[^\x00-\x1f\x7f,]{1,50}")           # a GitHub label's name: no comma, at most 50 characters
 HOLD = re.compile(r"<!-- factory-release-hold line=([A-Za-z0-9_-]{1,40}) -->")
 # GitHub's own closing words, for a request in the same repository: "Fixes #12", "closes: #12", "Resolved #12".
-CLOSES = re.compile(r"(?i)\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s*:?\s+#([0-9]{1,9})\b")
+CLOSES = re.compile(r"(?i)\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)(?:\s*:)?\s+#([0-9]{1,9})\b")
 MAX_ISSUES = 1000                # open issues and pull requests read; with more, the report says it may be short
 MAX_DONE = 100                   # requests closed in the window, read for each hopper
 DEFAULTS = {"held_after": 48, "sent_back": 3, "unanswered": 72}

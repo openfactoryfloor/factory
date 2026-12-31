@@ -854,7 +854,7 @@ export FACTORY_STORE=dynamodb://TABLE FACTORY_HOSTED=https://floor.example.com A
 (`--store` and `--hosted`, given before `put`, `remove` or `show`, do the same as the two settings.)
 
 - **`put`** writes the record, in place of any that was there. `--repo` and `--show` must be given: there is no default for what the floor shows. Deciding is off unless `--decide` is given (`--no-decide` says so outright). Without `--days N` (1 to 3650) or `--until` (a date, `2027-01-31`, meaning the start of that day in UTC, or a time with its offset, `2027-01-31T12:00:00Z`), the record has no lease and stays until it is removed.
-- **`remove`** removes it, and says whether there was one.
+- **`remove`** removes it, and says whether there was one. **What the floor keeps of the project goes with it when you name its tables**, on a floor with [the stored copy](#the-stored-copy) or [the feed](#the-feed): `--copy dynamodb://factory-floor-NAME-copy --feed dynamodb://factory-floor-NAME-feed` before `remove`, or `FACTORY_COPY` and `FACTORY_GITHUB_FEED`. Each table is cleaned by itself, whatever becomes of the other. It warns of a table you did not give, and ends with 1, naming the table, when one you gave may still hold something: it refused, or the record does not say GitHub's number for the repository (give it with `--number`). It waits six seconds first, so that a reading under way cannot write the copy again. `put` with another repository's number does the same for the one before.
 - **`show`** says in plain words what the record says, and when it lapses; or that there is none; or that there is one that cannot be used, and why (an item there that is not a record at all is one that cannot be used: `remove` takes it away).
 - **`--repo`** is the number as plain digits, `123456789`: no sign, no spaces and no leading zero.
 
@@ -1023,7 +1023,7 @@ From 0.146.0, and off unless it is turned on. A floor [serving the records in it
 
 **How it goes.** GitHub sends a delivery to `https://FLOOR/api/v1/github/events`. A small function of its own (`factory.github_events.handler`, in the floor's own image) checks it and leaves a mark in a table of its own: "something happened at this repository, at this time". The floor reads the mark when somebody's page asks whether their project has changed, and has GitHub read again, with that person's own access. With no mark, no table or no answer from it, the floor does what it does without any of this.
 
-**What is kept is four kinds of mark**, each for a day at most. Of the delivery itself, only numbers: never a title, a name, a login or any other words.
+**What is kept is four kinds of mark**, each for a day at most. Of the delivery itself, only numbers: never a title, a name, a login or any other words. ([The feed](#the-feed), off unless it is turned on, keeps more, in a table of its own.)
 
 | Name | What it holds |
 |---|---|
@@ -1112,7 +1112,7 @@ From 0.155.0, and off unless it is turned on. For a floor [serving the records i
 python3 hosting/aws_serverless.py update NAME --version 0.155.0 --stored-copy on
 ```
 
-That makes the table `factory-floor-NAME-copy`, gives the floor's role leave to get, put and delete in it, and sets `FACTORY_COPY`. `off` takes the setting and the leave away; what is in the table lapses.
+That makes the table `factory-floor-NAME-copy`, gives the floor's role leave to get, put and delete in it, and sets `FACTORY_COPY`. `off` takes the setting and the leave away. **The table is left, with what is in it**: delete it too (the tool prints the command).
 
 **What a reading asks.** GitHub's own lists first: the open and closed changes, the requests, the workflow runs. Whatever is not as it was, or moved in the last minute, is asked about again. No list shows a status, a check, or whether a passed change still clashes: with [GitHub's deliveries](#told-by-github) on, only those they named are asked about, and the pages of all the project's runs only when one of them has ended; without, or when a delivery cannot say what it touched (a push to the main branch), those of every open change are. Once five minutes have gone by, and whenever somebody presses "Refresh", everything is asked: a lost delivery, or a change no list shows, is made up for then. The first reading after a long while is still a quick one, since somebody may be waiting for it, and the next asks everything. So is one that a delivery asks for, until ten minutes have gone by. So while deliveries keep coming, everything is asked every ten minutes and not every five, and what a lost delivery was about, such as a review record that was edited, may wait that long.
 
@@ -1145,7 +1145,59 @@ The list of fields is `FIELDS` in `factory/copied.py`; an answer not on it is no
 
 **Nothing is decided from it.** A deciding press reads GitHub at that moment, by a way the copy is never put in.
 
-**How long.** Fourteen days after it was last written. When you take a project off, remove its copy too, by giving its table: `.venv/bin/python -m factory.served --store ... --hosted ... --copy dynamodb://factory-floor-NAME-copy remove OWNER/REPO`. Without that nobody can reach it, and it lapses. The table is encrypted as every DynamoDB table is and has no backups: leave it out of any backup plan for the whole account.
+**How long.** Fourteen days after it was last written, which only a look by somebody who may write to the project does. Where [the feed](#the-feed) is on, twelve months (`ALONE` and `DAYS` in `factory/fields.py`). Each copy ends as it was last written: one written while the feed was on keeps its twelve months after the feed is off, until the project is next read. When you take a project off, remove its copy in the same command: `.venv/bin/python -m factory.served --store ... --hosted ... --copy dynamodb://factory-floor-NAME-copy remove OWNER/REPO` ([the command](#the-command)). **Without that it is still kept**, shown to nobody, until that time is up. The same goes for a project whose lease lapsed, whose App was uninstalled, or whose repository was deleted: nothing removes its copy by itself yet. The table is encrypted as every DynamoDB table is and has no backups: leave it out of any backup plan for the whole account.
+
+## The feed
+
+From 0.159.0, and off unless it is turned on. **`shadow` is all there is so far: nothing is shown from it.** For a floor [told by GitHub](#told-by-github) that keeps [the stored copy](#the-stored-copy). The function that takes GitHub's deliveries keeps, of each, the few fields the page is drawn from. Each reading then compares them with what GitHub answers, and writes one line in the floor's log. That shows whether a page could be drawn from them. **It has not been run against a real GitHub or a real AWS yet.**
+
+**What the function may keep.** The part that hears from GitHub may now store titles, labels, states and usernames from GitHub's messages, and the page may show them without asking GitHub first; it still never stores descriptions, comments, code or e-mail addresses, and nothing is ever decided from what it stores. (In `shadow` the page does not show them.) It may store branch names and a fork's repository name as well. With them go what a row needs to be used: numbers, times, commit ids, links, account numbers, and the factory's own marks. The list is `FORMS` in `factory/feed.py`.
+
+**Where, and how long.** In a table of its own, `factory-floor-NAME-feed`: `fed/NUMBER`, under GitHub's number for the repository, 40 KB at most, and `watched/NUMBER`, when somebody who may write last looked.
+
+- Each reading takes out what it has compared. A record edited or deleted is remembered until GitHub has been asked everything.
+- Nothing is kept for a project nobody has looked at in twelve months, and what is there is gone by then. While the feed is on, [the stored copy](#the-stored-copy) is kept as long, in place of its fourteen days.
+- When the App is uninstalled or suspended, or the repository is taken off it, deleted or transferred, the function deletes both items at once, for every repository the delivery names. When one cannot be deleted it answers 503, and the delivery is not taken as having come: have GitHub send it again (the App's settings, Advanced).
+- What the project's record would not let be shown is not kept: under `show: public`, a repository that is not public has nothing here, and one made private loses what there was.
+- `factory.served remove`, given `--feed`, deletes them with the record.
+
+**For whom.** Only deliveries of the installations **and** the accounts listed, by number. Missing or mistyped lists let nothing in, and there is no word for "all". **Only for a floor nobody can sign up to by themselves**: you say so with `--sign-ups closed`, because the floor cannot see that for itself.
+
+**Limits.** 60 deliveries a minute and 600 an hour for one repository. For one installation, 3,000 an hour, counted by each copy of the function for itself: so the function is held to two copies at once. What is past them is counted as missed, and GitHub is asked as without the feed.
+
+| Setting | On | What it is |
+|---|---|---|
+| `FACTORY_FEED` | both | `off` or `shadow`. (`on` is refused) |
+| `FACTORY_GITHUB_FEED` | both | `dynamodb://factory-floor-NAME-feed`. The function keeps it when the feed is off, so that what is taken away still goes from the table |
+| `FACTORY_FEED_INSTALLATIONS`, `FACTORY_FEED_ACCOUNTS` | the function | GitHub's numbers, with commas between |
+| `FACTORY_SIGN_UPS` | the floor | `closed` |
+
+**Turning it on.** `FUNCTION` is the function that takes the deliveries, and its first two steps are done by hand:
+
+```
+aws lambda update-function-code --function-name FUNCTION --image-uri REPOSITORY:0.159.0-lambda
+aws lambda put-function-concurrency --function-name FUNCTION --reserved-concurrent-executions 2
+python3 hosting/aws_serverless.py update NAME --version 0.159.0 --feed shadow --receiver FUNCTION \
+    --feed-installations N,N --feed-accounts N,N --sign-ups closed
+```
+
+The last makes the table, gives the floor's role and the function's leave to get, put and delete in it, and sets both. It is refused, with nothing changed, unless the function is this floor's, is on 0.159.0 or later, and is held to two copies.
+
+**Turning it off:** `update NAME --feed off --receiver FUNCTION`. The table is left, with what is in it: the tool prints the command that deletes it. Once it is deleted, take `FACTORY_GITHUB_FEED` off the function, or a delivery that takes something away is answered 503.
+
+**The line in the floor's log**, found with the filter `"Feed of"`. It holds fixed words and numbers, the project by GitHub's number for it:
+
+`Feed of 1, part: told 3 (change 2, request 1), rows 3, missed 0; same 1 (changes 1), asked 0, later 0, untold 1 (requests 1), different 0; better 0.`
+
+| Word | Says |
+|---|---|
+| `whole`, `part` | Whether that reading asked GitHub everything |
+| `told`, `rows`, `missed` | The deliveries since the last reading, how many rows they left, and whether any was past a limit |
+| `same`, `different` | What the feed says as GitHub does, and what it does not. **`different` should be 0** |
+| `asked` | What would not have been shown until GitHub had answered |
+| `later` | What changed on GitHub again before the reading |
+| `untold` | What changed with no delivery to say so |
+| `better` | What would have looked better than GitHub says. **This must be 0** |
 
 ## Roles
 

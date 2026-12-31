@@ -4,10 +4,15 @@
 
 GitHub sends a delivery to one address of a GitHub App for everything that happens where the App is installed. This
 function checks that a delivery is GitHub's and is for a project this floor serves, and leaves a mark (news.py) that
-something happened there, with the number of the change, commit or run it was about. It keeps nothing else of the
-delivery, asks GitHub nothing, and answers at once. It is the
-floor's one public address with no sign-in, so it can do little: read one secret, look up a project's record, and add
-to one table. The floor's own function has no such address.
+something happened there, with the number of the change, commit or run it was about. It asks GitHub nothing, and answers
+at once. It is the floor's one public address with no sign-in, so it can do little: read one secret, look up a project's
+record, and add to one table, or two. The floor's own function has no such address.
+
+WHAT IT KEEPS OF A DELIVERY. In the marks, numbers and nothing else. With the feed on (feed.py, FACTORY_FEED), in a table of
+its own, more: the part that hears from GitHub may now store titles, labels, states and usernames from GitHub's messages, and
+the page may show them without asking GitHub first; it still never stores descriptions, comments, code or e-mail addresses,
+and nothing is ever decided from what it stores. It may store branch names and a fork's repository name as well. (So far they are only compared with what GitHub says, and nothing is shown
+from them.)
 
 THE ORDER (`Door.take`). Each step returns on a no, and nothing is written or marked before the last:
 
@@ -24,11 +29,16 @@ THE ORDER (`Door.take`). Each step returns on a no, and nothing is written or ma
        send it again under another id or kind: what that can do is bounded by the marks themselves (a time, for a project
        the body names; one reading in 15 seconds, within the allowance's share; GitHub asked again), not by this step.
 
+With the feed, before the marks: the installation and the account, against two more lists, and the feed's own limits.
+A feed that cannot be written stops nothing. Where the App or the repository was taken away, everything the feed holds of
+it goes at once, after the marks; when that cannot be done the answer is 503.
+
 THE ANSWER says nothing about why: 400 to whatever fails 1 or 2, always the same; 202 to everything GitHub signed,
 kept or dropped; 503 when it could not be checked or kept just now. GitHub does not send a delivery again by itself:
 one that is lost is made up for by the floor's own reading of GitHub, minutes later.
 
-THE LOG has one line of fixed words for each delivery (WORDS), and never anything of the delivery or of whoever sent it.
+THE LOG has one line of fixed words for each delivery (WORDS), and one more for the feed: its kind, a fixed word and counts.
+Never anything of the delivery or of whoever sent it.
 
 THE SETTINGS, all of them needed; without them every delivery is answered 503:
 
@@ -41,6 +51,13 @@ THE SETTINGS, all of them needed; without them every delivery is answered 503:
     FACTORY_GITHUB_SECRET_FROM     the NAME of the webhook's secret in AWS Secrets Manager. The value is read once, when a
                                    copy starts, and held in memory only. A second one is read from the same name with
                                    `-next` after it, when there is one: both are taken while the secret is being changed
+
+AND FOR THE FEED, which is off without them:
+
+    FACTORY_GITHUB_FEED            dynamodb://TABLE: the feed's own table. While it is given, what is taken away goes from it
+    FACTORY_FEED                   `shadow`: deliveries are kept there. `off`, or anything else: none is
+    FACTORY_FEED_INSTALLATIONS     the installations whose deliveries are kept: numbers, as above
+    FACTORY_FEED_ACCOUNTS          the accounts whose repositories they are of: numbers. Both lists must hold a delivery's
 """
 from __future__ import annotations
 
@@ -60,7 +77,7 @@ from . import store as stores
 PATH = "/api/v1/github/events"
 LARGEST = 2_000_000              # bytes of a delivery's body
 AGAIN_SECONDS = 15               # a copy that could not be made ready tries again no sooner than this
-REPOSITORIES = 100               # repositories one delivery about an installation may mark: past these the floor's own five minutes hold
+REPOSITORIES = 100               # repositories one delivery about an installation may mark: past these the floor's own five minutes hold. (What is taken away goes from the feed for every one)
 GUID = re.compile(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
 SIGNED = re.compile(r"sha256=([0-9a-f]{64})")
 NAME = re.compile(r"[a-z_]{1,64}")
@@ -73,6 +90,7 @@ EVENTS = {"pull_request": None, "pull_request_review": None, "issues": None, "is
 # What GitHub sends to every App without being asked: access to some repositories was given or taken away.
 INSTALLED = {"installation": "repositories", "installation_repositories": "repositories_removed"}
 MOVED = ("privatized", "transferred", "deleted")      # of `repository`: who may see it may have changed
+GONE = ("transferred", "deleted")                # of `repository`: it is no longer the one that was connected
 
 KEPT, REFUSED, UNLISTED, STRANGER, NOT_APP, NO_USE, UNSERVED, AGAIN, NOT_READY, NOT_KEPT = WORDS = (
     "kept", "refused: not signed by GitHub, or not in its form", "dropped: not on the list", "unlisted installation created", "dropped: not this app's",
@@ -113,7 +131,8 @@ def _says_a_record(event: dict) -> bool:
 class Door:
     """One copy's way of taking deliveries. `serving`: the projects' records (served.Listed), read only."""
 
-    def __init__(self, secrets, installations, app: int, serving, store, say, clock=time.time):
+    def __init__(self, secrets, installations, app: int, serving, store, say, clock=time.time, feeding=None):
+        self.feeding = feeding                           # feed.Taking, where there is a feed
         self.secrets, self.installations, self.app = tuple(s.encode() for s in secrets), frozenset(installations), app
         self.serving, self.store, self.say, self.clock = serving, store, say, clock
 
@@ -144,21 +163,48 @@ class Door:
         if headers.get("x-github-hook-installation-target-id") != str(self.app) or headers.get("x-github-hook-installation-target-type") != "integration":
             return NOT_APP, 202
         about, moved = self.about(name, event)
-        if not about:
+        # A comment that has no mark of the factory's now may have been one of its records until it was edited: only the feed
+        # is told, which knows a record by its number. No reading is asked for by it.
+        only = not about and self.feeding is not None and self.feeding.wants(event) and name == "issue_comment" and event.get("action") in ("edited", "deleted")
+        if only:
+            about = self.repositories([event.get("repository")])
+        gone = self.gone(name, event)
+        if not about and not gone:
             return NO_USE, 202
         try:
-            ids = [number for names, number in about if any(self.serves(name, number) for name in names)]
+            found = [(number, next((entry for entry in map(self.serving.has, names) if served.matches(entry, number)), None)) for names, number in about]
+            ids = [number for number, entry in found if entry is not None]
             if not ids:
+                if self.feeding is not None and gone:    # (a record already removed: nothing of it stays here all the same)
+                    self.feeding.drop(gone)
                 return UNSERVED, 202
+            # The feed keeps only what the record lets be shown, as the door does (served.serves_as): one that may be shown
+            # only while it is public, and is not, has nothing here.
+            hidden = [] if gone else [number for number, entry in found if entry is not None and not served.serves_as(entry, number, served.public(event.get("repository")))]
             now = self.clock()
             if news.came_before(self.store, delivery.lower()):
                 return AGAIN, 202
-            for number in ids:
+            if self.feeding is not None and not gone and not hidden and name != "repository":
+                self.feeding.take(name, event, ids[0], now)      # (before the marks: whoever sees those finds this)
+            for number in ids if not only else ():
                 news.leave(self.store, number, now, moved, self.numbers(name, event))
+            if self.feeding is not None and (gone or hidden):
+                self.feeding.drop(gone or hidden)                   # (after them: that who may see it has changed is said whatever becomes of this)
             news.done(self.store, delivery.lower(), now)      # last: a delivery cut short before here is taken whole when it is sent again
         except (stores.StoreError, served.Unavailable):
             return NOT_KEPT, 503
         return KEPT, 202
+
+    @staticmethod
+    def gone(name: str, event: dict) -> list:
+        """GitHub's numbers for the repositories this delivery says were taken away: every one it names, however many (its
+        size is the bound), and whatever is served. [] for any other delivery."""
+        action = event.get("action")
+        if name in INSTALLED:
+            given = event.get(INSTALLED[name]) if action in ("deleted", "suspend", "removed") else None
+        else:
+            given = [event.get("repository")] if name == "repository" and action in GONE else None
+        return list(dict.fromkeys(r["id"] for r in given if isinstance(r, dict) and type(r.get("id")) is int and r["id"] > 0)) if isinstance(given, list) else []
 
     @staticmethod
     def about(name: str, event: dict) -> tuple[list, bool]:
@@ -178,12 +224,17 @@ class Door:
                 before = [(_at(event, "changes", "owner", "from", whose, "login"), None) for whose in ("user", "organization")]
         else:
             return [], False
+        return Door.repositories(found, before), moved
+
+    @staticmethod
+    def repositories(found: list, before=()) -> list:
+        """[(the names it may have here, its number)] of these. `before`: (the owner, the name) it may have had."""
         about = []
         for r in found:
             if isinstance(r, dict) and type(r.get("id")) is int and isinstance(r.get("full_name"), str):
                 owner, _, called = r["full_name"].partition("/")
                 about.append(([r["full_name"], *(f"{was_owner or owner}/{was_called or called}" for was_owner, was_called in before if was_owner or was_called)], r["id"]))
-        return about, moved
+        return about
 
     @staticmethod
     def numbers(name: str, event: dict) -> dict:
@@ -207,10 +258,6 @@ class Door:
         else:
             return {}
         return news.numbers_of(about)
-
-    def serves(self, project: str, number: int) -> bool:
-        entry = self.serving.has(project)
-        return entry is not None and entry.repo == number
 
 
 def secrets_from(named: str, environ, fetch=secret.fetch) -> list[str]:
@@ -236,9 +283,25 @@ def door_from(environ=os.environ, say=print, clock=time.time, fetch=secret.fetch
         host = app.Site(environ["FACTORY_HOSTED"]).host
         records, marks = (named(environ[name], environ, space=host) for name in ("FACTORY_STORE", "FACTORY_GITHUB_NEWS"))
         secrets = secrets_from(environ["FACTORY_GITHUB_SECRET_FROM"], environ, fetch)
+        feeding = feeding_from(environ, say, named, host)
     except (ValueError, secret.SecretError) as e:
         raise NotReady(type(e).__name__) from None
-    return Door(secrets, listed(environ.get("FACTORY_GITHUB_INSTALLATIONS")), int(environ["FACTORY_GITHUB_APP"]), served.Listed(records, say=lambda text: say("a project's record cannot be used")), marks, say, clock), host
+    return Door(secrets, listed(environ.get("FACTORY_GITHUB_INSTALLATIONS")), int(environ["FACTORY_GITHUB_APP"]), served.Listed(records, say=lambda text: say("a project's record cannot be used")), marks, say, clock, feeding), host
+
+
+def feeding_from(environ, say, named, host: str):
+    """The feed's side of the Door (feed.Taking), or None where no table is given for it. ValueError for one that is not a table.
+    Without both lists, or for any word but `shadow`, nothing is kept there, and what is taken away still goes from it."""
+    if not environ.get("FACTORY_GITHUB_FEED"):
+        if environ.get("FACTORY_FEED", "off") != "off":
+            say("feed: off: it has not been given FACTORY_GITHUB_FEED")
+        return None
+    from . import feed                                   # (loaded only by a function that was given a table for it)
+    installations, accounts, mode = listed(environ.get("FACTORY_FEED_INSTALLATIONS")), listed(environ.get("FACTORY_FEED_ACCOUNTS")), environ.get("FACTORY_FEED", feed.OFF)
+    if mode != feed.OFF and (mode != feed.SHADOW or not installations or not accounts):
+        say("feed: off: " + ("FACTORY_FEED is neither off nor shadow" if mode != feed.SHADOW else "FACTORY_FEED_INSTALLATIONS and FACTORY_FEED_ACCOUNTS must both be lists of numbers"))
+        mode = feed.OFF
+    return feed.Taking(named(environ["FACTORY_GITHUB_FEED"], environ, space=host), installations, accounts, say, mode == feed.SHADOW)
 
 
 class Copy:

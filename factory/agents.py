@@ -208,6 +208,11 @@ class Looking(shared.Projects):
     def watch(self, project: str) -> None:
         raise app.CannotAnswer(LOOKS)
 
+    def _read(self, project: str, progress=None) -> dict:
+        """Everybody's reading, and the stored copy it goes through (copied.py): never made, or put there, by an agent,
+        whose reading lacks what only GraphQL says. Its own is made in `run`."""
+        raise app.CannotAnswer(LOOKS)
+
     def _report(self, project: str) -> dict:
         if project not in self.hubs:
             raise app.NotFound(project)

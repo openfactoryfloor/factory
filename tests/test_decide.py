@@ -76,6 +76,14 @@ def setUpModule():
     held = mock.patch.object(decide, "_release_now", lambda gh, cfg, line_id, shown: {"what": "held", "carries": [7, 9]})
     held.start()
     unittest.addModuleCleanup(held.stop)
+    as_shown()
+
+
+def as_shown():
+    # (0.159.6) The same of a change to be merged (decide.change_now), and tested in the same place.
+    now = mock.patch.object(decide, "change_now", lambda gh, cfg, report, number: next((c for c in report["open"] if c["number"] == number), {}))
+    now.start()
+    unittest.addModuleCleanup(now.stop)
 
 
 HEAD = "a" * 40

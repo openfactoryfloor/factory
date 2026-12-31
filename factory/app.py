@@ -1222,6 +1222,8 @@ class Projects:
                 # The kind the factory file asks for (`merge:`), refused if the project does not allow it;
                 # otherwise the kind the project allows, a merge commit first.
                 kind = decide.merge_kind(allows, cfg.get("merge"))
+                if not report.get("read_now"):           # (0.159.6) and whether it still passes is asked of GitHub now: what is kept is for showing (the Request page has just asked: `_fresh`)
+                    report = {**report, "open": [decide.change_now(gh, cfg, report, number)]}
                 done = decide.merge(gh, cfg, report, number, self.opener, kind=kind)
                 note = {"change": number, "step": "asked_merge"}
             else:
@@ -1530,7 +1532,7 @@ class Projects:
             try:
                 if self.turns[0] != turn:
                     page, gh, cfg, change = self._fresh(project, number, head, merging)
-                done = self._decide(project, what, {**asked, "change": change["number"]}, {"open": [change]}, cfg, gh)
+                done = self._decide(project, what, {**asked, "change": change["number"]}, {"open": [change], "read_now": True}, cfg, gh)
             finally:
                 self.turns[0] += 1
         return page, gh, change, self._noted(project, gh, done, asked)

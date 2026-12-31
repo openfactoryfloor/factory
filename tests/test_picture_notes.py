@@ -29,6 +29,10 @@ PATH = "/api/v1/projects/example/shop/changes/12/pictures"
 SHOP = config.parse(deciding.RULES)
 
 
+def setUpModule():
+    deciding.as_shown()
+
+
 class Shop(deciding.Hub):
     """The made-up project's GitHub: change 12, built by the builder's run 9, which kept its pictures."""
 

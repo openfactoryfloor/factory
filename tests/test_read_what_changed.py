@@ -397,20 +397,38 @@ class DecidedOnGitHubNotOnWhatIsKept(unittest.TestCase):
         self.assertEqual(floor.wire.wrote, [])                       # nothing was sent
 
     def test_merge_a_change_shown_as_passed_whose_record_was_withdrawn(self):
-        # GitHub is the lock for a merge: it is sent at the head shown, and GitHub refuses it when the project's rules
-        # are not met now (the review status no longer passes). GitHub's refusal is what the person is told.
+        # (0.159.6) Whether it still passes is asked of GitHub at the press, so nothing is sent: not every project has a rule
+        # of GitHub's that would refuse it.
         floor = self.floor()
         head = floor.busy.prs[105]["head"]["sha"]
         floor.busy.comments[105] = floor.busy.comments[105][1:]      # the record deleted, and the gate said so
         floor.busy.statuses[head].append({**floor.busy.statuses[head][-1], "id": 99, "created_at": mb.at(1), "state": "failure",
                                           "description": f"No independent review recorded for {head[:7]}"})
-        floor.wire.refuse[("PUT", "pulls/105/merge")] = 405
         self.assertEqual(self.shown(floor, 105)["stands"], "ready")  # the kept reading still says passed
+        with self.assertRaises(decide.Refused) as said:
+            self.press(floor, "merge", {"change": 105})
+        self.assertIn("has not passed everything it must", str(said.exception))
+        self.assertEqual(floor.wire.wrote, [])
+
+    def test_merge_what_githubs_own_rules_refuse(self):
+        # GitHub is still the lock: what passes is sent at the head shown, and when GitHub refuses it that is what the person is told.
+        floor = self.floor()
+        floor.wire.refuse[("PUT", "pulls/105/merge")] = 405
         with self.assertRaises(decide.Refused) as said:
             self.press(floor, "merge", {"change": 105})
         self.assertIn("GitHub refused", str(said.exception))
         self.assertEqual([w[:2] for w in floor.wire.wrote], [("PUT", "pulls/105/merge")])
-        self.assertEqual(floor.wire.wrote[0][2]["sha"], head)       # exactly the version shown, or nothing
+        self.assertEqual(floor.wire.wrote[0][2]["sha"], floor.busy.prs[105]["head"]["sha"])       # exactly the version shown, or nothing
+
+    def test_merge_a_change_that_is_not_as_the_page_showed_it(self):
+        """Another version, closed, onto another branch, or GitHub not answering: nothing is sent."""
+        for wrong in ({"head": {"sha": "d" * 40, "ref": "change-105"}}, {"state": "closed"}, {"base": {"ref": "elsewhere"}}, None):
+            floor = self.floor()
+            if wrong:
+                floor.busy.prs[105].update(wrong)
+            with self.assertRaises(decide.Refused), mock.patch.object(events, "export", side_effect=OSError("made up")) if wrong is None else contextlib.nullcontext():
+                self.press(floor, "merge", {"change": 105})
+            self.assertEqual(floor.wire.wrote, [], wrong)
 
     def test_send_back_a_change_that_has_a_newer_version_holds_only_the_version_shown(self):
         floor = self.floor()

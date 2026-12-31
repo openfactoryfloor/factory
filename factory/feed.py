@@ -796,14 +796,15 @@ def shown(answers: dict, at: float, fed: Fed, known: frozenset) -> dict:
 
 
 SECOND_LOOK = 20                 # seconds: GitHub's answer about what carries no time of its own (a status, a check, a comment) counts as knowing of a delivery once it was asked this long after
-ASKS = 30                        # numbers one project's deliveries may have GitHub asked about in a minute [S7]; the rest wait until everything is asked
+ASKS = 30                        # numbers one project's deliveries may have GitHub asked about in a minute [S7], but for what is shown as ready, which is always asked; the rest are kept for the next reading (`Seen.dropped`)
 
 
 def open_still(seen: Seen, held: dict, asked: dict, whole: bool) -> tuple[list, set]:
     """What a reading leaves in the feed because GitHub's answer does not know of it yet: (rows, {(what, number, i)}). GitHub
     may answer "not modified", from before it, a moment after a delivery. So a row goes only when GitHub's own time for the
     thing is as late as the row's; and what has no time, once it was asked SECOND_LOOK after it came. Nothing stays past two
-    whole readings' time: what GitHub says then stands."""
+    whole readings' time: what GitHub says then stands. But a number that was not asked about at all (`Seen.dropped` too) stays
+    until it is, or everything is."""
     now = _View({**held, **asked})
     age = lambda i: seen.at - i / 1_000_000              # noqa: E731
     paths = {tuple(path.partition("?")[0].split("/")[:3]) for path in asked}
@@ -811,7 +812,10 @@ def open_still(seen: Seen, held: dict, asked: dict, whole: bool) -> tuple[list, 
     def was_asked(what, n):
         if what == "commits":
             return any(part[:2] == ("commits", str(n)) for part in paths) or not any(path.startswith(f"commits/{n}/") for path in held)
-        return any(part[-1] == "runs" for part in paths) if what == "runs" else any(part[:2] in (("pulls", str(n)), ("issues", str(n))) or part == ("issues",) for part in paths)      # (GitHub's lists of issues hold the changes too)
+        return any(part[-1] == "runs" for part in paths) if what == "runs" else any(part[:2] in (("pulls", str(n)), ("issues", str(n))) or part == ("issues",) and what != "comments" for part in paths)      # (GitHub's lists of issues hold the changes too, and no comment)
+
+    def left_out(what, n):
+        return (what if what in ("commits", "runs") else "changes", n) in (seen.dropped or ())
 
     def knows(row):
         said = now.held("pulls" if row["kind"] == "change" else "issues", row["value"]["number"])
@@ -819,12 +823,13 @@ def open_still(seen: Seen, held: dict, asked: dict, whole: bool) -> tuple[list, 
     young = [row for row in seen.fed.rows if age(row["i"]) < 600]
     rows_ = [row for row in young if ("value" in row and not knows(row)) or ("value" not in row and age(row["i"]) < SECOND_LOOK)]
     behind = {row["value"]["number"] for row in rows_ if "value" in row}
-    return rows_, {(what, n, i) for what, pairs in seen.fed.needs.items() for n, i in pairs if age(i) < 600 and (n in behind or age(i) < SECOND_LOOK or not whole and not was_asked(what, n))}
+    return rows_, {(what, n, i) for what, pairs in seen.fed.needs.items() for n, i in pairs if not whole and (left_out(what, n) or not was_asked(what, n)) or age(i) < 600 and (n in behind or age(i) < SECOND_LOOK)}
 
 
-class Seen(collections.namedtuple("Seen", "number fed at who on share", defaults=(False, None))):
+class Seen(collections.namedtuple("Seen", "number fed at who on share dropped", defaults=(False, None, None))):
     """What the feed held when a reading began, and whose reading it is. `on`: may the page be drawn with it (`Feed.on`)?
-    `share`: [when this minute began, how many numbers were asked about in it], for this project on this copy."""
+    `share`: [when this minute began, how many numbers were asked about in it], for this project on this copy.
+    `dropped`: {(what, number)} there was no share left for in this reading (`asks`): the page is not whole while there is any."""
 
     def known(self, held: dict) -> frozenset:
         return writers(held) | {self.who.lower() if self.who else ""}
@@ -836,22 +841,37 @@ class Seen(collections.namedtuple("Seen", "number fed at who on share", defaults
         """Did anything here come less than SECOND_LOOK before this reading?"""
         return any(self.at - i / 1_000_000 < SECOND_LOOK for i in [*(row["i"] for row in self.fed.rows), *(i for pairs in self.fed.needs.values() for _, i in pairs)])
 
-    def asks(self, told: dict) -> dict:
-        """The numbers this reading asks GitHub about: those the marks name (`told`, News.numbers_since) and those the feed does,
-        the newest first, and ASKS of them a minute at most."""
+    def asks(self, told: dict, before) -> dict | None:
+        """The numbers this reading asks GitHub about: those the marks name (`told`, News.numbers_since) and those the feed does.
+        Whatever is about a change that stands ready on the page as it is (`before`, its report) is always among them: it may
+        not go on standing so on an answer from before a delivery. Of the rest the newest first, and ASKS a minute at most;
+        those left out are `dropped`. None: ask everything, as it is not known what is shown, or too many were left out to keep."""
+        if not isinstance(before, dict):
+            return None
+        ready = [one for one in before.get("open") or [] if one.get("stands") == "ready"]
+        numbers, heads = {one.get("number") for one in ready}, {one.get("head") for one in ready}
         ours, now = _asked_of(self.fed), self.at
         ours = {"changes": {**{n: 0 for n in told["changes"]}, **ours["changes"], **ours["requests"], **ours["comments"]}, "commits": {**{n: 0 for n in told["commits"]}, **ours["commits"]},
                 "runs": {**{n: 0 for n in told["runs"]}, **ours["runs"]}}
         for row in self.fed.rows:
             if row["kind"] == "change":
                 ours["commits"][row["value"]["head"]["sha"]] = row["i"]
+                if row["value"]["number"] in numbers:
+                    heads.add(row["value"]["head"]["sha"])
         if self.share is not None and now - self.share[0] >= 60:
             self.share[:] = [now, 0]
         left = max(0, ASKS - self.share[1]) if self.share is not None else ASKS
-        chosen = sorted(((i, what, n) for what, of in ours.items() for n, i in of.items()), key=lambda one: (one[0], one[1], str(one[2])), reverse=True)[:left]
+        first = lambda what, n: what == "changes" and n in numbers or what == "commits" and n in heads      # noqa: E731
+        wanted = sorted(((first(what, n), i, what, n) for what, of in ours.items() for n, i in of.items()), key=lambda one: (*one[:3], str(one[3])), reverse=True)
+        always = sum(one[0] for one in wanted)
+        chosen, rest = wanted[:max(left, always)], wanted[max(left, always):]
+        if rest and self.dropped is None or any(sum(one[2] == what for one in rest) + len(self.fed.needs.get(what, [])) > MOST for what in ours):
+            return None
+        if rest:
+            self.dropped.update((what, n) for _, _, what, n in rest)
         if self.share is not None:
             self.share[1] += len(chosen)
-        return {what: frozenset(n for _, of, n in chosen if of == what) for what in ours}
+        return {what: frozenset(n for _, _, of, n in chosen if of == what) for what in ours}
 
 
 class Feed:
@@ -878,11 +898,13 @@ class Feed:
             self.store.put(watched(number), {"at": now}, until=now + DAYS * DAY)
 
     def read(self, number: int, of: list, who: str | None = None) -> Seen | None:
-        """What is there, when it is of this very repository as GitHub names it to this person; None for no feed. `who`: their
-        login, when GitHub has just said that they may write."""
+        """What is there, when it is of this very repository as GitHub names it to this person; None for no feed, but where the page is
+        drawn from it (`on`): then that there is nothing. `who`: their login, when GitHub has just said that they may write."""
         now, item = self.clock(), _get(self.store, key(number))
         fed = parsed(item.value, now) if item else None
-        return Seen(number, fed, now, who, self.on, self.asked.setdefault(number, [now, 0])) if fed is not None and fed.of == of else None
+        if fed is None or fed.of != of:
+            return Seen(number, Fed(of, [], {}, {}, None), now, who, True, self.asked.setdefault(number, [now, 0])) if self.on else None      # (`dropped` None: there is nowhere to keep one)
+        return Seen(number, fed, now, who, self.on, self.asked.setdefault(number, [now, 0]), set())
 
     def against(self, seen: Seen, held: dict, at: float, asked: dict, whole: bool) -> str:
         """The rows seen, folded into the copy as it was before a reading (`held`, made at `at`) and held against what GitHub
@@ -894,11 +916,14 @@ class Feed:
                 said_at[row["value"]["number"]] = max(said_at.get(row["value"]["number"], ""), row["value"]["updated_at"])
         found, looked = compare(folded, asked, seen.at, said_at)
         rows_, needs = open_still(seen, held, asked, whole) if seen.on else ([], set())      # (only held against GitHub: every reading takes out all it has compared, as it always did)
-        done = self.taken(seen, [*rows_, *([] if whole else folded.gone)], needs)
+        done = self.taken(seen, [*rows_, *([] if whole else folded.gone)], needs, frozenset() if whole or not seen.on else seen.dropped or frozenset())
         return line(seen.number, seen.fed, found, looked, whole, saw(seen.fed, held, at, asked, seen.at)) + ("" if done else " It could not be taken out, and is folded again.")
 
-    def taken(self, seen: Seen, but=(), still=frozenset()) -> bool:
-        """Take out what was there at `seen`, and only that; `but` these rows, and `still` these numbers. When it cannot be, it stays, and is folded again."""
+    def taken(self, seen: Seen, but=(), still=frozenset(), dropped=frozenset()) -> bool:
+        """Take out what was there at `seen`, and only that; `but` these rows, and `still` these numbers. What was dropped and is in no
+        need here (only a mark or a row named it) is put with them, for the next reading. When it cannot be, it stays, and is folded again."""
+        if not (seen.fed.rows or seen.fed.needs or seen.fed.told or seen.fed.missed or dropped):
+            return True                                  # there was nothing
         needs = {(what, *pair) for what, pairs in seen.fed.needs.items() for pair in pairs} - still
         for _ in range(TRIES):
             now, item = self.clock(), _get(self.store, key(seen.number))
@@ -906,6 +931,9 @@ class Feed:
             if fed is None or fed.of != seen.fed.of:
                 return False
             left = {what: [pair for pair in pairs if (what, *pair) not in needs] for what, pairs in fed.needs.items()}
+            for what, n in sorted(dropped, key=str):
+                if not any(pair[0] == n for pair in left.get(what, [])):
+                    left[what] = [*left.get(what, []), [n, int(seen.at * 1_000_000)]]
             told = {kind: n - seen.fed.told.get(kind, 0) for kind, n in fed.told.items()}
             value = {**item.value, "rows": [row for row in fed.rows if row in but or row not in seen.fed.rows], "needs": {what: pairs for what, pairs in left.items() if pairs},
                      "told": {kind: n for kind, n in told.items() if n > 0}, "missed": None if fed.missed == seen.fed.missed else fed.missed}

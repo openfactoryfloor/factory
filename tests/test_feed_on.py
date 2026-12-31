@@ -43,8 +43,8 @@ class Kept:
 class On(tf.Floor):
     """A floor whose page is drawn from the feed first."""
 
-    def __init__(self, on=True):
-        super().__init__()
+    def __init__(self, on=True, deciding=False):
+        super().__init__(**({"deciding": True} if deciding else {}))
         self.room.copies.feed.on = on
         self.room.history.place = Kept()
         self.told(changes=[1])                           # (so that the marks go back to before the copy)
@@ -101,7 +101,8 @@ class ShownFirst(unittest.TestCase):
     def test_nothing_that_happened_is_written_down_before_github_has_said_it(self):
         floor = On()
         steps, seen, when = dict(floor.room.history.steps), [], floor.when()
-        floor.comes(*change(floor.busy, 106, "closed", state="closed", closed_at=when, merged_at=when, updated_at=when))
+        floor.busy.prs[106].update(state="closed", closed_at=when, merged_at=when, updated_at=when)
+        floor.comes(*change(floor.busy, 106, "closed"))
         ask = floor.projects.reading_hub.opener
         with mock.patch.object(floor.projects.reading_hub, "opener", lambda req, timeout=None: (seen.append(dict(floor.room.history.steps)), ask(req, timeout))[1]):
             with mock.patch.object(floor.room.history, "add", wraps=floor.room.history.add) as added:
@@ -258,6 +259,20 @@ class AnswersFromBefore(unittest.TestCase):
         self.assertEqual(floor.there().rows, [])
         self.assertIn("New words", json.dumps(floor.held()))
 
+    def test_what_happened_is_written_down_only_once_github_says_it(self):
+        floor = On()
+        when, merged = floor.when(), lambda: [step for step in floor.room.history.steps.values() if step.get("change") == 106 and step.get("step") == "merged"]
+        ended = {"state": "closed", "closed_at": when, "merged_at": when, "updated_at": when, "merged_by": dict(ALICE), "merge_commit_sha": "d" * 40}
+        floor.comes(*change(floor.busy, 106, "closed", **ended))
+        _, report, _ = floor.looked(1)
+        self.assertIn(106, [one["number"] for one in report["accepted"]])
+        self.assertEqual(merged(), [])
+        self.assertNotIn(106, floor.projects._settled(mb.SHOP))
+        self.assertEqual(floor.room.history.reading["serial"], report["serial"])
+        floor.busy.prs[106].update(ended)
+        floor.looked(shared.SECOND_LOOK)
+        self.assertEqual(len(merged()), 1)
+
     def test_a_label_is_asked_about_until_github_knows_of_it(self):
         """[R1] Never shown from the delivery; and an answer from before it does not settle it."""
         floor = On()
@@ -299,10 +314,145 @@ class AnswersFromBefore(unittest.TestCase):
         share, now = [1_800_000_000.0, 0], 1_800_000_000.0
         fed = feed.Fed(OF, [], {"commits": [[f"{n:040x}", 10 ** 15 + n] for n in range(100)]}, {}, None)
         none = {"changes": frozenset(), "commits": frozenset(), "runs": frozenset()}
-        asks = lambda at: feed.Seen(1, fed, at, None, True, share).asks(none)["commits"]      # noqa: E731
+        asks = lambda at: feed.Seen(1, fed, at, None, True, share, set()).asks(none, {"open": []})["commits"]      # noqa: E731
         self.assertEqual(asks(now + 1), {f"{n:040x}" for n in range(70, 100)})      # the newest
         self.assertEqual(asks(now + 30), frozenset())
         self.assertEqual(len(asks(now + 61)), feed.ASKS)
+
+
+class MoreThanAMinutesShare(unittest.TestCase):
+    """More to ask than ASKS: nothing is lost, the page says it is not whole, and no change stands ready on what was not asked."""
+    READY = 105
+
+    def fails(self, floor, number=READY):
+        """The tests of a change's present version now fail on GitHub."""
+        sha = floor.busy.prs[number]["head"]["sha"]
+        floor.busy.checks[sha] = [{**floor.busy.checks[sha][0], "conclusion": "failure", "completed_at": floor.when()}]
+        return sha
+
+    def flood(self, floor, how_many=60):
+        """Deliveries about versions of no open change, all later than what came before."""
+        for n in range(how_many):
+            floor.taking.take(*delivery(floor.busy, "status", None, sha=f"{n + 1:040x}", context="x"), 1, floor.clock())
+
+    def test_a_change_shown_ready_whose_tests_failed_since_is_asked_about_whatever_else_there_is(self):
+        floor = On()
+        self.assertEqual(stands(floor.room.history.reading, self.READY), "ready")
+        sha = self.fails(floor)
+        self.assertTrue(floor.comes(*delivery(floor.busy, "status", None, sha=sha, context="x")))      # the oldest of them all
+        self.flood(floor)
+        _, report, asked = floor.looked(2)
+        self.assertIn(f"commits/{sha}/check-runs", " ".join(asked))
+        self.assertEqual(next(one["tests"] for one in report["open"] if one["number"] == self.READY), "failed")
+        self.assertEqual((report["partial"], report["reading"]), (True, True))      # the rest was not asked: it is said
+
+    def test_what_was_left_out_is_asked_by_the_readings_that_follow_until_there_is_none(self):
+        floor = On()
+        self.flood(floor)
+        counts = []
+        for _ in range(4):
+            floor.at[0] += 61
+            floor.looked(0)
+            counts.append(len(floor.there().needs.get("commits", [])))
+            report = floor.room.history.reading
+            if not report.get("partial"):
+                break
+            self.assertLessEqual(floor.projects._kept_for(mb.SHOP, report), shared.SECOND_LOOK)      # the next is made soon, by itself
+        self.assertEqual(counts, [30, 0])
+        self.assertNotIn("partial", report)
+        self.assertIsNot(report.get("reading"), True)
+
+    def test_a_number_only_a_mark_named_is_kept_as_well(self):
+        floor = On()
+        fed, share = feed.Fed(OF, [], {}, {}, None), [floor.clock(), 0]
+        told = {"changes": frozenset(range(200, 250)), "commits": frozenset(), "runs": frozenset()}
+        self.assertTrue(floor.comes(*request(floor.busy, 12, title="T", updated_at=floor.when())))
+        seen = feed.Seen(1, floor.there(), floor.clock(), None, True, share, set())
+        asked = seen.asks(told, {"open": []})["changes"]
+        self.assertEqual((len(asked), len(seen.dropped)), (feed.ASKS, 51 - feed.ASKS))
+        self.assertFalse(asked & {n for _, n in seen.dropped})
+        self.assertTrue(floor.room.copies.feed.taken(seen, (), frozenset(), seen.dropped))
+        self.assertEqual({("changes", n) for n, _ in floor.there().needs["changes"]}, seen.dropped)
+        self.assertIsNone(feed.Seen(1, fed, 1.0, None, True, [1.0, 0], set()).asks({**told, "changes": frozenset(range(1, 300))}, {"open": []}))      # too many to keep: everything is asked
+        self.assertIsNone(feed.Seen(1, fed, 1.0, None, True, [1.0, 0], set()).asks(told, None))      # and where it is not known what is shown
+
+    def test_with_nowhere_to_keep_them_everything_is_asked(self):
+        seen = feed.Feed(shared.stores.Memory(), lambda: 1000.0, (), on=True).read(1, OF)
+        told = {"changes": frozenset(range(1, 60)), "commits": frozenset(), "runs": frozenset()}
+        self.assertEqual((seen.fed.rows, seen.on, seen.asks(told, {"open": []})), ([], True, None))
+        self.assertEqual(len(seen.asks({**told, "changes": frozenset({1, 2})}, {"open": []})["changes"]), 2)
+
+    def test_nothing_is_dropped_for_its_age_that_was_never_asked(self):
+        fed = feed.Fed(OF, [], {"commits": [["a" * 40, 10 ** 15]], "changes": [[7, 10 ** 15]]}, {}, None)
+        seen = feed.Seen(1, fed, 10 ** 9 + 5_000.0, None, True, None, {("commits", "a" * 40), ("changes", 7)})
+        self.assertEqual(feed.open_still(seen, {}, {"issues?x": ["", "[]"]}, False)[1], {("commits", "a" * 40, 10 ** 15), ("changes", 7, 10 ** 15)})
+        self.assertEqual(feed.open_still(seen, {}, {}, True)[1], set())
+
+
+class Merging(unittest.TestCase):
+    """Whatever the copy, the feed or the page says, a merge is judged by what GitHub says at the press."""
+    READY = MoreThanAMinutesShare.READY
+
+    def setUp(self):
+        self.floor = On(deciding=True)
+        self.report = self.floor.room.history.reading
+        self.assertEqual((stands(self.report, self.READY), self.report["fed"]), ("ready", True))
+        self.floor.wire.asked.clear()
+        self.floor.wire.wrote.clear()
+
+    def press(self, **page):
+        with mock.patch.object(self.floor.projects, "_report", lambda project: {**self.report, **page}):
+            return self.floor.projects.act(mb.SHOP, "merge", {"change": self.READY})
+
+    def refused(self, words, **page):
+        with self.assertRaises(shared.decide.Refused) as said:
+            self.press(**page)
+        self.assertIn(words, str(said.exception))
+        self.assertEqual(self.floor.wire.wrote, [])          # nothing was sent
+
+    def test_the_gates_status_and_the_tests_of_the_very_version_are_read_and_then_it_is_sent(self):
+        sha = self.floor.busy.prs[self.READY]["head"]["sha"]
+        self.press()
+        self.assertEqual([(how, path, body["sha"]) for how, path, body in self.floor.wire.wrote], [("PUT", f"pulls/{self.READY}/merge", sha)])
+        asked = " ".join(self.floor.wire.asked)
+        for path in (f"pulls/{self.READY} ", f"commits/{sha}/statuses", f"commits/{sha}/check-runs", f"issues/{self.READY}/comments"):
+            self.assertIn(path.strip(), asked)
+
+    def test_a_change_the_page_shows_ready_whose_tests_have_failed_since(self):
+        MoreThanAMinutesShare.fails(self, self.floor)
+        self.refused("tests have not reported as passed")
+
+    def test_or_whose_review_no_longer_passes(self):
+        head = self.floor.busy.prs[self.READY]["head"]["sha"]
+        self.floor.busy.comments[self.READY] = self.floor.busy.comments[self.READY][1:]
+        self.floor.busy.statuses[head].append({**self.floor.busy.statuses[head][-1], "id": 99, "created_at": mb.at(1), "state": "failure", "description": f"No independent review recorded for {head[:7]}"})
+        self.refused("has not passed everything it must")
+
+    def test_or_that_has_another_version_or_is_closed_or_a_draft_or_in_the_bin_or_clashes(self):
+        pr = dict(self.floor.busy.prs[self.READY])
+        for words, now in (("has changed since", {"head": {"sha": "d" * 40, "ref": "x"}}), ("not open on GitHub now", {"state": "closed"}), ("not open on GitHub now", {"base": {"ref": "other"}}),
+                           ("is a draft", {"draft": True}), ("in the bin", {"labels": [{"name": "factory-bin"}]}), ("clashes with", {"mergeable": False})):
+            with self.subTest(words):
+                self.floor.busy.prs[self.READY] = {**pr, **now}
+                self.refused(words)
+
+    def test_or_when_github_cannot_be_asked(self):
+        with mock.patch.object(shared.decide.review_gate, "CONTEXT", None), mock.patch("factory.events.export", side_effect=OSError("x")):
+            self.refused("GitHub could not be asked how that change stands")
+
+    def test_or_from_a_page_that_is_not_whole(self):
+        self.refused("not fresh enough to merge by", partial=True, reading=True)
+
+    def test_a_flood_does_not_make_it_mergeable(self):
+        """The played case: more to ask than the share, and the tests of a change shown ready have failed."""
+        floods = MoreThanAMinutesShare()
+        sha = floods.fails(self.floor)
+        self.floor.comes(*delivery(self.floor.busy, "status", None, sha=sha, context="x"))
+        floods.flood(self.floor)
+        self.report = self.floor.looked(2)[1]
+        self.assertNotEqual(next(one["tests"] for one in self.report["open"] if one["number"] == self.READY), "passed")
+        self.refused("not fresh enough to merge by")
+        self.refused("tests have not reported as passed", reading=False)      # and were it taken for whole
 
 
 class InSeconds(unittest.TestCase):

@@ -1214,17 +1214,17 @@ aws logs tail /aws/lambda/factory-floor-NAME --since 7d --format short --filter-
 
 From 0.160.2. **Refused until a shadow has shown enough**, and only for a floor where every account on the list is its owner's own. **It has not been run against a real GitHub or a real AWS yet.**
 
-**What it does.** A delivery starts a reading, as before. That reading first draws the page from the stored copy and what the deliveries said, asking GitHub nothing but the factory file, and everybody is shown it, people and [their agents](#agents) alike, as still being updated. Then it asks GitHub, and shows the page again.
+**What it does.** A delivery starts a reading, as before. That reading first draws the page from the stored copy and what the deliveries said, asking GitHub nothing but the factory file, and everybody is shown it, people and [their agents](YOUR_AGENTS.md) alike, as still being updated. Then it asks GitHub, and shows the page again.
 
 **What waits for GitHub.** A delivery alone may make a change look worse or the same, never better. Nothing it says is shown of a change or a request that GitHub is still to be asked about: a label, a new version, a change just opened, a status, a review, anything from somebody who may not write, two things in the same second. One thing is taken off at once: a deleted record's "pass".
 
-**What GitHub is asked.** What the deliveries were about, 30 numbers a minute for a project, and only the lists those could be on. A run that has begun is told by no delivery, so it may show only at the next full reading.
+**What GitHub is asked.** What the deliveries were about, and only the lists those could be on. Anything about a change that stands ready on the page is always asked. Of the rest, 30 numbers a minute for a project. When some are left over, the page says it is still being updated, nothing can be merged from it, and they are asked next, about 20 seconds later. A run that has begun is told by no delivery, so it may show only at the next full reading.
 
 **An answer from before the delivery.** GitHub may say "not modified" a moment after a change. What the delivery said then stands on the page until GitHub's own time for the thing is as late. What has no time of its own (a status, a check, a comment) is asked about once more, 20 seconds after it came.
 
 **Everything is asked again** as often as before: five minutes after the last time, ten while deliveries keep coming, and only while somebody looks. It is behind the page, which is drawn first.
 
-**Nothing is decided from it.** A deciding press reads GitHub at that moment.
+**Nothing is decided from it.** A deciding press reads GitHub at that moment. A merge reads the change, its review status, its records and its tests, at the version the page showed, and is sent only when all of them pass then. (Without `on` a merge is sent at that exact version, and GitHub's own rules for the branch decide.)
 
 **The proof.** The last line of `hosting/feed_count.py` is what `FACTORY_FEED_PROOF` takes. The floor refuses `on` unless it says, of this version's way of reading deliveries (`fold`): 100 lines, 5 of them `whole`; 48 hours; 30 deliveries each of changes, requests, pushes, comments, statuses, check suites and runs; and `better` 0. (`BAR` in `factory/feed.py`.) It is your word: the floor cannot see the log. What no number says, have somebody read: what each `different`, `behind` and `missed` came of, that each kind of happening was seen, and that no other account is on the list.
 

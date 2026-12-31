@@ -121,7 +121,7 @@ class Shown(unittest.TestCase):
         self.assertEqual([f[0] for f in found], ["name-your-tests", "turn-on-the-automatic-reviewer", "name-what-needs-extra-care", "name-a-release-line"])
         for anchor, words in found:
             self.assertIn(anchor, anchors)
-            sentence = "Next step: " + words                                # (0.147.1) the link alone
+            sentence = "Next step: " + words                                # (0.150.0) the link alone
             self.assertNotIn("the floor", sentence)
             self.assertLessEqual(len(sentence), 45, sentence)
 

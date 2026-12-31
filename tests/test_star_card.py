@@ -30,7 +30,7 @@ class TheCard(unittest.TestCase):
             self.assertLess(PAGE.index(f'<section id="{card}"'), PAGE.index('<aside id="star"'))     # (a later sibling, so the rule applies)
 
     def test_only_on_the_floor_itself(self):
-        self.assertIn('body:not([data-section="floor"]) #star,', PAGE)      # (0.147.1) never under a page with little on it
+        self.assertIn('body:not([data-section="floor"]) #star,', PAGE)      # (0.150.0) never under a page with little on it
 
     def test_in_the_flow_below_the_floor_never_over_it(self):
         self.assertLess(PAGE.index('<div id="stage">'), PAGE.index('<aside id="star"'))

@@ -395,7 +395,7 @@ class Page(unittest.TestCase):
         self.assertIn("else if (e.notSetUp) notSetUp(e.guide);", page)                    # in place of the error's words
         card = self.part('<section id="notsetup"', "</section>")
         self.assertIn("No factory here yet", card)
-        self.assertIn("Merge a pull request that adds <code>factory.yml</code>, then press “Refresh”.", card)      # (0.147.1) what to do, alone
+        self.assertIn("Merge a pull request that adds <code>factory.yml</code>, then press “Refresh”.", card)      # (0.150.0) what to do, alone
         shown = self.part("function notSetUp(", "function noFloor(")
         self.assertIn('guide.startsWith("https://")', shown)                              # the server's address, used only when it is an https one
         self.assertIn('el("a", null, "Setup guide")', shown)

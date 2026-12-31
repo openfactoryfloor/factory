@@ -231,7 +231,7 @@ class Node { constructor(tag) { this.tag = tag; this.children = []; this.attrs =
 const SECTION_IDS = ["floor", "requests", "changes", "releases", "numbers", "settings"];
 const ORG_SECTIONS = ["home", "people", "billing"], orgWide = s => ORG_SECTIONS.includes(s);
 let section = "floor", sectionHost = null, org = null, project = given.project, state = given.state, shape = given.shape, past = {changes: {}};
-let floors = given.floors || [], me = given.me || null, access = null, repos = given.repos || null, bare = given.bare || null, reposWhy = given.reposWhy || "";
+let floors = given.floors || [], me = given.me || null, access = given.access || null, repos = given.repos || null, bare = given.bare || null, reposWhy = given.reposWhy || "";
 const LOOK_AGAIN_MS = 60000; let lookedAgain = given.lookedAgain || 0; const lookAgainPressed = []; function lookAgain() { lookAgainPressed.push(1); } const gone = []; function goToFloor(id) { gone.push(id); }
 const agoWords = s => s < 90 ? "a moment" : Math.round(s / 60) + " minutes";
 const FLOOR = /^[A-Za-z0-9_-][A-Za-z0-9_.-]{0,99}\/[A-Za-z0-9_-][A-Za-z0-9_.-]{0,99}$/;
@@ -265,6 +265,7 @@ def run_node(driver, **given):
     shared = PAGE[PAGE.index("const OWNER = "):PAGE.index("\n", PAGE.index("const OWNER = "))] + "\n" \
         + PAGE[PAGE.index("const orgNow = "):PAGE.index("function waitingOf(")] + function("waitingOf") \
         + PAGE[PAGE.index("const waitingTotal = "):PAGE.index("\n", PAGE.index("const waitingTotal = "))] + "\n"
+    shared += PAGE[PAGE.index("const canWrite = "):PAGE.index("\n", PAGE.index("const canWrite = "))] + "\n"
     pickers = function("picker") + "function closePickers() {}\n" + function("drawProjectPicker")
     start = PAGE.index('window.addEventListener("popstate"')
     pickers += PAGE[start:PAGE.index("});", start) + 3] + "\n"                 # the page's own back and forward
@@ -316,7 +317,7 @@ for (const r of rows) r.children[3].children[0].click();
 console.log(JSON.stringify({table, opened}));""", **EVERY)
         self.assertEqual(out["table"], [
             ["Ready one #13", "The builder, for priya", "pill go", "Ready to merge", "Merge"],                 # opened with a person's token, the builder's mark on it
-            ["Risky one #14", "sam", "pill wait", "Needs your review", "Review"],
+            ["Risky one #14", "sam", "pill wait", "Needs a person's review", "Review"],
             ["Ready, untested #18", "sam", "pill idle", "Passed review; no test result", "See"],        # weeks old, its checks never reported: not "being tested"
             ["Clashes #17", "sam", "pill stop", "Doesn't fit: bring it up to date", "See"],
             ["Failing #16", "Built for lee", "pill stop", "Sent back: tests fail", "See"],                  # the marks without the builder's own: only whom for
@@ -324,13 +325,23 @@ console.log(JSON.stringify({table, opened}));""", **EVERY)
             ["Add a <b>thing</b> #12", "alice", "pill idle", "Waiting for review", "See"]])     # their words passed on as text; the report's word, not "being tested"
         self.assertEqual(out["opened"], [["change", n] for n in (13, 14, 18, 17, 16, 15, 12)])
 
+    def test_your_review_is_said_only_to_somebody_who_can_give_it(self):
+        def said(access):
+            out = run_node("""showSection("changes"); const table = els.panel.text(); showSection("floor");
+console.log(JSON.stringify([table.includes("Needs your review"), els.waiting.text().includes("needs your review")]));""", **EVERY, access=access)
+            return out
+        for standing in ("write", "admin"):
+            self.assertEqual(said({"standing": standing, "login": "alice"}), [True, True])
+        for other in (None, {}, {"standing": "read", "login": "alice"}, {"standing": "none"}, {"standing": "admin", "archived": True}, {"standing": "write", "login": "sam"}):      # sam wrote it
+            self.assertEqual(said(other), [False, False], other)
+
     def test_the_floor_says_what_waits_for_you_and_each_row_goes_to_its_section(self):
         out = run_node("""showSection("floor"); const rows = els.waiting.all().filter(n => n.className === "s-row");
 const said = rows.map(r => r.children[0].text()); const where = [];
 for (const r of rows) { r.children[2].click(); where.push(section); }
 const counts = els.sections.children.map(li => li.text());
 console.log(JSON.stringify({said, where, counts, pushed}));""", **EVERY)
-        self.assertEqual(out["said"], ["1 change is ready to merge #13", "1 change needs your review #14", "A release is held on “web” #9 touches payments"])
+        self.assertEqual(out["said"], ["1 change is ready to merge #13", "1 change needs a person's review #14", "A release is held on “web” #9 touches payments"])
         self.assertEqual(out["where"], ["changes", "changes", "releases"])
         self.assertEqual(out["counts"], ["example", "All projects 3", "People and roles", "Plan and billing", "shop", "Floor", "Requests", "Changes 2", "Releases 1", "Numbers and cost", "Project settings"])
 
@@ -392,7 +403,7 @@ const rows = els.panel.all().filter(n => n.className === "s-row").map(r => [r.ch
 const ticks = els.panel.all().filter(n => n.tag === "svg" && n.attrs["aria-label"]).map(n => n.attrs["aria-label"]);
 const buttons = els.panel.all().filter(n => n.tag === "button"); buttons[1].click(); buttons[0].click();
 console.log(JSON.stringify({head, rows, gone, section, pushed, ticks}));""", **EVERY, floors=floors, me={"login": "Example"})
-        self.assertEqual(out["head"], ["example"])      # (0.147.1) the name, and nothing counted or explained
+        self.assertEqual(out["head"], ["example"])      # (0.150.0) the name, and nothing counted or explained
         self.assertEqual([r[0].split(" ")[0] for r in out["rows"]], ["shop", "blog", "docs", "new"])          # only this organisation's: not other/site
         self.assertRegex(out["rows"][1][0], r"^blog Active .+ ago$")
         self.assertRegex(out["rows"][1][1], r"^2 to merge 1 to review 1 building as of .+ ago$")     # older than a day: said plainly
@@ -527,26 +538,32 @@ console.log(JSON.stringify({back: go("#example/blog/setup"), project: go("#examp
                  "repositories": [{"id": "example/shop", "public": True, "factory": "here", "project": "example/shop"}, {"id": "example/blog", "public": False, "factory": "not_listed"}]}
         out = run_node(self.PICK + """showSection("floor"); const list = options("project-pick"), orgs = options("org-pick");
 choose("project-pick", "example/blog");
-console.log(JSON.stringify({list, orgs, head: head(), text: els.panel.text(), links: els.panel.all().filter(n => n.tag === "a").map(n => [n.textContent, n.href])}));""",
+console.log(JSON.stringify({list, orgs, head: head(), menu: menu(), text: els.panel.text(), links: els.panel.all().filter(n => n.tag === "a").map(n => [n.textContent, n.href])}));""",
                        **EVERY, floors=[{"id": "example/shop"}], repos=repos, me={"login": "someone", "sign_in": True, "signed_in": True})
-        self.assertEqual(out["list"], ["shop 3", "blog · no factory"])
+        self.assertEqual(out["list"], ["shop 3", "blog · not checked"])                      # such a floor cannot tell
+        self.assertEqual(out["head"], ["example / blog", "Not checked"])
+        self.assertEqual(out["menu"][-1], "Not checked")
         self.assertEqual(out["orgs"][-1], "To connect another, install the factory's GitHub App on it.")      # no slug: the plain sentence, never a broken link
         self.assertIn("This floor cannot add it for you.", out["text"])
         self.assertEqual(out["links"], [["Setup guide", "https://openfactoryfloor.org/guides/setup/"]])
         self.assertNotIn("Add factory", out["text"])
         out = run_node("""showSection("home"); console.log(JSON.stringify({text: els.panel.text(), links: els.panel.all().filter(n => n.tag === "a").map(n => [n.textContent, n.href])}));""",
                        **EVERY, floors=[{"id": "example/shop"}], repos={**repos, "set_up": "https://account.example.com/setup"}, me={"login": "someone", "sign_in": True, "signed_in": True})
-        self.assertIn("Repositories with no factory", out["text"])                             # one link for the list, never one a row
+        self.assertNotIn("no factory", out["text"].lower())
+        self.assertIn("Not checked", out["text"])                                              # one link for the list, never one a row
         self.assertEqual(out["links"], [["Setup guide", "https://openfactoryfloor.org/guides/setup/"]])      # a fixed list would not show what was added: no button, even with an account service
 
     def test_each_repository_with_no_factory_is_one_click_from_one(self):
-        # (0.147.1, the owner's word) two lists: the factories, then the rest, each with "Add factory" straight to the account service
+        # (0.150.0, the owner's word) two lists: the factories, then the rest, each with "Add factory" straight to the account service
         out = run_node("""showSection("home"); const cards = els.panel.children.filter(n => n.className === "s-card").map(c => c.children[0].textContent);
-console.log(JSON.stringify({cards, add: els.panel.all().filter(n => n.className === "s-add").map(n => [n.text(), n.attrs["aria-label"], n.href, n.title]), text: els.panel.text()}));""",
+const rows = els.panel.children.filter(n => n.className === "s-card").map(c => c.all().filter(n => n.className === "t").map(n => n.textContent));
+console.log(JSON.stringify({cards, rows, rel: els.panel.all().find(n => n.className === "s-add").rel, add: els.panel.all().filter(n => n.className === "s-add").map(n => [n.text(), n.attrs["aria-label"], n.href, n.title]), text: els.panel.text()}));""",
                        **EVERY, floors=[{"id": "example/shop"}], repos={**self.REPOS, "repositories": self.REPOS["repositories"] + [{"id": "example/far", "public": True, "factory": "unchecked"}]},
                        me={"login": "someone", "sign_in": True, "signed_in": True})
         self.assertEqual(out["cards"][:3], ["Factories", "Repositories with no factory", "Not checked"])      # what the floor could not tell is not called either
-        self.assertEqual(out["add"], [["Add factory", "Add factory to blog", "https://account.example.com/setup?repository=example%2Fblog", "Goes to account.example.com"]])
+        self.assertEqual(out["rows"][:3], [["shop"], ["blog"], ["far"]])                       # each in one list only
+        self.assertEqual(out["rel"], "noopener noreferrer")
+        self.assertEqual(out["add"], [["Add factory", "Add factory to blog, goes to account.example.com", "https://account.example.com/setup?repository=example%2Fblog", "Goes to account.example.com"]])
         for never in ("floor's list", "See how", "waiting for a person", "with no factory here"):
             self.assertNotIn(never, out["text"])
 
@@ -725,6 +742,70 @@ console.log(JSON.stringify({s, r, q, c}));""", project="example/shop", state={"o
         self.assertIn("No release lines yet.", out["r"])
         self.assertIn("Sign in, or press “Refresh”.", out["q"])
         self.assertIn("No open changes.", out["c"])
+
+
+
+@unittest.skipUnless(NODE, "no node here to run the page's own functions")
+class BeforeADecidingPress(unittest.TestCase):
+    """What a person is told before (and after) a deciding press, through the page's own windows and confirm step."""
+
+    def run_page(self, driver, access):
+        page = "\n".join(function(n) for n in ("drawer", "openChange", "openRequest", "outOfBin", "openGate"))
+        rules = PAGE[PAGE.index("const send = async"):PAGE.index("function openChange(")].replace('document.addEventListener("keydown"', 'void ("keydown"')
+        script = HARNESS[:HARNESS.index("const SECTION_IDS")] + """
+const el = (tag, cls, text) => { const n = new Node(tag); n.style = {}; if (cls) n.className = cls; if (text != null) n.textContent = text; return n; };
+const add = (p, ...k) => { for (const x of k) if (x) p.append(x); return p; };
+const els = {wins: new Node("div"), shade: new Node("div")}, document = {getElementById: id => els[id], addEventListener() {}}, window = {innerWidth: 1200};
+const short = (s, n) => String(s).slice(0, n), plural = (n, one, many) => n + " " + (n === 1 ? one : many || one + "s");
+let nextPlace = null, deeper = false, sectionHost = null, past = null; const project = "example/shop", state = given.state, shape = given.shape, access = given.access;
+const closeAll = () => els.wins.replaceChildren(), wins = () => els.wins.children, happenedAt = () => [], reveal = () => {}, watchFor = () => {}, closeWin = () => {}, lineNow = () => "held", openMerged = () => {};
+let answer = null; const fetch = async () => answer();
+const press = words => els.wins.all().find(n => n.tag === "button" && n.textContent === words);
+const acts = () => (els.wins.all().find(n => n.className === "act") || new Node("div")).text();
+""" + rules + page + "\n(async () => {\n" + driver + "\n})().catch(e => { console.error(e); process.exit(1); });"
+        given = {"access": access, "state": STATE, "shape": {**SHAPE, "bin": {"label": "binned"}}}
+        done = subprocess.run([NODE, "-e", "const given = " + json.dumps(given) + ";\n" + script], capture_output=True, text=True, timeout=60)
+        self.assertEqual(done.returncode, 0, done.stderr[-3000:])
+        return json.loads(done.stdout)
+
+    MAY = {"standing": "write", "login": "alice", "may": ["look", "decide"], "merge_kind": "squash"}
+
+    def test_what_will_happen_is_said_first(self):
+        out = self.run_page("""const said = {}, ready = state.open.find(c => c.number === 13);
+const ask = (name, open, words) => { open(); press(words).click(); said[name] = acts(); };
+ask("merge", () => openChange(ready), "Merge this change");
+ask("back", () => openChange(ready), "Send back…");
+ask("bin", () => openChange(ready), "Reject: send to the bin…");
+ask("go", () => openRequest({number: 30, title: "A thing", start: false}, "requests"), "Give the go-ahead");
+ask("out", () => openRequest({number: 31, title: "Old", kind: "by_hand"}, "the bin"), "Take out of the bin");
+ask("release", () => openGate({id: "web"}, {gate: {holds_when: [], always_holds_when: []}}), "Release this change");
+console.log(JSON.stringify(said));""", self.MAY)
+        for name, lines in {
+            "merge": ("Change #13 “Ready one”, by @edd is merged into “main” on GitHub, as @alice, squashed into one commit.", "Only the version shown: if it has changed, GitHub refuses."),
+            "back": ("Your reason is posted on GitHub, as @alice.",),
+            "bin": ("it gets the label “binned” on GitHub, as @alice, and your reason is posted on it.",),
+            "go": ("gets the label “go” on GitHub, as @alice.", "The builder may then start on it, as it reads now."),
+            "out": ("loses the label “binned” on GitHub, as @alice.",),
+            "release": ("Line “web” is released on GitHub, as @alice.", "#9 “Tidy the footer”, and anything accepted since.", "Held because: #9 touches payments."),
+        }.items():
+            for line in lines:
+                self.assertIn(line, out[name])
+
+    def test_an_answer_that_never_came_is_said_as_not_known(self):
+        out = self.run_page("""const said = [], ready = state.open.find(c => c.number === 13);
+for (const how of [() => { throw new Error("lost"); }, () => ({ok: false, json: async () => ({error: "It may have been done.", not_known: true})}), () => ({ok: false, json: async () => ({error: "It has changed."})})]) {
+  answer = how; openChange(ready); press("Merge this change").click(); press("Yes, merge").click(); await new Promise(r => setTimeout(r, 5)); said.push(acts());
+}
+console.log(JSON.stringify(said));""", self.MAY)
+        self.assertEqual(out, ["Not known No answer: it may or may not be done. Look on GitHub before trying again.", "Not known It may have been done.", "Not done It has changed."])
+
+    def test_merge_it_on_github_is_said_only_to_somebody_who_may(self):
+        driver = """openChange(state.open.find(c => c.number === 13)); console.log(JSON.stringify([els.wins.text().includes("Merge it on GitHub."), !!press("Merge this change")]));"""
+        self.assertEqual(self.run_page(driver, self.MAY), [False, True])
+        for standing in ("write", "admin"):
+            self.assertEqual(self.run_page(driver, {"standing": standing, "may": ["look"]}), [True, False])
+        for access in ({"standing": "read", "may": ["look"]}, {"standing": "none", "may": ["look"]}, {"standing": "admin", "archived": True, "may": ["look"]}):
+            self.assertEqual(self.run_page(driver, access), [False, False], access)
 
 
 if __name__ == "__main__":

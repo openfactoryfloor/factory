@@ -1119,6 +1119,9 @@ const send = async (path, body) => {
   return said;
 };
 const mayDecide = () => !!(access && access.may && access.may.includes("decide"));
+// Who GitHub is known not to let change this project, and who it is known to let.
+const cannotWrite = () => !!access && (!!access.archived || access.standing === "read" || access.standing === "none");
+const canWrite = () => !!access && !access.archived && (access.standing === "write" || access.standing === "admin");
 const asWho = () => access && access.login ? "@" + access.login : "you";
 document.addEventListener("keydown", e => { if (e.key === "Escape") closeDrawer(); });
 const standLabel = id => ((state && state.stands) || []).find(x => x.id === id)?.label || id;
@@ -1131,7 +1134,7 @@ function openChange(c) {
     ["Tests", c.tests === "failed" ? "Failed: " + (c.tests_failed || []).join(", ") : c.tests === "passed" ? "Passed" : c.stands && (shape.front_door || []).some(st => st.kind === "checks") ? "Not reported yet for this version" : null],
     ["Sent back", c.sent_back ? plural(c.sent_back, "time") + (c.by ? ", last by " + c.by : "") : null], ["The review says", c.in_short, true],
     ["Author", c.author ? "@" + c.author : null], ["Built by the builder", c.item ? "For request #" + c.item : null]], c.url,
-    waits && !mayDecide() ? {items: [], note: "Merge it on GitHub."} : null,
+    waits && !mayDecide() && !cannotWrite() ? {items: [], note: "Merge it on GitHub."} : null,
     !mayDecide() || !atMerge ? null : [
       ...(waits ? [{label: "Merge this change", yes: "Yes, merge",
       confirm: ["Change #" + c.number + (c.title ? " “" + short(c.title, 80) + "”" : "") + (c.author ? ", by @" + c.author : "") + " is merged into “" + (shape.branch || "the main branch") + "” on GitHub, as " + asWho() + ({squash: ", squashed into one commit", rebase: ", rebased onto the branch"}[access && access.merge_kind] || "") + ".",
@@ -3402,7 +3405,7 @@ const orgNow = () => org || (bare ? bare.split("/")[0] : project ? project.split
 const myLogin = () => (me && me.login) || (access && access.login) || null;
 const ownerOf = id => String(id).split("/")[0], same = (a, b) => String(a).toLowerCase() === String(b).toLowerCase();
 const SEARCH_FROM = 12;                                     // a list longer than this has a search box
-const NO_FACTORY = {none: "no factory", not_listed: "no factory", unchecked: "not checked"};
+const NO_FACTORY = {none: "no factory", not_listed: "not checked", unchecked: "not checked"};
 // Everything the person can reach, once each: the projects open to them here ("open"), then the rest of what GitHub
 // lists for them: served here ("set": its name here), "none", "not_listed" or "unchecked", as the server said.
 // Each carries what GitHub's same answer said of it, where it did: `public`, and `pushed`, when it was last pushed to.
@@ -3808,7 +3811,8 @@ async function whoIsLooking() {
     const login = access.login ? "@" + access.login : "";
     document.getElementById("login").textContent = login;
     document.getElementById("badge").textContent = access.login ? access.login.replace(/[^A-Za-z0-9]/g, "").slice(0, 2).toUpperCase() : "";
-    who.textContent = access.standing === "none" ? "No access" : access.archived ? "Archived" : access.standing === "read" ? "Read only" : "";
+    who.textContent = access.standing === "none" ? "No access" : access.archived ? "Archived" : access.standing === "read" ? "Read only" : canWrite() && !mayDecide() ? "Look-only" : "";      // (Look-only: this floor's own setting, not GitHub's)
+    if (document.body.classList.contains("ready")) freshSection();      // what is said to somebody who can review
   } catch (e) { access = {}; }
   nextStep();
 }
@@ -4209,7 +4213,7 @@ startLoading();
 const MERGE_SAID = {"nothing": ["Nothing", "A person merges every change."],
   "ordinary": ["Ordinary changes", "Risky changes wait for a person."],
   "everything": ["Everything that passes", "High-risk changes still need a person's review."]};
-// (0.147.1) An icon where one says it: drawn here, with its name for a screen reader and on hover; without a name it is decoration.
+// (0.150.0) An icon where one says it: drawn here, with its name for a screen reader and on hover; without a name it is decoration.
 const ICONS = {lock: "M4 7h8v6H4z M5.5 7V5a2.5 2.5 0 0 1 5 0v2", again: "M13 8a5 5 0 1 1-1.5-3.6 M13 2v3h-3", plus: "M8 3v10 M3 8h10", check: "M3 8.5l3.5 3.5L13 4.5"};
 function icon(name, label) {
   const s = S("svg", {class: "ico", viewBox: "0 0 16 16", ...(label ? {role: "img", "aria-label": label} : {"aria-hidden": "true"})});
@@ -4230,13 +4234,14 @@ function tableOf(heads, rows) {
 }
 const tested = () => ((shape && shape.front_door) || []).some(st => st.kind === "checks");
 // Where an open change stands, as a coloured pill, and the one action that fits. Each action opens today's window.
+const yourReview = c => canWrite() && c.author !== access.login;      // nobody reviews their own
 function changeStands(c) {
   if (c.draft) return ["idle", "A draft", "See"];
   if (c.clashes) return ["stop", "Doesn't fit: bring it up to date", "See"];
   if (c.tests === "failed") return ["stop", "Sent back: tests fail", "See"];
   if (c.stands === "sent_back") return ["stop", "Sent back" + ((c.in_short || []).length ? ": " + short(c.in_short[0], 70) : ""), "See"];
   if (c.stands === "error") return ["stop", "The review could not decide", "See"];
-  if (c.stands === "person") return ["wait", "Needs your review", "Review"];
+  if (c.stands === "person") return ["wait", yourReview(c) ? "Needs your review" : "Needs a person's review", "Review"];
   // (v0.139.0) Where it stands is the report's own word. A missing test result is said as that, never as "being
   // tested": the reading cannot tell checks that are running from checks that never reported on this version.
   if (c.stands === "ready" && tested() && c.tests !== "passed") return ["idle", "Passed review; no test result", "See"];
@@ -4264,7 +4269,7 @@ function waitingNow() {
   const ready = open.filter(c => changeStands(c)[2] === "Merge"), person = open.filter(c => changeStands(c)[2] === "Review");
   if (ready.length) out.changes.push({words: plural(ready.length, "change is", "changes are") + " ready to merge", small: ready.slice(0, 4).map(c => "#" + c.number).join(", "),
     pills: [...(tested() ? [["go", "Tests passed"]] : []), ["go", "Review passed"]], go: "changes", button: ready.length === 1 ? "See it" : "See them", n: ready.length});
-  if (person.length) out.changes.push({words: plural(person.length, "change needs", "changes need") + " your review", small: person.slice(0, 4).map(c => "#" + c.number).join(", "),
+  if (person.length) out.changes.push({words: plural(person.length, "change needs", "changes need") + (person.every(yourReview) ? " your review" : " a person's review"), small: person.slice(0, 4).map(c => "#" + c.number).join(", "),
     pills: [], go: "changes", button: "Review", n: person.length});
   for (const l of (state && state.lines) || []) {
     if (l.now && l.now.what === "held") out.releases.push({words: "A release is held on “" + l.line + "”", small: l.now.why || plural(l.now.carries.length, "change") + " waiting to go live",
@@ -4392,7 +4397,7 @@ function sectionSettings() {
 // ALL PROJECTS (v0.140.0): the organisation's home, where a person lands. Each of its projects in the person's own
 // list, what is waiting there and when anything last happened, from what this server already held (the listing's
 // `summary`: no question to GitHub), and the project on show from its own reading. Open goes to its floor.
-// (0.147.1, the owner's word) Two lists and nothing explained: the factories, each named, and under them the
+// (0.150.0, the owner's word) Two lists and nothing explained: the factories, each named, and under them the
 // repositories with none, each with "Add factory" where this floor can add one.
 function sectionHome() {
   const o = orgNow(), all = o ? inOrg(o) : [], lists = [];
@@ -4422,9 +4427,10 @@ function sectionHome() {
     if (read != null && read > 86400) pills.push(el("span", "note stale", "as of " + agoWords(read) + " ago"));
     return add(el("div", "s-row"), named(x, (s && s.last) || x.pushed), add(el("div", "pills"), ...pills), open(x));
   });
-  const none = all.filter(x => !isSetUp(x) && x.factory !== "unchecked"), guide = none.some(x => !addFactory(x)) ? setupGuide() : null;
-  list("Repositories with no factory", none, x => plain(x, addFactory(x)), guide);
-  list("Not checked", all.filter(x => x.factory === "unchecked"), x => plain(x, open(x)));
+  // A floor run for a fixed list cannot tell whether a repository off it has a factory: "Not checked", never "no factory".
+  const none = all.filter(x => x.factory === "none"), rest = all.filter(x => !isSetUp(x) && x.factory !== "none");
+  list("Repositories with no factory", none, x => plain(x, addFactory(x)), none.some(x => !addFactory(x)) ? setupGuide() : null);
+  list("Not checked", rest, x => plain(x, x.factory === "unchecked" ? open(x) : null), rest.some(x => x.factory === "not_listed") ? setupGuide() : null);
   if (!all.length) put(add(card(null), el("p", "note", "No repositories here.")));
   // (0.145.1, the owner's word) Under the lists: the way to add repositories not shown here (addMore), in a tab of its
   // own, and "Look again" beside it, with how old the list is.
@@ -4446,7 +4452,7 @@ function addFactory(x) {
   const go = x.factory === "none" ? setUpLink(x.id) : null;
   if (!go) return null;
   const a = add(el("a", "s-add"), icon("plus"), el("span", null, "Add factory")); a.href = go; a.rel = "noopener noreferrer";
-  a.setAttribute("aria-label", "Add factory to " + x.id.split("/")[1]); a.title = "Goes to " + hostOf(go);
+  a.setAttribute("aria-label", "Add factory to " + x.id.split("/")[1] + ", goes to " + hostOf(go)); a.title = "Goes to " + hostOf(go);
   return a;
 }
 const hostOf = url => { try { return new URL(url).host; } catch (e) { return ""; } };
@@ -4459,7 +4465,7 @@ function setupGuide() {
 // (0.144.0) ADD FACTORY: one repository with no factory here, chosen in the picker: the same one button, or the guide.
 function sectionSetup() {
   const id = bare, x = everything().find(y => y.id === id) || {id, factory: "none"}, add_ = addFactory(x);
-  put(add(el("div", "s-head"), el("p", "crumb", id.split("/").join(" / ")), el("h2", null, "No factory yet")));
+  put(add(el("div", "s-head"), el("p", "crumb", id.split("/").join(" / ")), el("h2", null, x.factory === "none" ? "No factory yet" : "Not checked")));
   if (add_) add_.className = "s-add s-go";
   put(add_ ? add(card(null), add_, el("p", "note", "Opens one change for you to merge."), el("small", "s-where", "Goes to " + hostOf(add_.href)))
     : add(card(null), el("p", "note", "This floor cannot add it for you."), setupGuide()));
@@ -4508,7 +4514,7 @@ function listSections() {
   // when the project shown is one of that organisation's; (0.144.0) for a repository with no factory, "Set up the factory" alone
   const shown = bare ? SECTIONS.filter(s => orgWide(s.id) || s.id === "setup") : SECTIONS.filter(s => orgWide(s.id) || (s.id !== "setup" && projectChosen()));
   const heading = words => { const h = el("li", "group", words); h.setAttribute("role", "presentation"); return h; };
-  list.replaceChildren(...shown.flatMap(s => { const a = el("a", null, s.label), n = count(s.id); a.href = address(s.id); if (s.id === section) a.setAttribute("aria-current", "page");
+  list.replaceChildren(...shown.flatMap(s => { const a = el("a", null, s.id === "setup" && !everything().some(x => x.id === bare && x.factory === "none") ? "Not checked" : s.label), n = count(s.id); a.href = address(s.id); if (s.id === section) a.setAttribute("aria-current", "page");
     if (n) { const b = el("span", "n", String(n)); b.setAttribute("aria-label", plural(n, "thing", "things") + " waiting"); a.append(b); }
     a.addEventListener("click", e => { e.preventDefault(); goSection(s.id); }); const li = add(el("li"), a);
     return s.id === "home" ? [heading(o), li] : s.id === "floor" || s.id === "setup" ? [heading((bare || project).split("/")[1]), li] : [li]; }));

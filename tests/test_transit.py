@@ -833,7 +833,7 @@ class Windows(unittest.TestCase):
       hopper: WINDOWS.hopper(h, look), agent: WINDOWS.hopper({...h, pick_up: "agent"}, look), prs: WINDOWS.prs(look), bin: WINDOWS.bin(), station: WINDOWS.station(shape.lines[0]), released: WINDOWS.released(shape.lines[0])};
     console.log(JSON.stringify(out));
     """
-    # The factory drawing's windows (0.147.1: as few words as say it).
+    # The factory drawing's windows (0.150.0: as few words as say it).
     FACTORY = {
         "built": [["What it is", "Where changes are written, by people, agents or the builder."], ["Sent back", "Waits below for a new version."]],
         "merge": [["What it is", "Where a passed change is merged."], ["Merging", "A person merges."]],

@@ -17,11 +17,19 @@ WHAT IS KEPT is one item for each project, `copy/NUMBER`, under GitHub's number 
     whole     when every question was last asked of GitHub: a WHOLE reading, once WHOLE_SECONDS have gone by (`due`)
     answers   {question: [GitHub's tag for the answer, the answer cut to its fields]}, compressed
 
-THE FIELDS are those named below under FIELDS and nothing else: numbers, titles, logins, labels, times, states, commit
-ids, the names of jobs and checks. NEVER a description or a comment: of a body only the factory's own marks, the
-numbers of the requests a change closes, the change it reverts, and a review record's "In short" lines (`bones`). No
-code, diff, file name, commit message or e-mail address; the factory file and the lessons file are never kept. An answer
-this module has no fields for is not kept at all, and is asked of GitHub every time.
+THE FIELDS are those named below under FIELDS and nothing else, and tests/test_copied.py holds the list to the letter:
+
+    of the work       numbers, titles, labels, times, states, commit ids, branch and repository names, links to GitHub; the
+                      names of jobs, checks and statuses; what started each run, and its workflow file's path; the words of
+                      the factory's own statuses and notices
+    of people         login, account number, and kind of account (a person or a bot); and, where what somebody wrote counts
+                      only if they may write to the repository, the access GitHub says they have
+
+NEVER a description or a comment: of a body only the factory's own marks, the numbers of the requests a change closes, the
+change it reverts, and a review record's "In short" lines (the `_bones` below). No code, diff or e-mail address; of a commit's
+message, only the number of the change it merged; no file's name but the workflow files' and, as part of the question
+asked about it, the lessons file's. What the factory file and the lessons file say is never kept. An answer this module
+has no fields for is not kept at all, and is asked of GitHub every time.
 
 WHO IS SHOWN IT. `Copies.read` is the one way to read it, and it asks the door first: it is handed the person's own
 floor (shared.Projects), which asks whether GitHub still lets them in, and takes the repository's number from GitHub's
@@ -79,8 +87,8 @@ def _text(body) -> str:
 
 def change_bones(body):
     """Of a change's description: what it reverts, the requests it closes, and whose request it was built for."""
-    if not body:
-        return body
+    if not isinstance(body, str) or not body:
+        return "" if body == "" else None                # (what is not text is not kept at all)
     text = _text(body)
     out = [m.group(0) for m in status.REVERTS.finditer(str(body)[:2000])]
     out += [f"closes #{n}" for n in dict.fromkeys(hoppers.CLOSES.findall(str(body)))][:100]
@@ -92,7 +100,7 @@ def request_bones(body):
     """Of a request's or a notice's description: the factory's own marks, each where it counts (the door's in its head
     block, the gate's and the lessons program's on the last line)."""
     if not isinstance(body, str) or not body:
-        return body
+        return "" if body == "" else None
     head = [line for line in hoppers.head_block(body) if hoppers.KEY_SEEN.fullmatch(line) or line == KIND][:20]
     marks = [hoppers.DOOR] if hoppers.DOOR_SEEN.search(body) else []
     builds = [int(n) for n in hoppers.BUILDS_SEEN.findall(body)]
@@ -149,7 +157,12 @@ def link(value):
 
 
 def labels(value):
-    return [{"name": lb.get("name")} for lb in value if isinstance(lb, dict)][:100] if isinstance(value, list) else []
+    return [{"name": title(lb.get("name"))} for lb in value if isinstance(lb, dict)][:100] if isinstance(value, list) else []
+
+
+def record_lines(body):
+    """Of a review record: its "In short" lines."""
+    return "\n".join([status.SHORT_HEADING, *(f"- {line}" for line in status.in_short(body if isinstance(body, str) else None))])
 
 
 def steps(value):
@@ -201,7 +214,7 @@ FIELDS = [(re.compile(shape), fields) for shape, fields in (
     (r"pulls\?.*", [CHANGE]), (r"pulls/\d+", CHANGE), (r"pulls/\d+/commits\?.*", [{"sha": 1, **DATED, "author": USER}]),
     (r"issues\?.*", [REQUEST]), (r"issues/\d+", REQUEST), (r"issues/\d+/comments\?.*", [comment_bones]),
     (r"issues/\d+/events\?.*", [lambda e: pick(e, {"event": 1, "label": {"name": 1}, "actor": {"login": 1}}) if isinstance(e, dict) and e.get("event") == "labeled" else {}]),
-    (r"issues/comments/\d+", {"body": lambda body: "\n".join([status.SHORT_HEADING, *(f"- {line}" for line in status.in_short(body))])}),
+    (r"issues/comments/\d+", {"body": record_lines}),
     (rf"commits/{SHA}/statuses\?.*", [commit_status]),
     (rf"commits/{SHA}/check-runs\?.*", {"check_runs": [{"id": 1, "name": 1, "status": 1, "conclusion": 1, "started_at": 1, "completed_at": 1, "html_url": link, "check_suite": {"id": 1}}]}),
     (r"actions/(workflows/[^/?]+/)?runs\?.*", {"workflow_runs": [run]}),

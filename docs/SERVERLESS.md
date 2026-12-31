@@ -1110,7 +1110,13 @@ The times are GitHub's answers alone, not the floor's own work or AWS's. "Not mo
 
 **From GitHub's delivery to the page**, on that project: a little over a second for the mark, then about two until the floor is drawn again: some three to four seconds in all, with somebody at the page and the function already awake. That is worked out in the tests with the page's own code, each answer taking 0.1 of a second and a reading 0.8 from being asked for; a function that has to start first adds about a second.
 
-**What is kept** is one item for each project, `copy/NUMBER`, under GitHub's number for the repository (about 10 KB for the project above, 300 KB at most): numbers, titles, logins, labels, times, states, commit ids, branch names, the names of jobs and checks, links to GitHub, and the "In short" lines of each review. **Never** a description or a comment (only the factory's own marks in them, and the numbers of the requests a change closes), and no code, diff, file name, commit message, e-mail address or token. The list of fields is `FIELDS` in `factory/copied.py`; an answer not on it is not kept.
+**What is kept** is one item for each project, `copy/NUMBER`, under GitHub's number for the repository (about 10 KB for the project above, 300 KB at most):
+
+- **Of the work:** numbers, titles, labels, times, states, commit ids, branch and repository names, and links to GitHub; the names of jobs, checks and statuses; what started each run, and its workflow file's path; the words of the factory's own statuses and notices; the "In short" lines of each review.
+- **Of people:** their login, account number and kind of account (a person or a bot). Where what somebody wrote counts only if they may write to the project (a review record, say), the access GitHub says they have.
+- **Never** a description or a comment (only the factory's own marks in them, the numbers of the requests a change closes, and the change it reverts), nor code, a diff, an e-mail address or a token. Of a commit's message, only the number of the change it merged. No file's name but the workflow files' and the lessons file's.
+
+The list of fields is `FIELDS` in `factory/copied.py`; an answer not on it is not kept.
 
 **Who is shown it.** GitHub is asked first whether the person is still let in, as for everything on the floor, and the copy is looked for under the number GitHub gives them. Only people who may write to the project read it or add to it. One made while the repository had another name, or could be seen by other people, is not used.
 

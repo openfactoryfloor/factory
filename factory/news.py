@@ -99,8 +99,13 @@ def leave(store, repository: int, now: float, moved: bool = False, about: dict |
     only that it came."""
     if moved:                                            # first: if the second write fails, the one about access stands
         store.put(f"moved/{repository}", {"at": now}, until=now + DAY)
-    _tell(store, repository, now, numbers_of(about))     # before the mark itself: whoever sees that finds these
-    store.put(f"news/{repository}", {"at": now}, until=now + DAY)
+    try:
+        _tell(store, repository, now, numbers_of(about))     # before the mark itself: whoever sees that finds these
+    except Exception:
+        store.put(f"what/{repository}", {"from": now}, until=now + DAY)      # nothing is told, rather than something left out
+        raise                                            # (the delivery is not remembered, and is taken whole when it is sent again)
+    finally:                                             # whatever became of the numbers, that something came is not lost with them
+        store.put(f"news/{repository}", {"at": now}, until=now + DAY)
 
 
 def came_before(store, delivery: str) -> bool:

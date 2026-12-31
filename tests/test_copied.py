@@ -280,6 +280,40 @@ sys.exit(0 if done.wasSuccessful() and len(cuts) > 500 else 1)""" % (str(ROOT), 
 SECRET = "a-private-word"
 
 
+class Everything(dict):
+    """An answer of GitHub's with every field there could be: what is cut from it names every field that is kept."""
+
+    def __contains__(self, name): return True
+    def __missing__(self, name): return Everything()
+    def get(self, name, other=None): return self[name]
+
+
+def named(cut) -> set[str]:
+    """The names in an answer already cut, `outer.inner`, of whatever is at the end of each."""
+    if isinstance(cut, dict) and cut:
+        return {name + ("." + more if more else "") for name, inner in cut.items() for more in named(inner)}
+    return set().union(*map(named, cut)) if isinstance(cut, list) and cut else {""}
+
+
+def kept_of(fields) -> set[str]:
+    """Every field that `fields` lets through, found by giving them everything."""
+    whole = Everything(event="issue_comment", display_title="x", name=copied.STEPS[0], title=copied.NOTICES[0], context=copied.OURS[0], pull_requests=[Everything()],
+                       body=f"<!-- independent-review sha={'c' * 40} verdict=pass by=person -->")
+    def under(fields):                                   # noqa: E306
+        if isinstance(fields, dict):
+            return {name + ("." + more if more else "") for name, inner in fields.items() for more in under(inner)}
+        if isinstance(fields, list) and not callable(fields[0]):
+            return under(fields[0])
+        given = [whole, Everything({**whole, "event": "labeled"})]
+        if isinstance(fields, list):                     # a function of each in a list
+            return set().union(*(named(fields[0](one)) for one in given)) - {""}
+        if callable(fields):                             # a function of the field, which may be one thing or a list
+            found = set().union(*(named(fields(one)) for one in (*given, [whole])))
+            return found - {""} or {""}
+        return {""}
+    return under(fields) - {""}
+
+
 class WhatIsKept(unittest.TestCase):
     def test_none_of_the_words_people_wrote_and_nothing_with_no_fields(self):
         busy = mb.Busy()
@@ -317,11 +351,46 @@ class WhatIsKept(unittest.TestCase):
             self.assertNotIn("words", once)
         self.assertIsNone(copied.request_bones(None))
 
+    def test_what_is_not_text_is_not_kept(self):
+        for wrong in ({"words": SECRET}, [SECRET], 7, True):
+            for cut in (copied.change_bones, copied.request_bones):
+                self.assertIsNone(cut(wrong))
+            self.assertEqual(copied.labels([{"name": wrong}]), [{"name": None}])
+            self.assertNotIn(SECRET, copied.record_lines(wrong))
+        self.assertEqual([copied.change_bones(""), copied.request_bones(""), copied.change_bones(None)], ["", "", None])
+
+    def test_the_fields_kept_are_these_and_no_others(self):
+        # TO ADD A FIELD here is to keep more of what people wrote or are: say so in docs/SERVERLESS.md, "The stored copy", too.
+        user = ("user.id", "user.login", "user.type")
+        change = {"auto_merge", "base.ref", "body", "closed_at", "commits", "created_at", "draft", "head.ref", "head.repo.full_name", "head.sha", "html_url", "labels.name", "merge_commit_sha",
+                  "mergeable", "mergeable_state", "merged_at", "merged_by.id", "merged_by.login", "merged_by.type", "number", "state", "title", "updated_at", *user}
+        request = {"body", "closed_at", "created_at", "html_url", "labels.name", "number", "pull_request", "state", "state_reason", "title", "updated_at", *user}
+        self.assertEqual({shape.pattern: kept_of(fields) for shape, fields in copied.FIELDS + copied.FINAL}, {
+            r"pulls\?.*": change, r"pulls/\d+": change, r"issues\?.*": request, r"issues/\d+": request,
+            r"pulls/\d+/commits\?.*": {"sha", "commit.committer.date", "author.id", "author.login", "author.type"},
+            r"issues/\d+/comments\?.*": {"id", "html_url", "created_at", "updated_at", "body", *user},
+            r"issues/\d+/events\?.*": {"event", "label.name", "actor.login"},
+            r"issues/comments/\d+": {"body"},
+            rf"commits/{copied.SHA}/statuses\?.*": {"id", "context", "state", "created_at", "updated_at", "target_url", "description", "creator.id", "creator.login", "creator.type"},
+            rf"commits/{copied.SHA}/check-runs\?.*": {"check_runs." + one for one in ("id", "name", "status", "conclusion", "started_at", "completed_at", "html_url", "check_suite.id")},
+            r"actions/(workflows/[^/?]+/)?runs\?.*": {"workflow_runs." + one for one in (
+                "id", "run_number", "run_attempt", "status", "conclusion", "event", "head_branch", "head_sha", "created_at", "run_started_at", "updated_at", "path", "html_url", "display_title",
+                "triggering_actor.login", "actor.login", "pull_requests.number", "repository.full_name", "head_repository.full_name")},
+            r"actions/runs/\d+/jobs\?.*": {"jobs." + one for one in ("id", "name", "status", "conclusion", "run_attempt", "completed_at", "steps.name", "steps.conclusion")},
+            r"check-runs/\d+/annotations\?.*": {"title", "message"},
+            r"collaborators/[^/]+/permission": {"permission"}, r"branches/[^/]+": {"commit.sha"}, r"commits\?path=.*": {"commit.committer.date"},
+            rf"compare/{copied.SHA}\.\.\.{copied.SHA}": {"commits.commit.message"}, rf"commits/{copied.SHA}": {"commit.message"}})
+        # and of the words that are not cut to a title: whose, or which
+        self.assertNotIn("description", copied.commit_status({"context": "other", "description": SECRET}))
+        self.assertEqual(copied.notes([{"title": "other", "message": SECRET}]), [])
+        self.assertNotIn("display_title", copied.run({"event": "push", "display_title": SECRET}))
+        self.assertEqual(copied.merges(f"{SECRET} (#7)\n\n{SECRET}"), "(#7)")
+
     def test_it_lapses_and_is_removed_whole(self):
         floor = Floor()
         floor.reading()
         item = floor.table.get(KEY)
-        self.assertEqual(item.until, floor.clock() + copied.DAYS * 86_400)
+        self.assertEqual(item.until, floor.clock() + 14 * 86_400)      # as docs/SERVERLESS.md and the hosting tool say
         self.assertEqual(sorted(item.value), ["answers", "at", "format", "of", "whole"])
         copied.remove(floor.table, 1)
         self.assertFalse(floor.table.there(KEY))
@@ -361,13 +430,19 @@ class WhoIsShownIt(unittest.TestCase):
         self.assertEqual(self.asked, [])
 
     def test_somebody_who_may_only_read_neither_reads_nor_writes_it(self):
-        self.other.room.let_in = app.LET_IN["read"] if "read" in app.LET_IN else ("admin", "write", "read")
-        self.other.projects.standing = "read"
-        with mock.patch.object(self.other.projects, "_still_let_in", lambda project: None):
-            self.assertEqual(self.other.room.copies.read(self.other.projects, mb.SHOP), ({}, 0.0, 0.0))
-            self.other.room.copies.write(self.other.projects, mb.SHOP, {}, 1.0, 1.0)
+        # GitHub lets them in, and says which repository it is: what keeps them from the copy is that they may only read.
+        before = json.dumps(self.floor.table.get(KEY).value)
+        self.asked.clear()
+        self.other.busy.repo["permissions"] = {"admin": False, "push": False, "pull": True}
+        self.other.room.allowed = (*self.other.room.allowed, "read")
+        self.other.projects._still_let_in(mb.SHOP)
+        self.assertEqual((self.other.projects.standing, self.other.projects.repository[0]), ("read", 1))
+        self.assertEqual(self.other.room.copies.read(self.other.projects, mb.SHOP), ({}, 0.0, 0.0))
+        self.other.room.copies.write(self.other.projects, mb.SHOP, {}, 1.0, 1.0)
+        with mock.patch.object(self.other.projects, "_through_the_copy", side_effect=AssertionError("a reader's reading goes nowhere near the copy")):
+            self.assertTrue(self.other.reading()[0]["open"])                      # they have a floor, read from GitHub
         self.assertEqual(self.asked, [])
-        self.assertEqual(self.floor.table.get(KEY).value["whole"], self.floor.clock())
+        self.assertEqual(json.dumps(self.floor.table.get(KEY).value), before)
 
     def test_one_made_when_the_repository_was_seen_by_others_or_had_another_name_is_not_used(self):
         self.other.busy.repo["private"] = True
@@ -380,7 +455,7 @@ class WhoIsShownIt(unittest.TestCase):
         self.assertTrue(self.other.room.copies.read(self.other.projects, mb.SHOP)[0])
 
     def test_one_that_has_lapsed_is_not_there(self):
-        self.other.at[0] += copied.DAYS * 86_400
+        self.other.at[0] += 14 * 86_400
         self.assertEqual(self.other.room.copies.read(self.other.projects, mb.SHOP), ({}, 0.0, 0.0))
 
 

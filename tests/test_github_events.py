@@ -145,6 +145,9 @@ class WhatIsMarked(unittest.TestCase):
         with mock.patch.object(marks, "put_if", lambda *a, **k: None):            # always beaten: nothing is told, rather than something left out
             news.leave(marks, 1, 4003.0, about={"changes": [10]})
         self.assertEqual(marks.get("what/1").value, {"from": 4003.0})
+        with mock.patch.object(marks, "put_if", side_effect=store.StoreError("made up")), self.assertRaises(store.StoreError):
+            news.leave(marks, 1, 4004.0, about={"changes": [11]})                 # the numbers cannot be written: that something came is marked all the same
+        self.assertEqual([marks.get(name).value for name in ("news/1", "what/1")], [{"at": 4004.0}, {"from": 4004.0}])
         for wrong in ({"from": 1.0, "changes": [["A title", 2.0]]}, {"from": 1.0, "changes": "7"}, {"from": "1"}, {}):
             marks.put("what/1", wrong)
             self.assertIsNone(read.numbers_since(1, 5.0))

@@ -747,11 +747,13 @@ def pull_request_events(out: Writer, gh, pr: dict, cfg: dict, context: str, requ
 
 
 def head_review_events(gh, cfg: dict, pr: dict, statuses: list[dict], comments: list[dict], context: str = review_gate.CONTEXT,
-                       recorded: str | None = None, settle: int = SETTLE_SECONDS, made_by: dict | None = None) -> list[dict]:
+                       recorded: str | None = None, settle: int = SETTLE_SECONDS, made_by: dict | None = None, tests: bool = False,
+                       unsettled: list | None = None) -> list[dict]:
     """The review station's events on a pull request's present head commit, worked out exactly as `export` works
     them out, from the head commit's statuses and the pull request's comments as the caller read them (all of them:
     a list cut short gives other events). For a caller that must read little (sinks.own): no commit list, no
-    checks, one commit."""
+    checks, one commit. `tests` (0.159.8): the checks stations' on that commit as well, asked of GitHub here.
+    `unsettled`: as `export`."""
     now = datetime.datetime.strptime(recorded, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.timezone.utc) if recorded \
         else datetime.datetime.now(datetime.timezone.utc)
     recorded = now.strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -773,13 +775,13 @@ def head_review_events(gh, cfg: dict, pr: dict, statuses: list[dict], comments: 
             return [s for s in statuses if isinstance(s, dict)]
     out = Writer(factory, building, recorded)
     review_events(out, Given, pr["number"], head, station, context, records, review.get("automatic"), pr.get("created_at"), lifetime(pr)[1])
+    if tests and checks_stations(cfg):
+        checks_events(out, gh, pr["number"], head, checks_stations(cfg), *lifetime(pr))
     if made_by is not None:
         made_by.update(out.made_by)
-    unique: dict = {}
-    for e in out.events:
-        if e["time"][:19] + "Z" <= settled_until:
-            unique.setdefault(e["id"], e)
-    return sorted(unique.values(), key=lambda e: e["time"])
+    if unsettled is not None:
+        unsettled.extend(e for e in out.events if e["time"][:19] + "Z" > settled_until)
+    return settled(out.events, settled_until)
 
 
 def export(gh, cfg: dict, numbers: list[int] | None = None, limit: int = 30, since: str | None = None,

@@ -328,27 +328,48 @@ def _labels(thing: dict) -> list[str]:
     return [str(lb.get("name") or "").lower() for lb in thing.get("labels") or [] if isinstance(lb, dict)]
 
 
+JUST_NOW = "Something has just happened to that change on GitHub, so nothing was sent. Try again in a moment."
+
+
+def newest_now(gh, cfg: dict, pr: dict, recorded: str | None = None) -> list[dict]:
+    """What GitHub's records say now of the newest version of `pr`, as just read, and of no other: its review and its tests
+    (events.head_review_events). For a merge: one page each of its comments and that commit's statuses, and its tests.
+    Refused, to be pressed again, while they do not go together: something came of it within this second; the review gate is
+    working it out; or its records are no longer what the gate read when it said the version passed. (A record taken away, edited or
+    added makes the gate run again, which takes it seconds to a minute.)"""
+    from . import events
+    number, head, late = pr["number"], ((pr.get("head") or {}).get("sha") or "").lower(), []
+    comments, statuses = gh.pages(f"issues/{number}/comments", events.MAX_COMMENTS), gh.pages(f"commits/{head}/statuses", events.MAX_STATUSES)
+    own = events.head_review_events(gh, cfg, pr, statuses, comments, recorded=recorded, settle=1, tests=True, unsettled=late)
+    said = max((s for s in statuses if s.get("context") == review_gate.CONTEXT), key=lambda s: (s.get("created_at") or "", s.get("id") or 0), default={})
+    code, about = events.decision(said.get("state") or "", said.get("description"))[1], events.shared_with(said.get("description"))[0]
+    records = [(c, marker[1]) for c, marker in ((c, review_gate.parse_marker(c.get("body"))) for c in comments) if marker and marker[0] == head]
+    gone = code in ("review.pass", "review.pass_unattended") and about in (None, number) and not any(verdict == review_gate.PASS for _, verdict in records)
+    since = said.get("state") == "success" and any(verdict == review_gate.FINDINGS and max(c.get("created_at") or "", c.get("updated_at") or "") >= (said.get("created_at") or "") for c, verdict in records)
+    if late or code == "review.judging" or gone or since:
+        raise Refused(JUST_NOW)
+    return own
+
+
 def change_now(gh, cfg: dict, report: dict, number) -> dict:
-    """An open change as GitHub says it is NOW, for `merge` to judge: the pull request, and the review gate's statuses, the
-    records and the tests of its present version. Refused unless that is the version the page showed (`report`)."""
-    from . import events, status
+    """An open change as GitHub says it is NOW, for `merge` to judge: the pull request, and what is recorded of its newest
+    version (`newest_now`). Refused unless that is the version the page showed (`report`)."""
+    from . import status
     shown = next((c for c in report.get("open") or [] if c.get("number") == number), None) if type(number) is int else None
     if shown is None:
         raise Refused("That change is not open now. Read the project again: it may have been merged already.")
     try:
-        pr, late = gh.get(f"pulls/{number}"), []
-        own = events.export(gh, cfg, [number], context=review_gate.CONTEXT, settle=1, given={number: pr}, unsettled=late)
-        now = {**status.as_open(pr, own, gh.repo), "head": ((pr.get("head") or {}).get("sha") or "").lower(), "clashes": pr.get("mergeable") is False}
+        pr = gh.get(f"pulls/{number}")
+        head, branch = ((pr.get("head") or {}).get("sha") or "").lower(), (cfg.get("raw") or {}).get("branch")
+        if pr.get("state") != "open" or branch and (pr.get("base") or {}).get("ref") != branch:
+            raise Refused("That change is not open on GitHub now. Read the project again.")
+        if head != shown.get("head"):
+            raise Refused(f"That change {CHANGED}.")
+        return {**status.as_open(pr, newest_now(gh, cfg, pr), gh.repo), "head": head, "clashes": pr.get("mergeable") is False}
+    except Refused:
+        raise
     except Exception as e:  # noqa: BLE001  nothing has been sent: said in words
         raise Refused("GitHub could not be asked how that change stands just now, so nothing was sent. Try again in a moment.") from e
-    branch = (cfg.get("raw") or {}).get("branch")
-    if pr.get("state") != "open" or branch and (pr.get("base") or {}).get("ref") != branch:
-        raise Refused("That change is not open on GitHub now. Read the project again.")
-    if now["head"] != shown.get("head"):
-        raise Refused(f"That change {CHANGED}.")
-    if late:                                             # something came of it within this second: not judged without it
-        raise Refused("Something has just happened to that change on GitHub, so nothing was sent. Try again in a moment.")
-    return now
 
 
 def _waiting_now(gh, cfg: dict, report: dict, number, shown) -> dict:

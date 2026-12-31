@@ -783,18 +783,22 @@ class Door:
                 going = "next"
         return going
 
-    def _change(self, gh, projects, pr: dict) -> dict:
+    def _change(self, gh, projects, pr: dict, merging: bool = False) -> dict:
         """An open pull request as the status report reads it (status.gather): its events, how often it was sent
-        back, and where it stands, so that the bin's own rule (hoppers.in_the_bin) answers here as it does there."""
-        from . import events, review_gate, status
+        back, and where it stands, so that the bin's own rule (hoppers.in_the_bin) answers here as it does there.
+        `merging` (0.159.8): as a merge from the project's page reads it (decide.newest_now), its newest version alone."""
+        from . import decide, events, review_gate, status
         now = datetime.datetime.fromtimestamp(self.clock(), datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-        own = events.export(gh, self._cfg(projects), [pr["number"]], context=review_gate.CONTEXT, recorded=now, settle=1)
+        try:
+            own = decide.newest_now(gh, self._cfg(projects), pr, now) if merging else events.export(gh, self._cfg(projects), [pr["number"]], context=review_gate.CONTEXT, recorded=now, settle=1)
+        except decide.Refused as e:
+            raise PageRefused(str(e)) from None
         found = {**status.as_open(pr, own, self.project), "title": str(pr.get("title") or ""),      # (with its tests on the present version)
                  "review_skipped": status.review_skipped(pr, own)}
         # What the review last said of this version, in its own "In short" lines (one read of its record), where it said.
         _, event = status.stand(pr, own)
         outcome = (event or {}).get("outcome")
-        if outcome in ("pass", "sent_back"):
+        if outcome in ("pass", "sent_back") and not merging:
             said, ident = [], status.comment_id((event or {}).get("evidence"))
             if ident:
                 try:
@@ -1660,7 +1664,7 @@ class Page(Door):
             # person need not press again. Every read of the pull request is held to the same checks (_pr_at).
             self.sleep(1)
             pr = self._pr_at(gh, listed["number"], head, default)
-        change = self._change(gh, projects, pr)
+        change = self._change(gh, projects, pr, merging)
         try:
             label = ((hoppers.settings(cfg) or {}).get("bin") or {}).get("label")
         except hoppers.HopperError:

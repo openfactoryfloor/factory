@@ -17,7 +17,7 @@ bucket, its keys, its images and its rules.
     python3 hosting/aws_serverless.py update shop --not-served-link URL|none
     python3 hosting/aws_serverless.py update shop --sign-in-auto on|off
     python3 hosting/aws_serverless.py update shop --measure-readings on|off
-    python3 hosting/aws_serverless.py update shop --github-news on|off --check-often on|off
+    python3 hosting/aws_serverless.py update shop --github-news on|off [--check-often off]
     python3 hosting/aws_serverless.py update shop --app-slug SLUG | --no-app-slug
     python3 hosting/aws_serverless.py update shop --account https://account.example.com/setup | --no-account
     python3 hosting/aws_serverless.py update shop --builder-commits COMMIT[,COMMIT…]|none
@@ -173,11 +173,15 @@ MEASURE = "FACTORY_MEASURE_READINGS"             # its one value here is `1`: of
 # TOLD WHAT GITHUB SAYS (`update NAME --github-news on|off`, from 0.146.0: docs/SERVERLESS.md, "Told by GitHub"). On, the
 # floor reads the marks that the function which takes GitHub's deliveries (factory/github_events.py) leaves in a table of
 # their own, and its role may read that table and nothing more. This tool makes neither that function nor that table yet:
-# turning it on is refused until the table is there. `--check-often on` lets a page in use ask the floor every few seconds,
-# and goes with it. Neither at create nor for --all; `list` says which floors have them.
+# turning it on is refused until the table is there. Neither at create nor for --all; `list` says which floors have it.
+# ASKING OFTEN (FACTORY_CHECK_OFTEN: a page in use asks the floor every few seconds) IS NOT AVAILABLE YET: `on` is refused.
+# Within the whole API's limit (RATE) a few open pages would use it up for everybody, and that one question cannot be
+# given a route with a limit of its own: the floor answers 404 to whatever did not come by $default (on_lambda.front), and
+# an open page takes a 404 to mean the floor is no longer open to it. `off` takes away a setting put there by hand.
 NEWS, OFTEN = "FACTORY_GITHUB_NEWS", "FACTORY_CHECK_OFTEN"
 NEWS_SINCE = "0.146.0"
-VERSION_ROUTE = "GET /api/v1/projects/{owner}/{repo}/version"      # "has this project changed?": asked often, it needs a limit apart from the whole API's (RATE)
+OFTEN_WORDS = ("--check-often on is not available yet: pages asking every few seconds would use up what the whole floor may be asked, and there is no way yet to give that "
+               "question a limit of its own. An open page asks every half minute. Nothing was changed.")
 NEWS_LEAVE = "read-github-news"                  # the one leave a floor's role may carry that `create` does not give (LEAVES)
 # THE REPOSITORIES LISTING'S TWO LINKS (`update NAME --app-slug SLUG` / `--account ADDRESS`, from 0.144.0: docs/APP.md,
 # "Every repository you can reach"). The GitHub App's slug, for GitHub's page to install it on another account; and an
@@ -370,39 +374,19 @@ def news_name(name: str) -> str:
     return table_name(name) + "-inbox"
 
 
-def news_fits(aws: Aws, one: dict, version: str, told, often, account: str) -> None:
-    """Can this floor be told what GitHub says, and its pages ask often? Refused here, before anything is changed."""
+def news_fits(aws: Aws, one: dict, version: str, told, account: str) -> None:
+    """Can this floor be told what GitHub says? Refused here, before anything is changed."""
     name = one["name"]
     if one["role"] != role_name(name) or role_there(aws, name, account) is None:
         raise Stop(f"{name} does not run with the role this tool makes ({role_name(name)}). Nothing was changed.")
-    if told is not True and often is not True:
+    if told is not True:
         return
     if not one["stored"]:
-        raise Stop(f"{name} serves the projects it was given, and --github-news and --check-often are only for a floor that serves {STORED_WORDS} (the app refuses to start with them otherwise). Nothing was changed.")
+        raise Stop(f"{name} serves the projects it was given, and --github-news is only for a floor that serves {STORED_WORDS} (the app refuses to start with it otherwise). Nothing was changed.")
     if version_of(version) is None or version_of(version) < version_of(NEWS_SINCE):
         raise Stop(f"{name} would run version {version}, which cannot be told what GitHub says: that came with {NEWS_SINCE}. Nothing was changed. Give --version {NEWS_SINCE} or later as well.")
-    if told is False or (told is KEEP and not one["news"]):
-        raise Stop("--check-often on goes with --github-news on: without it there is nothing sooner to see. Nothing was changed.")
-    if often is True:
-        often_fits(aws, one)
-    if told is True and aws("dynamodb", "describe-table", "--table-name", news_name(name), missing=("ResourceNotFoundException",)) is None:
+    if aws("dynamodb", "describe-table", "--table-name", news_name(name), missing=("ResourceNotFoundException",)) is None:
         raise Stop(f"There is no table {news_name(name)} yet, where GitHub's deliveries are marked. Nothing was changed: docs/SERVERLESS.md, \"Told by GitHub\", says what is made first.")
-
-
-def often_fits(aws: Aws, one: dict) -> None:
-    """Pages may ask often only where that one question has a limit of its own: within the whole API's (RATE a second)
-    a few open pages would use it up, and everybody's floor would be refused with them. It only asks."""
-    name, words = one["name"], ("Pages asking every few seconds would use up what the whole floor may be asked, and everybody would be turned away. Nothing was changed. ")
-    api = api_there(aws, name) if at_own_address(one["env"]) else None
-    if api is None:
-        raise Stop(f"{name} has no API in front of it, so \"has this project changed?\" cannot have a limit of its own. " + words
-                   + "Only a floor at an address of its own (`create --address`) can have one.")
-    def limited(stage: dict) -> bool:
-        limits = (stage.get("RouteSettings") or {}).get(VERSION_ROUTE) or {}
-        return stage.get("StageName") == DEFAULT and all(isinstance(limits.get(k), (int, float)) and limits[k] > 0 for k in ("ThrottlingRateLimit", "ThrottlingBurstLimit"))
-    if not any(r.get("RouteKey") == VERSION_ROUTE for r in api["routes"]) or not any(limited(s) for s in api["stages"]):
-        raise Stop(f"\"Has this project changed?\" has no limit of its own on {name}. " + words
-                   + f"First give its API ({api['id']}) the route `{VERSION_ROUTE}`, leading where $default leads, and give that route a limit: docs/SERVERLESS.md, \"Told by GitHub\", says how.")
 
 
 def serving(one: dict) -> str:
@@ -1325,11 +1309,13 @@ def update(aws: Aws, names: list[str], everything: bool, version: str | None, de
     or None to take the setting away. `measure`: True or False to have the floor write each reading's log line
     (FACTORY_MEASURE_READINGS=1), or not; for floors named, never --all. `slug`, `setup_page`: FACTORY_APP_SLUG and
     FACTORY_ACCOUNT, each held to the app's form, or None to take it away; for floors named, never --all. `told`, `often`:
-    True or False for FACTORY_GITHUB_NEWS and FACTORY_CHECK_OFTEN, on a floor that serves the records. Left out
+    True or False for FACTORY_GITHUB_NEWS and FACTORY_CHECK_OFTEN (True refused for now), on a floor that serves the records. Left out
     (KEEP), the floor keeps what it has, whatever else changes."""
     if version is None and decide is None and repos is None and secret is KEEP and key is KEEP and theme is KEEP and link is KEEP and not stored and auto is KEEP and builders is KEEP and measure is KEEP and slug is KEEP and setup_page is KEEP and told is KEEP and often is KEEP:
         raise Stop("Update what? Give --version, --decide on|off, --repo, --secret, --shared-key, --own-key, --theme, --not-served-link, --sign-in-auto on|off, --builder-commits, "
-                   "--measure-readings on|off, --app-slug, --account, --github-news on|off or --check-often on|off.")
+                   "--measure-readings on|off, --app-slug, --account, --github-news on|off or --check-often off.")
+    if often is True:
+        raise Stop(OFTEN_WORDS)
     if slug is not KEEP and slug is not None and not slug_fits(slug):
         raise Stop(SLUG_WORDS + " `--no-app-slug` takes it away. Nothing was changed.")
     if setup_page is not KEEP and setup_page is not None and not account_fits(setup_page):
@@ -1389,8 +1375,8 @@ def update(aws: Aws, names: list[str], everything: bool, version: str | None, de
                        f"with. Nothing was changed. Give --sign-in-auto off as well.")
         if auto is True:
             auto_fits(version or one["version"], one["name"])
-        if told is not KEEP or often is True:
-            news_fits(aws, one, version or one["version"], told, often, account)
+        if told is not KEEP:
+            news_fits(aws, one, version or one["version"], told, account)
     if secret is not KEEP and secret is not None:
         secret = floor.secret_there(aws, secret, account, region)
     # The key each floor is to have, asked for (and only asked for) before anything is touched: there already and
@@ -1448,9 +1434,7 @@ def update(aws: Aws, names: list[str], everything: bool, version: str | None, de
         elif told is False:                              # and asking often with it: the app refuses to start with that alone
             env.pop(NEWS, None)
             env.pop(OFTEN, None)
-        if often is True:
-            env[OFTEN] = "1"
-        elif often is False:
+        if often is False:
             env.pop(OFTEN, None)
         if builders is None:
             env.pop(BUILDERS, None)
@@ -1512,7 +1496,7 @@ def update(aws: Aws, names: list[str], everything: bool, version: str | None, de
                                           *([] if measure is KEEP else ["it writes a line to its log for each reading, naming the project read: turn it off when you have measured" if measure
                                                                         else "it no longer writes a line for each reading"]),
                                           *([] if told is KEEP else ["it is told when something happens on GitHub, and its page shows it sooner" if told else "it is no longer told when something happens on GitHub, and reads GitHub as it did before"]),
-                                          *([] if often is KEEP else ["a page in use asks it every few seconds whether anything changed" if often else "a page in use asks it every half minute whether anything changed"]),
+                                          *([] if often is KEEP else ["a page in use asks it every half minute whether anything changed"]),
                                           *([] if auto is KEEP else ["it signs people in by itself when they arrive with no sign-in" if auto else "it shows the button to sign in, and begins nothing by itself"]),
                                           *([] if builders is KEEP else [f"its Request page trusts the builder at {len(builders.split(','))} commit{'' if len(builders.split(',')) == 1 else 's'}: {builders}"
                                                                          if builders else "its Request page trusts no builder commit, so it sends from no project"]),
@@ -1998,7 +1982,7 @@ def main(argv: list[str] | None = None, aws: Aws | None = None) -> int:
                     "and what the reading was made of (docs/APP.md); meant to be on briefly, to measure. `off` takes it away")
     up.add_argument("--github-news", choices=("on", "off"), help="for floors named that serve the projects kept as records: `on` has the floor read what GitHub's deliveries marked in its table "
                     "factory-floor-NAME-inbox, which must be there (docs/SERVERLESS.md, \"Told by GitHub\"). `off` takes it away. Needs version " + NEWS_SINCE + " or later")
-    up.add_argument("--check-often", choices=("on", "off"), help="with --github-news: `on` lets a page in use ask every few seconds whether anything changed; `off` puts it back to every half minute")
+    up.add_argument("--check-often", choices=("on", "off"), help="`on`, a page in use asking every few seconds whether anything changed, is not available yet, and is refused; `off` takes the setting away where it was put by hand")
     which = up.add_mutually_exclusive_group()
     which.add_argument("--shared-key", action="store_true", help="move the floors named to the one KMS key the floors here share. Everybody on them signs in again, once")
     which.add_argument("--own-key", action="store_true", help="give each floor named a KMS key of its own. Everybody on them signs in again, once")

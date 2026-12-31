@@ -2088,44 +2088,29 @@ class ToldByGitHub(unittest.TestCase):
     def leaves(self, cloud):
         return cloud.roles[FN + "-lambda"]["inline"]
 
-    def limited(self, cloud, limits={"ThrottlingRateLimit": 20.0, "ThrottlingBurstLimit": 40}, key=tool.VERSION_ROUTE, route=True):
-        """The floor at an address of its own, behind its API; with a route for "has it changed?", and its limit, as asked."""
-        env_of(cloud)["FACTORY_HOSTED"] = ADDRESS
-        cloud.apis["api0001"] = {"ApiId": "api0001", "Name": FN, "ProtocolType": "HTTP", "DisableExecuteApiEndpoint": True, "Tags": tool.front_tags("shop", NAME, ZONE),
-                                 "integrations": [], "routes": [{"RouteKey": "$default"}, *([{"RouteKey": key}] if route else [])],
-                                 "stages": [{"StageName": "$default", "DefaultRouteSettings": {"ThrottlingRateLimit": 5, "ThrottlingBurstLimit": 25}, "RouteSettings": {key: limits} if limits else {}}]}
-        return cloud
-
-    def test_asking_often_is_refused_until_that_question_has_a_limit_of_its_own(self):
-        both = ("update", "shop", "--github-news", "on", "--check-often", "on")
-        for cloud, words in ((self.cloud(), "has no API in front of it"), (self.limited(self.cloud(), None, route=False), "has no limit of its own on shop"),
-                             (self.limited(self.cloud(), None), "has no limit of its own on shop"), (self.limited(self.cloud(), route=False), "has no limit of its own on shop"),
-                             (self.limited(self.cloud(), {"ThrottlingRateLimit": 0, "ThrottlingBurstLimit": 0}), "has no limit of its own on shop"),
-                             (self.limited(self.cloud(), {"DetailedMetricsEnabled": True}), "has no limit of its own on shop"),
-                             (self.limited(self.cloud(), key="POST /api/v1/github/events"), "has no limit of its own on shop")):
-            code, said = run(cloud, *both)
-            self.assertEqual((code, cloud.did), (2, []), said)
-            self.assertIn(words, said)
+    def test_asking_often_is_not_available_yet_and_is_refused_whatever_the_floor(self):
+        for argv in (("shop", "--check-often", "on"), ("shop", "--github-news", "on", "--check-often", "on"), ("--all", "--check-often", "on")):
+            cloud = self.cloud()
+            code, said = run(cloud, "update", *argv)
+            self.assertEqual((code, cloud.asked), (2, []), said)                          # AWS is asked nothing
+            self.assertIn("--check-often on is not available yet", said)
             self.assertIn("Nothing was changed.", said)
-        cloud = self.limited(self.cloud())
-        code, said = run(cloud, *both)
-        self.assertEqual((code, env_of(cloud)["FACTORY_CHECK_OFTEN"]), (0, "1"), said)
-        cloud.apis.clear()                                                                # turning it off asks nothing of the API
-        self.assertEqual(run(cloud, "update", "shop", "--check-often", "off")[0], 0)
-        self.assertNotIn("FACTORY_CHECK_OFTEN", env_of(cloud))
+        cloud = self.cloud()
+        env_of(cloud).update(FACTORY_GITHUB_NEWS="dynamodb://" + self.INBOX, FACTORY_CHECK_OFTEN="1")      # put there by hand
+        self.assertIn("checks often", run(cloud, "list")[1])
+        code, said = run(cloud, "update", "shop", "--check-often", "off")
+        self.assertEqual((code, "FACTORY_CHECK_OFTEN" in env_of(cloud), env_of(cloud)["FACTORY_GITHUB_NEWS"]), (0, False, "dynamodb://" + self.INBOX), said)
+        self.assertIn("every half minute", said)
 
     def test_on_and_off(self):
-        cloud = self.limited(self.cloud())
+        cloud = self.cloud()
         before, had = dict(env_of(cloud)), set(self.leaves(cloud))
         code, said = run(cloud, "update", "shop", "--github-news", "on")
         self.assertEqual((code, did(cloud)), (0, ["iam put-role-policy", "lambda update-function-configuration"]), said)
         self.assertEqual(env_of(cloud), {**before, "FACTORY_GITHUB_NEWS": "dynamodb://" + self.INBOX})
         self.assertEqual(self.leaves(cloud)["read-github-news"]["Statement"],
                          [{"Effect": "Allow", "Action": "dynamodb:GetItem", "Resource": f"arn:aws:dynamodb:{REGION}:{ACCOUNT}:table/{self.INBOX}"}])
-        since = len(cloud.did)
-        code, said = run(cloud, "update", "shop", "--check-often", "on")
-        self.assertEqual((code, did(cloud, since)), (0, ["lambda update-function-configuration"]), said)
-        self.assertEqual(env_of(cloud)["FACTORY_CHECK_OFTEN"], "1")
+        env_of(cloud)["FACTORY_CHECK_OFTEN"] = "1"                                        # put there by hand (the tool gives it to no floor yet)
         listed = run(cloud, "list")[1]
         self.assertIn("told by GitHub  checks often", listed)
         self.assertEqual(run(cloud, "update", "shop", "--decide", "on")[0], 0)            # every other change keeps both, and is not refused for the leave
@@ -2142,10 +2127,8 @@ class ToldByGitHub(unittest.TestCase):
         for cloud, argv, words in ((self.cloud(inbox=False), ("shop", *on), f"There is no table {self.INBOX} yet"),
                                    (self.cloud(version="0.145.1"), ("shop", *on), "that came with 0.146.0"),
                                    (Cloud(images=("0.146.0-lambda",)).function(version="0.146.0"), ("shop", *on), "only for a floor that serves"),
-                                   (self.cloud(), ("shop", "--check-often", "on"), "goes with --github-news on"),
-                                   (self.cloud(), ("shop", "--github-news", "off", "--check-often", "on"), "goes with --github-news on"),
                                    (self.cloud(), ("--all", *on), "for floors you name, never for --all."),
-                                   (self.cloud(), ("--all", "--check-often", "on"), "for floors you name, never for --all.")):
+                                   (self.cloud(), ("--all", "--check-often", "off"), "for floors you name, never for --all.")):
             code, said = run(cloud, "update", *argv)
             self.assertEqual((code, cloud.did), (2, []), (argv, said))
             self.assertIn(words, said)

@@ -32,7 +32,7 @@ def guid(n=1):
 
 
 def event(installation=OURS, repository=(SHOP, NUMBER), action="edited", **more):
-    return {"action": action, "sender": {"login": "somebody", "id": 5}, "title": "A private title",
+    return {"action": action, "sender": {"login": "somebody", "id": 5, "title": "A private title"},
             **({"installation": {"id": installation}} if installation is not None else {}),
             **({"repository": {"id": repository[1], "full_name": repository[0], "private": True}} if repository else {}), **more}
 
@@ -334,10 +334,11 @@ SETTINGS = {"AWS_REGION": "eu-west-2", "AWS_ACCESS_KEY_ID": made_up_aws.ACCESS["
 
 
 class OnLambda(unittest.TestCase):
-    """The function whole, from its settings, over a made-up AWS: two tables, so what it writes and where is seen."""
+    """The function whole, from its settings, over a made-up AWS: three tables, so what it writes and where is seen."""
 
     def setUp(self):
         self.floors, self.inbox = made_up_aws.Table("factory-floor"), made_up_aws.Table("factory-inbox")
+        self.copies = made_up_aws.Table("factory-copy")
         self.secrets = made_up_aws.Secrets({"floor/github-webhook": SECRET})
         record = served.record(SHOP, NUMBER, "always", False, None)
         self.floors.items[f"{HOST}|project/{SHOP}"] = {"name": {"S": f"{HOST}|project/{SHOP}"}, "value": {"S": json.dumps(record)}, "version": {"S": "v"}}
@@ -347,7 +348,7 @@ class OnLambda(unittest.TestCase):
             if host.startswith("secretsmanager."):
                 return self.secrets(req, timeout)
             assert host.startswith("dynamodb."), host                            # GitHub is asked nothing, and no function is run
-            return (self.inbox if json.loads(req.data)["TableName"] == "factory-inbox" else self.floors)(req, timeout)
+            return {"factory-inbox": self.inbox, "factory-copy": self.copies}.get((said := json.loads(req.data)).get("TableName") or next(iter(said["RequestItems"])), self.floors)(req, timeout)
         self.out = io.StringIO()
         for patch in (mock.patch.dict(os.environ, SETTINGS, clear=True), mock.patch.object(signin, "_straight", types.SimpleNamespace(open=route))):
             patch.start()
@@ -372,6 +373,61 @@ class OnLambda(unittest.TestCase):
         self.assertEqual({one[0] for one in self.inbox.asked}, {"GetItem", "PutItem"})      # its role needs no leave to change, remove or list
         self.assertEqual({one[1] for one in self.floors.asked}, {f"{HOST}|project/{SHOP}"})      # of the floor's own table, the record and nothing else
         self.assertEqual(sorted(self.inbox.items), [f"{HOST}|news/{NUMBER}", f"{HOST}|seen/{guid(1)}", f"{HOST}|seen/{guid(2)}"])
+
+    def test_the_stored_copy_of_what_is_taken_away_is_deleted_and_nothing_else_is_asked_of_its_table(self):
+        """To the request: one for them all, by name, of the one kind AWS takes no condition with and answers with nothing of what it deleted. The copy of another project, and of another floor in the same table, stay."""
+        for n in (NUMBER, 102, 103):
+            for host in (HOST, "other.example.com"):
+                name = f"{host}|copy/{n}"
+                self.copies.items[name] = {"name": {"S": name}, "value": {"S": '{"title": "A private title"}'}, "version": {"S": "v"}}
+        with mock.patch.dict(os.environ, {"FACTORY_COPY": "dynamodb://factory-copy"}), mock.patch.object(ge.time, "sleep") as slept:
+            copy = ge.Copy()
+            for n, (name, what, _) in enumerate(MARKS[:10], 1):      # everything that happens, and one made private: nothing of it touches a copy
+                self.send(name, what, n=n, copy=copy)
+            self.assertEqual((self.copies.asked, slept.mock_calls), ([], []))
+            what = event(repository=None, action="removed", repositories_removed=repos((SHOP, NUMBER), ("example/unserved", 102)))
+            self.assertEqual(self.send("installation_repositories", what, n=20, copy=copy)["statusCode"], 202)
+            self.assertEqual(self.send("installation_repositories", {**what, "installation": {"id": THEIRS}, "repositories_removed": repos((SHOP, 103))}, n=21, copy=copy)["statusCode"], 202)      # nor an installation that is not on the list
+        self.assertEqual([(target, body) for target, _, body, _ in self.copies.asked],
+                         [("BatchWriteItem", {"RequestItems": {"factory-copy": [{"DeleteRequest": {"Key": {"name": {"S": f"{HOST}|copy/{n}"}}}} for n in (NUMBER, 102)]}})])
+        self.assertEqual(sorted(self.copies.items), [f"{HOST}|copy/103", *(f"other.example.com|copy/{n}" for n in (NUMBER, 102, 103))])
+        self.assertIn(f"github-events: {ge.FORGOTTEN} (2 repositories)", self.out.getvalue().splitlines())
+        self.assertGreater(slept.mock_calls[0].args[0], ge.news.REMEMBERED)      # past what a floor remembers of the marks
+
+    def test_a_copy_that_cannot_be_deleted_is_said_and_taken_whole_when_it_is_sent_again(self):
+        """Its role lacks the leave, say. What can go goes, the marks stand, and GitHub is told it was not taken."""
+        name, what = f"{HOST}|copy/{NUMBER}", event(repository=None, action="deleted", repositories=repos((SHOP, NUMBER)))
+        self.copies.items[name] = {"name": {"S": name}, "value": {"S": "{}"}, "version": {"S": "v"}}
+        self.copies.how = "AccessDeniedException"
+        with mock.patch.dict(os.environ, {"FACTORY_COPY": "dynamodb://factory-copy"}), mock.patch.object(ge.time, "sleep"):
+            copy = ge.Copy()
+            self.assertEqual((self.send("installation", what, copy=copy)["statusCode"], name in self.copies.items, f"{HOST}|moved/{NUMBER}" in self.inbox.items), (503, True, True))
+            self.assertNotIn(ge.FORGOTTEN, self.out.getvalue())
+            self.copies.how, self.copies.busy = None, 1      # and AWS may do some of what it is asked, and say so
+            self.assertEqual((self.send("installation", what, copy=copy)["statusCode"], name in self.copies.items), (503, True))
+            self.copies.busy = 0
+            self.assertEqual((self.send("installation", what, copy=copy)["statusCode"], name in self.copies.items), (202, False))
+
+    def test_everything_an_account_takes_away_goes_and_is_marked_first(self):
+        """Six hundred at once, more than are looked for here, and one of them served: past those there is no telling, so all are marked before any copy goes."""
+        many = [(f"example/other-{n}", 10_000 + n) for n in range(600)] + [(SHOP, NUMBER)]
+        order = []
+        for _, n in many:
+            name = f"{HOST}|copy/{n}"
+            self.copies.items[name] = {"name": {"S": name}, "value": {"S": "{}"}, "version": {"S": "v"}}
+        self.copies.before = lambda *a: order.append(sum("|moved/" in name for name in self.inbox.items))
+        with mock.patch.dict(os.environ, {"FACTORY_COPY": "dynamodb://factory-copy"}), mock.patch.object(ge.time, "sleep") as slept:
+            self.assertEqual(self.send("installation", event(repository=None, action="deleted", repositories=repos(*many)), copy=ge.Copy())["statusCode"], 202)
+        self.assertEqual((self.copies.items, len(order), min(order), len(slept.mock_calls)), ({}, 25, 601 - ge.REPOSITORIES, 1))      # (the first hundred were looked for, and are not served)
+        self.assertIn(f"{HOST}|moved/{NUMBER}", self.inbox.items)
+        self.assertNotIn(f"{HOST}|moved/10000", self.inbox.items)
+
+    def test_the_copy_of_a_project_whose_record_went_first_goes_all_the_same(self):
+        name = f"{HOST}|copy/102"
+        self.copies.items[name] = {"name": {"S": name}, "value": {"S": "{}"}, "version": {"S": "v"}}
+        with mock.patch.dict(os.environ, {"FACTORY_COPY": "dynamodb://factory-copy"}), mock.patch.object(ge.time, "sleep"):
+            self.assertEqual(self.send("installation", event(repository=None, action="deleted", repositories=repos(("example/unserved", 102))), copy=ge.Copy())["statusCode"], 202)
+        self.assertEqual((self.copies.items, self.inbox.items), ({}, {}))
 
     def test_the_secret_is_read_once_and_nothing_of_it_or_of_any_delivery_is_said(self):
         for n in range(5):

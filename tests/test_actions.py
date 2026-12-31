@@ -1,6 +1,9 @@
 """The one list of what a floor can do (factory/actions.py), held to the page and to the server. A button with no
 agent route, and not marked a person's with a reason, fails here. So does an address the server answers that is not on
-the list, or one on the list that it does not answer. Offline: GitHub and AWS are made up, and so is every key."""
+the list, or one on the list that it does not answer. Offline: GitHub and AWS are made up, and so is every key.
+
+WHAT IT CANNOT SEE. A route the server matches by splitting the address into pieces, with no pattern and with no address
+written whole, is not found. Of the functions beside the floor, only one named `handler`, in a file of factory/, is."""
 import ast
 import io
 import json
@@ -93,11 +96,15 @@ def real(address: str) -> str:
 
 def called(source: str) -> set[tuple[str, str]]:
     """(method, address) of everything the page asks its server for, as the list writes them."""
+    choice = r"""\w+\s*\?\s*"[^"]*"\s*:\s*"[^"]*"(?=\s*[,)])"""      # one whole address or another: `asked ? "this" : "that"`, both read
     piece = r"""(?:"[^"]*"|encodeURIComponent\([\w.]+\)|\([^()]*\)|[\w.]+)"""
     found = set()
-    calls = re.findall(rf"\b(api|send)\(\s*({piece}(?:\s*\+\s*{piece})*)", source)
+    calls = re.findall(rf"\b(api|send)\(\s*({choice}|{piece}(?:\s*\+\s*{piece})*)", source)
     assert len(calls) == len(re.findall(r"\b(?:api|send)\(", source)), "a call whose address this test cannot read"
     for how, said in calls:
+        if re.fullmatch(choice[:choice.index("(?=")], said):
+            found |= {("GET" if how == "api" else "POST", "/api/v1/" + one.split("?")[0]) for one in re.findall(r'"([^"]*)"', said)}
+            continue
         assert said.startswith('"'), f"an address the page makes up elsewhere: {said}"
         addresses = [""]
         for part in re.findall(piece, said):
@@ -176,6 +183,13 @@ class ThePage(unittest.TestCase):
         with self.assertRaises(AssertionError):
             called("send(somewhere, {})")
 
+    def test_an_address_chosen_between_two_is_read_as_both(self):
+        self.assertEqual(called('api(back ? "repositories?back=1" : "tidy")'), {("GET", "/api/v1/repositories"), ("GET", "/api/v1/tidy")})
+        self.assertEqual(called('send(back ? "tidy" : "sweep", {})'), {("POST", "/api/v1/tidy"), ("POST", "/api/v1/sweep")})
+        for unread in ('api(back ? somewhere : "tidy")', 'api(back ? "tidy" : somewhere)', 'api(back ? "tidy/" : "sweep/" + name)', 'api(a && b ? "tidy" : "sweep")'):
+            with self.subTest(unread), self.assertRaises(AssertionError):
+                called(unread)
+
     def test_the_page_asks_its_server_in_no_other_way(self):
         self.assertEqual(re.findall(r"\bfetch\(([^,)]*)", PAGE), ['"/api/v1/" + path'] * 2)      # `api` and `send`
         self.assertEqual(len(re.findall(r"\b(?:api|send)\b(?!\()", re.sub(r"//.*|<!--.*?-->|\"[^\"]*\"", "", PAGE))), 2, "`api` and `send` are only ever called, never handed on")
@@ -226,7 +240,8 @@ class BesideTheFloor(unittest.TestCase):
                 self.assertEqual(self.case.send(n=4, rawPath=real(a.address))["statusCode"], 404, a.address)
 
     def test_nothing_else_beside_the_floor_answers_requests(self):
-        """Every file whose function takes a request from AWS's front. A new one is to be listed, and reached by a test."""
+        """Every file of factory/ with a function named `handler` that takes a request from AWS's front (one by another name
+        is not seen here). A new one is to be listed, and reached by a test."""
         found = {path.name for path in (ROOT / "factory").glob("*.py") if re.search(r"^def handler\(event", path.read_text(encoding="utf-8"), re.M)}
         self.assertEqual(found, {"on_lambda.py", "github_events.py"})
 

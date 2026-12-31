@@ -2283,7 +2283,8 @@ class TheFeed(unittest.TestCase):
                                                         "FACTORY_COPY": env_of(cloud)["FACTORY_COPY"]})
         # On the stored copies the receiver may delete, and nothing else, nor be told what was there; and it is no leave of the floor's.
         self.assertEqual(cloud.roles["deliveries-role"]["inline"][tool.FORGET_LEAVE], {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Action": "dynamodb:BatchWriteItem",
-            "Resource": f"arn:aws:dynamodb:{REGION}:{ACCOUNT}:table/factory-floor-shop-copy", "Condition": {"ForAllValues:StringEquals": {"dynamodb:Attributes": ["name"]}, "Null": {"dynamodb:Attributes": "false"}}}]})      # (why not DeleteItem: `forget_leave`)
+            "Resource": f"arn:aws:dynamodb:{REGION}:{ACCOUNT}:table/factory-floor-shop-copy", "Condition": {"ForAllValues:StringEquals": {"dynamodb:Attributes": ["name"]}, "Null": {"dynamodb:Attributes": "false"},
+                          "StringEqualsIfExists": {"dynamodb:ReturnConsumedCapacity": "NONE"}}}]})      # (why not DeleteItem: `forget_leave`)
         self.assertEqual({name for name, said_ in cloud.roles["deliveries-role"]["inline"].items() if "-copy" in json.dumps(said_)}, {tool.FORGET_LEAVE})
         self.assertNotIn(tool.FORGET_LEAVE, cloud.roles[FN + "-lambda"]["inline"])
         for role in (FN + "-lambda", "deliveries-role"):

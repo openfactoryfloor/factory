@@ -413,9 +413,14 @@ class Copies:
         return {}, 0.0, 0.0
 
     def write(self, floor, project: str, answers: dict, whole: float, at: float) -> None:
+        """Kept DAYS only for a project the feed is for, while a look at it stands (`fed`): taking the project away removes that first,
+        so a copy written meanwhile is taken back out here. (As feed.leave does with a row.)"""
         door = self._door(floor, project)
         if door is not None:
-            self.store.put(key(door[0]), {"format": FORMAT, "of": door[1], "at": at, "whole": whole, "answers": pack(answers)}, until=self.clock() + (DAYS if self.feed is not None and self.feed.keeps(floor.owner) else ALONE) * 86_400)
+            long = self.feed is not None and self.feed.keeps(floor.owner) and self.feed.stands(door[0])
+            self.store.put(key(door[0]), {"format": FORMAT, "of": door[1], "at": at, "whole": whole, "answers": pack(answers)}, until=self.clock() + (DAYS if long else ALONE) * 86_400)
+            if long and not self.feed.stands(door[0]):
+                self.store.delete(key(door[0]))
 
     def fed(self, floor, project: str):
         """What GitHub's deliveries have said of the project (feed.Seen), for somebody who may have its copy, and that they looked;
@@ -427,7 +432,7 @@ class Copies:
         if not self.feed.keeps(floor.owner):
             self.feed.clear(door[0])
             return None
-        self.feed.look(door[0])
+        self.feed.look(door[0], floor.owner, project)
         return self.feed.read(*door, (floor.login() or {}).get("login"))
 
     def against(self, seen, held: dict, at: float, asked: dict, whole: bool) -> str:

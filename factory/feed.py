@@ -1,8 +1,10 @@
 """The feed: what GitHub's deliveries say of a project, cut to the fields the stored copy keeps, in a table of its own
 (`--feed`, docs/SERVERLESS.md, "The feed").
 
-SHADOW ONLY. The receiver (github_events.py) writes rows here, and the floor folds them into the stored copy (copied.py)
-and COMPARES what that makes with what GitHub then says. Nothing is shown from the feed, and nothing is decided from it.
+The receiver (github_events.py) writes rows here, and the floor folds them into the stored copy (copied.py). With `shadow`
+it only COMPARES what that makes with what GitHub then says, and nothing is shown from the feed. With `on` the page is
+drawn from it first (`shown`), while GitHub is asked; `on` is refused without the proof of the shadow (`short_of`). Either
+way nothing is decided from it.
 
 THE RULE. A delivery alone may make a change look worse or the same. Anything that makes it look better (passed,
 reviewed, the builder's word, ready to merge, the go-ahead given) is shown only after GitHub has been asked about that
@@ -52,7 +54,10 @@ from . import review_gate
 from . import store as stores
 from .fields import CHANGE, DAYS, OTHER, REQUEST, TITLE, change_bones, merges, pick, request_bones
 
-OFF, SHADOW = MODES = ("off", "shadow")                  # `on` comes later, and is refused until then
+OFF, SHADOW, ON = MODES = ("off", "shadow", "on")        # (`on` is the floor's alone: the receiver writes the same under `shadow`)
+FOLD = 1                         # one more whenever `fold`, or what is kept of a delivery, changes: what was counted before then proves nothing of it
+# The least a shadow must have shown before `on`, on a floor whose accounts are all its owner's own: hosting/feed_count.py adds it up from the floor's log
+BAR = {"lines": 100, "whole": 5, "hours": 48, "change": 30, "request": 30, "push": 30, "comment": 30, "status": 30, "suite": 30, "run": 30}
 # THE FIXED LIST of what a row may be, and what each may change. tests/test_feed.py holds it to the letter.
 PATCHES = {
     "change": ("pulls/N", "pulls?", "issues?"),          # a change, and its row in the lists
@@ -100,6 +105,13 @@ def _at(row, *names):
     for name in names:
         row = row.get(name) if isinstance(row, dict) else None
     return row
+
+
+def short_of(proof: str) -> list[str]:
+    """What the shadow's proof (FACTORY_FEED_PROOF, as hosting/feed_count.py writes it: "fold=1 lines=120 ...") lacks of BAR;
+    [] when it is all there. It is the owner's word, held to numbers: what no count can say is a person's to have read."""
+    said = dict(re.findall(r"([a-z]+)=([0-9]{1,9})(?= |$)", proof))
+    return (["fold"] if said.get("fold") != str(FOLD) else []) + (["better"] if said.get("better") != "0" else []) + [name for name, least in BAR.items() if int(said.get(name, 0)) < least]
 
 
 # ── the form of a row ─────────────────────────────────────────────────────────────────────────────────────────────
@@ -746,13 +758,107 @@ def line(number: int, fed: Fed, found: dict, looked: int, whole: bool, seen: dic
         + (f"; saw {', '.join(f'{word} {n}' for word, n in seen.items())}" if seen else "") + "."
 
 
-Seen = collections.namedtuple("Seen", "number fed at who")      # what the feed held when a reading began, and whose reading it is
+def _asked_of(fed: Fed) -> dict:
+    """{what: {number: the newest row or need that names it}} for everything in the feed."""
+    out = {what: {n: i for n, i in fed.needs.get(what, [])} for what in NEEDS}
+    for row in fed.rows:
+        if row["kind"] in ("change", "request"):
+            n, what = row["value"]["number"], "changes" if row["kind"] == "change" else "requests"
+            out[what][n] = max(row["i"], out[what].get(n, 0))
+    return out
+
+
+def _told_apart(rows_: list, folded: Folded) -> list:
+    """The rows left to show once those about whatever GitHub is still to be asked are out: everything a row says of a
+    change or a request, and that a request is gone. That a record which said "pass" is gone is still taken [S1b]: it adds
+    nothing to the page, it takes a pass off it."""
+    asked = folded.needs["changes"] | folded.needs["requests"] | folded.needs["comments"]
+    lists = {path.partition("?")[0] for path in folded.asked if path.startswith(("pulls?", "issues?"))}      # one that cannot be told is not shown changed, so neither is what would have changed it
+    held_back = {"change": lists, "request": lists & {"issues"}}
+    return [row for row in rows_ if not ("value" in row and (row["value"]["number"] in asked or held_back[row["kind"]]) or row["kind"] == "gone" and row["what"] == "request" and row["n"] in asked)]
+
+
+def shown(answers: dict, at: float, fed: Fed, known: frozenset) -> dict:
+    """What the page may be drawn with before GitHub is asked: {question: answer}, in place of the held ones.
+
+    `fold` says what may be taken from a delivery at all: only what makes a change look worse, or the same. This holds back
+    more: NOTHING a row says is shown of a number GitHub is still to be asked about. That one stays as GitHub last said
+    it. Where `fold` forgets an answer, the answer held stands, as it stands on the page now. (So a change just opened, or a new
+    version of one, comes with GitHub's first word about it.)"""
+    rows_ = fed.rows
+    while True:
+        folded = fold(answers, at, fed._replace(rows=rows_), known)
+        left = _told_apart(rows_, folded)
+        if len(left) == len(rows_):
+            break
+        rows_ = left                                     # (without those rows others may fold otherwise: looked at again, and there are fewer each time)
+    return {path: folded.answers[path] for path in folded.patched}
+
+
+SECOND_LOOK = 20                 # seconds: GitHub's answer about what carries no time of its own (a status, a check, a comment) counts as knowing of a delivery once it was asked this long after
+ASKS = 30                        # numbers one project's deliveries may have GitHub asked about in a minute [S7]; the rest wait until everything is asked
+
+
+def open_still(seen: Seen, held: dict, asked: dict, whole: bool) -> tuple[list, set]:
+    """What a reading leaves in the feed because GitHub's answer does not know of it yet: (rows, {(what, number, i)}). GitHub
+    may answer "not modified", from before it, a moment after a delivery. So a row goes only when GitHub's own time for the
+    thing is as late as the row's; and what has no time, once it was asked SECOND_LOOK after it came. Nothing stays past two
+    whole readings' time: what GitHub says then stands."""
+    now = _View({**held, **asked})
+    age = lambda i: seen.at - i / 1_000_000              # noqa: E731
+    paths = {tuple(path.partition("?")[0].split("/")[:3]) for path in asked}
+
+    def was_asked(what, n):
+        if what == "commits":
+            return any(part[:2] == ("commits", str(n)) for part in paths) or not any(path.startswith(f"commits/{n}/") for path in held)
+        return any(part[-1] == "runs" for part in paths) if what == "runs" else any(part[:2] in (("pulls", str(n)), ("issues", str(n))) or part == ("issues",) for part in paths)      # (GitHub's lists of issues hold the changes too)
+
+    def knows(row):
+        said = now.held("pulls" if row["kind"] == "change" else "issues", row["value"]["number"])
+        return str(_at(said, "updated_at") or "") >= row["value"]["updated_at"]
+    young = [row for row in seen.fed.rows if age(row["i"]) < 600]
+    rows_ = [row for row in young if ("value" in row and not knows(row)) or ("value" not in row and age(row["i"]) < SECOND_LOOK)]
+    behind = {row["value"]["number"] for row in rows_ if "value" in row}
+    return rows_, {(what, n, i) for what, pairs in seen.fed.needs.items() for n, i in pairs if age(i) < 600 and (n in behind or age(i) < SECOND_LOOK or not whole and not was_asked(what, n))}
+
+
+class Seen(collections.namedtuple("Seen", "number fed at who on share", defaults=(False, None))):
+    """What the feed held when a reading began, and whose reading it is. `on`: may the page be drawn with it (`Feed.on`)?
+    `share`: [when this minute began, how many numbers were asked about in it], for this project on this copy."""
+
+    def known(self, held: dict) -> frozenset:
+        return writers(held) | {self.who.lower() if self.who else ""}
+
+    def shown(self, held: dict, at: float) -> dict:
+        return shown(held, at, self.fed, self.known(held)) if self.on else {}
+
+    def young(self) -> bool:
+        """Did anything here come less than SECOND_LOOK before this reading?"""
+        return any(self.at - i / 1_000_000 < SECOND_LOOK for i in [*(row["i"] for row in self.fed.rows), *(i for pairs in self.fed.needs.values() for _, i in pairs)])
+
+    def asks(self, told: dict) -> dict:
+        """The numbers this reading asks GitHub about: those the marks name (`told`, News.numbers_since) and those the feed does,
+        the newest first, and ASKS of them a minute at most."""
+        ours, now = _asked_of(self.fed), self.at
+        ours = {"changes": {**{n: 0 for n in told["changes"]}, **ours["changes"], **ours["requests"], **ours["comments"]}, "commits": {**{n: 0 for n in told["commits"]}, **ours["commits"]},
+                "runs": {**{n: 0 for n in told["runs"]}, **ours["runs"]}}
+        for row in self.fed.rows:
+            if row["kind"] == "change":
+                ours["commits"][row["value"]["head"]["sha"]] = row["i"]
+        if self.share is not None and now - self.share[0] >= 60:
+            self.share[:] = [now, 0]
+        left = max(0, ASKS - self.share[1]) if self.share is not None else ASKS
+        chosen = sorted(((i, what, n) for what, of in ours.items() for n, i in of.items()), key=lambda one: (one[0], one[1], str(one[2])), reverse=True)[:left]
+        if self.share is not None:
+            self.share[1] += len(chosen)
+        return {what: frozenset(n for _, of, n in chosen if of == what) for what in ours}
 
 
 class Feed:
     """The floor's side of the table. Used only by the stored copy (copied.Copies), which asks the door first."""
 
-    def __init__(self, store, clock=time.time, accounts=()):
+    def __init__(self, store, clock=time.time, accounts=(), on: bool = False):
+        self.on, self.asked = on, {}                     # `on`: is the page drawn with it? Else it is only held against GitHub. `asked`: {project: Seen.share}
         self.store, self.clock, self.accounts = store, clock, frozenset(accounts)      # `accounts`: the list the receiver keeps by (FACTORY_FEED_ACCOUNTS)
 
     def keeps(self, account) -> bool:
@@ -776,23 +882,24 @@ class Feed:
         login, when GitHub has just said that they may write."""
         now, item = self.clock(), _get(self.store, key(number))
         fed = parsed(item.value, now) if item else None
-        return Seen(number, fed, now, who) if fed is not None and fed.of == of else None
+        return Seen(number, fed, now, who, self.on, self.asked.setdefault(number, [now, 0])) if fed is not None and fed.of == of else None
 
     def against(self, seen: Seen, held: dict, at: float, asked: dict, whole: bool) -> str:
         """The rows seen, folded into the copy as it was before a reading (`held`, made at `at`) and held against what GitHub
         then said (`asked`); they are then taken out. -> the log's line."""
-        folded = fold(held, at, seen.fed, writers(held) | {seen.who.lower() if seen.who else ""})
+        folded = fold(held, at, seen.fed, seen.known(held))
         said_at = {}
         for row in seen.fed.rows:
             if "value" in row:
                 said_at[row["value"]["number"]] = max(said_at.get(row["value"]["number"], ""), row["value"]["updated_at"])
         found, looked = compare(folded, asked, seen.at, said_at)
-        done = self.taken(seen, [] if whole else folded.gone)
+        rows_, needs = open_still(seen, held, asked, whole) if seen.on else ([], set())      # (only held against GitHub: every reading takes out all it has compared, as it always did)
+        done = self.taken(seen, [*rows_, *([] if whole else folded.gone)], needs)
         return line(seen.number, seen.fed, found, looked, whole, saw(seen.fed, held, at, asked, seen.at)) + ("" if done else " It could not be taken out, and is folded again.")
 
-    def taken(self, seen: Seen, but=()) -> bool:
-        """Take out what was there at `seen`, and only that; `but` these rows. When it cannot be, it stays, and is folded again."""
-        needs = {(what, *pair) for what, pairs in seen.fed.needs.items() for pair in pairs}
+    def taken(self, seen: Seen, but=(), still=frozenset()) -> bool:
+        """Take out what was there at `seen`, and only that; `but` these rows, and `still` these numbers. When it cannot be, it stays, and is folded again."""
+        needs = {(what, *pair) for what, pairs in seen.fed.needs.items() for pair in pairs} - still
         for _ in range(TRIES):
             now, item = self.clock(), _get(self.store, key(seen.number))
             fed = parsed(item.value, now) if item else None

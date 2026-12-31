@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import collections
+import datetime
 import re
 import sys
 
@@ -17,6 +18,7 @@ OUTCOMES = ("same", "asked", "later", "behind", "untold", "different")
 PLACES = ("change", "changes", "request", "requests", "comments", "labels", "commits", "statuses", "checks", "jobs", "runs", "tip", "merged", "other")
 SAW = ("merged", "sent back", "new version", "released", "branch renamed", "record edited", "record deleted", "from a fork", "request deleted", "labels", "old", "after a quiet day")
 WHEN = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d)?")
+FOLD = 1                         # feed.FOLD of the version whose lines these are: raised with it, and lines from before are left out with --since
 COUNTED = r"(\d+)(?: \(([a-z0-9, ]+)\))?"
 LINE = re.compile(rf"Feed of (\d+), (whole|part): told {COUNTED}, rows (\d+), missed ([01]); (.+?); better (\d+)(?:; saw ([a-z0-9, ]+))?\.( It could not be taken out, and is folded again\.)?\s*")
 FAILED = re.compile(r"Feed of \d+: could not be compared")
@@ -86,6 +88,14 @@ def words(found: dict) -> str:
     return "\n".join(out)
 
 
+def proof(found: dict) -> str:
+    """What FACTORY_FEED_PROOF is given (feed.short_of)."""
+    hours = 0
+    if found["first"]:
+        hours = int((datetime.datetime.fromisoformat(found["last"]) - datetime.datetime.fromisoformat(found["first"])).total_seconds() // 3600)
+    return " ".join([f"fold={FOLD}", f"lines={found['lines']}", f"whole={found['whole']}", f"hours={hours}", f"better={found['better']}", *(f"{kind}={found['told'][kind]}" for kind in KINDS)])
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description="Add up the floor's \"Feed of\" log lines. Read only; it asks nobody anything.")
     parser.add_argument("file", nargs="?", help="log lines; left out, what is piped in")
@@ -101,6 +111,7 @@ def main(argv=None) -> int:
     else:
         found = total(sys.stdin, args.since, args.until)
     print(words(found))
+    print("\nFor FACTORY_FEED_PROOF, once a person has read what each difference came of:\n" + proof(found))
     return 0
 
 

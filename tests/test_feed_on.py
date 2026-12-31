@@ -1,0 +1,388 @@
+"""The page drawn from the stored copy and what GitHub's deliveries say, before GitHub is asked (`--feed on`): feed.shown,
+copied.draw, shared.Projects._show_first. The project and GitHub are made up."""
+import copy as copying
+import json
+import pathlib
+import random
+import re
+import sys
+import types
+import unittest
+from unittest import mock
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+sys.path[:0] = [str(ROOT), str(ROOT / "tests")]
+import made_up_busy as mb  # noqa: E402
+import test_copied as tc  # noqa: E402
+import test_feed as tf  # noqa: E402
+import test_github_news as told  # noqa: E402
+import test_listed as tl  # noqa: E402
+import test_seconds as seconds  # noqa: E402
+from factory import agents, app, copied, feed, keep, kept, shared  # noqa: E402
+from test_feed import ALICE, KNOWN, OF, SECRET, change, delivery, of, request  # noqa: E402
+
+
+class Kept:
+    """A kept place in memory."""
+
+    def __init__(self):
+        self.held, self.n = {}, 0
+
+    def fetch(self, name, tag=None):
+        text, now = self.held.get(name, (None, None))
+        return (keep.SAME, tag) if tag is not None and tag == now else (text, now)
+
+    def store(self, name, text, tag=None):
+        if self.held.get(name, (None, None))[1] != tag:
+            raise keep.Clash(name)
+        self.n += 1
+        self.held[name] = (text, str(self.n))
+        return str(self.n)
+
+
+class On(tf.Floor):
+    """A floor whose page is drawn from the feed first."""
+
+    def __init__(self, on=True):
+        super().__init__()
+        self.room.copies.feed.on = on
+        self.room.history.place = Kept()
+        self.told(changes=[1])                           # (so that the marks go back to before the copy)
+        self.at[0] += 100
+        self.reading()
+        self.reading(40)
+        self.at[0] += 40
+        self.said.clear()
+
+    def looked(self, later=1):
+        """A reading: (what everybody had to look at when GitHub was first asked, what it ended with, the paths asked)."""
+        held, hub = [], self.projects.reading_hub
+        ask = hub.opener
+
+        def opener(req, timeout=None):
+            held.append(self.room.history.reading)
+            return ask(req, timeout)
+        with mock.patch.object(hub, "opener", opener):
+            report, *_, asked = self.reading(later)
+        return held[0] if held else None, report, asked
+
+
+def titles(report):
+    return {one["number"]: one["title"] for part in ("open", "accepted", "closed") for one in report[part]}
+
+
+def bare(report):
+    return tc.drawn({k: v for k, v in report.items() if k not in ("reading", "again")})
+
+
+def stands(report, number):
+    return next(one["stands"] for one in report["open"] if one["number"] == number)
+
+
+class ShownFirst(unittest.TestCase):
+    def test_the_page_is_there_before_github_is_asked_and_is_what_github_then_says(self):
+        floor = On()
+        when = floor.when()
+        floor.busy.prs[104].update(title="Another title", updated_at=when)
+        floor.busy.prs[106].update(state="closed", closed_at=when, updated_at=when)
+        floor.busy.issues[12].update(title="Another request", updated_at=when)
+        for sent in (change(floor.busy, 104), change(floor.busy, 106, "closed"), request(floor.busy, 12)):
+            self.assertTrue(floor.comes(*sent))
+        first, report, asked = floor.looked()
+        self.assertEqual(bare(first), bare(report))
+        self.assertEqual((titles(first)[104], [one["number"] for one in first["closed"]], first["reading"]), ("Another title", [106], True))
+        self.assertIn("Another request", json.dumps(first))
+        self.assertGreater(report["serial"], first["serial"])
+        self.assertLessEqual(first["as_of"], report["as_of"])
+        self.assertRegex(floor.said[0], r"^Shown first, project 1: drawn in \d+\.\d\d s, \d+\.\d s after the last row came\.$")
+        self.assertRegex(floor.said[1], r"^Feed of 1, part: told 3 .* different 0; better 0")      # [L8] held against GitHub all the same
+        self.assertLess(len(asked), 25, asked)
+
+    def test_nothing_that_happened_is_written_down_before_github_has_said_it(self):
+        floor = On()
+        steps, seen, when = dict(floor.room.history.steps), [], floor.when()
+        floor.comes(*change(floor.busy, 106, "closed", state="closed", closed_at=when, merged_at=when, updated_at=when))
+        ask = floor.projects.reading_hub.opener
+        with mock.patch.object(floor.projects.reading_hub, "opener", lambda req, timeout=None: (seen.append(dict(floor.room.history.steps)), ask(req, timeout))[1]):
+            with mock.patch.object(floor.room.history, "add", wraps=floor.room.history.add) as added:
+                floor.reading(1)
+        self.assertEqual(seen[0], steps)
+        self.assertEqual(added.call_count, 1)            # by the reading that asked, and by no other: neither what moved between the hoppers
+
+    def test_nothing_of_a_number_still_to_be_asked_is_shown_first(self):
+        """As GitHub last said, until it is asked."""
+        for name, sent in (("label", lambda f, now: change(f.busy, 104, "labeled", labels=[{"name": "x"}], title="NEW", updated_at=now)),
+                           ("version", lambda f, now: change(f.busy, 104, "synchronize", head={"sha": "9" * 40, "ref": "change-104"}, title="NEW", updated_at=now)),
+                           ("a stranger", lambda f, now: change(f.busy, 104, user={"login": "mallory", "type": "User", "id": 66}, title="NEW", updated_at=now)),
+                           ("same second", lambda f, now: change(f.busy, 104, title="NEW", updated_at=f.busy.prs[104]["updated_at"])),
+                           ("opened", lambda f, now: change(f.busy, 104, "opened", number=140, html_url=f"https://github.com/{mb.SHOP}/pull/140", title="NEW", created_at=now, updated_at=now)),
+                           ("deleted", lambda f, now: request(f.busy, 11, "deleted"))):
+            with self.subTest(name):
+                floor = On()
+                before = floor.room.history.reading
+                self.assertTrue(floor.comes(*sent(floor, floor.when())))
+                first, *_ = floor.looked()
+                self.assertEqual(first["serial"], before["serial"])      # there was nothing to show, and nothing was drawn
+                self.assertNotIn("NEW", json.dumps(first))
+
+    def test_a_number_asked_about_holds_back_every_row_of_it_and_no_other(self):
+        floor = On()
+        floor.comes(*change(floor.busy, 104, title="Held back", updated_at=floor.when(-1)))
+        floor.comes(*change(floor.busy, 104, "labeled", title="Held back", labels=[{"name": "x"}], updated_at=floor.when(-2)))
+        floor.comes(*change(floor.busy, 107, title="Shown", updated_at=floor.when(-1)))
+        floor.comes(*change(floor.busy, 109, title="Held back", updated_at=floor.when(-1)))      # (a record of the factory's on it was edited)
+        floor.comes(*delivery(floor.busy, "issue_comment", "edited", issue={"number": 109}, comment=dict(floor.busy.comments[109][0])))
+        first, *_ = floor.looked(3)
+        self.assertEqual([titles(first)[n] for n in (104, 109, 107)], ["Change 104", "Change 109", "Shown"])
+
+    def test_a_record_deleted_takes_its_pass_off_the_page_at_once(self):
+        """[S1b] The gate's own status still says it passed, so whether the change is ready is GitHub's to say; the record is gone."""
+        floor = On()
+        record = floor.busy.comments[105][0]
+        path = "issues/105/comments?per_page=100&page=1"
+        self.assertTrue(floor.comes(*delivery(floor.busy, "issue_comment", "deleted", issue={"number": 105}, comment=dict(record))))
+        shown = feed.shown(floor.held(), floor.clock() - 40, floor.there(), KNOWN)
+        self.assertIn(record["id"], [one.get("id") for one in of(floor.held(), path)])
+        self.assertNotIn(record["id"], [one.get("id") for one in of(shown, path)])
+
+    def test_no_deliveries_in_any_order_show_anything_better_or_of_what_is_to_be_asked(self):
+        """A dozen each: late, twice, lost, of the same second, in any order. What the page is drawn with is as GitHub last said, or worse."""
+        base, drawn = On(), 0
+        held, at = base.held(), base.clock()
+        listed = lambda answers, n: [row for path in answers if path.startswith("pulls?") for row in of(answers, path) if row["number"] == n]      # noqa: E731
+        for seed in range(60):
+            dice, sent = random.Random(seed), []
+            base.fed_.held.pop(feed.key(1), None)
+            for k in range(12):
+                n, now = dice.choice((100, 103, 106, 107, 109)), base.when(dice.choice((60_000, 0, 0, -1, -2)))
+                what = dice.choice(("title",) * 6 + ("close", "merge", "draft", "ready", "label", "push", "base"))
+                sent.append(copying.deepcopy(change(base.busy, n, updated_at=now, **{
+                    "title": {"title": f"T{seed}-{k}"}, "close": {"state": "closed", "closed_at": now}, "merge": {"state": "closed", "closed_at": now, "merged_at": now},
+                    "draft": {"draft": True}, "ready": {"draft": False}, "label": {"labels": [{"name": "factory-go"}]}, "push": {"head": {"sha": mb.sha(n, 30 + k), "ref": f"change-{n}"}},
+                    "base": {"base": {"ref": "other"}}}[what])))
+            sent += dice.sample(sent, 3)
+            dice.shuffle(sent)
+            for one in sent[:-2]:
+                base.taking.take(*one, 1, base.clock())
+            fed = base.there()
+            shown, asked = feed.shown(held, at, fed, KNOWN), feed.fold(held, at, fed, KNOWN).needs["changes"]
+            now, drawn = {**held, **shown}, drawn + bool(shown)
+            for n in (100, 103, 106, 107, 109):
+                for mine, was in zip(listed(now, n), listed(held, n)):
+                    if n in asked:
+                        self.assertEqual(mine, was, (seed, n))
+                    self.assertEqual((mine["head"]["sha"], mine["labels"], mine["base"]), (was["head"]["sha"], was["labels"], was["base"]), (seed, n))
+                    self.assertFalse(was["draft"] and not mine["draft"], (seed, n))
+        self.assertGreater(drawn, 10)
+
+    def test_somebody_decided_since_and_only_githubs_word_is_everybodys(self):
+        floor = On()
+        floor.comes(*change(floor.busy, 104, title="Too early", updated_at=floor.when()))
+        floor.room.alter(lambda said: {**said, "decided": floor.clock() + 100, "newest": None})
+        floor.reading(1)
+        self.assertIsNone(floor.room.look().get("newest"))
+
+    def test_what_cannot_be_drawn_leaves_the_reading_as_it_was(self):
+        floor = On()
+        floor.comes(*change(floor.busy, 104, title="T", updated_at=floor.when()))
+        with mock.patch.object(copied, "draw", side_effect=RuntimeError(SECRET)):
+            self.assertTrue(floor.reading(1)[0]["as_of"])
+        self.assertEqual(floor.said[0], "Shown first, project 1: could not be drawn (RuntimeError).")
+        self.assertRegex(floor.said[1], "^Feed of 1, part")
+
+    def test_it_asks_nobody_and_says_what_it_lacks(self):
+        hub = kept.KeptHub(mb.SHOP, "made-up", kept.Store(), opener=mock.Mock(side_effect=AssertionError("asked")))
+        by_ids = f"compare/{'a' * 40}...{'b' * 40}"
+
+        def gather(path):
+            def work(reading):
+                try:
+                    reading.get(path)
+                except copied.NotHeld:
+                    pass                                 # (as a line's batch does: what is wrong is that line's alone)
+                return {"lines": [{"line": "api", "batch": {"error": "x"}}]}
+            return work
+        before, some = {"lines": [{"line": "api", "batch": {"waiting": 2}}]}, {"pulls/1": ["", "{}"]}
+        self.assertIsNone(copied.draw(hub, some, {}, gather("pulls/1"), before))
+        self.assertEqual(copied.draw(hub, {}, some, gather(by_ids), before)["lines"], before["lines"])      # a line's batch as it was, until what it needs is asked
+        self.assertIsNone(copied.draw(hub, {}, some, gather("pulls/2"), before))
+        self.assertIsNone(copied.draw(hub, {}, some, gather(by_ids), None))
+        for ask in (lambda: copied.Drawn(hub, {}).graphql("q", {}), lambda: copied.Drawn(hub, {})._request("POST", "issues/1/comments", {}), lambda: copied.Drawn(hub, {}).raw_file("factory.yml", "main")):
+            self.assertRaises(copied.NotHeld, ask)
+
+    def test_with_shadow_nothing_of_this_is_done(self):
+        floor = On(on=False)
+        before = floor.room.history.reading
+        floor.comes(*change(floor.busy, 104, title="T", updated_at=floor.when()))
+        first, report, _ = floor.looked(1)
+        self.assertIs(first, before)
+        self.assertNotIn("again", report)
+        self.assertEqual((floor.there().rows, len(floor.said)), ([], 1))
+
+    def test_an_agent_is_given_the_same_page_and_told_a_newer_one_is_being_made(self):
+        """[S4c] An agent is answered with everybody's newest (agents.Looking._report), which this is."""
+        floor = On()
+        floor.comes(*change(floor.busy, 104, title="At once", updated_at=floor.when()))
+        given, ask = [], floor.projects.reading_hub.opener
+        look = types.SimpleNamespace(hubs={mb.SHOP: None}, _still_let_in=lambda project: None, room=floor.room, _ours=lambda said: None, afresh=set(), standing="write", session="s",
+                                     _kept_for=lambda *a: 300.0, _begun=lambda report: floor.clock())
+
+        def opener(req, timeout=None):
+            given.append(agents.Looking._report(look, mb.SHOP))
+            return ask(req, timeout)
+        with mock.patch.object(floor.projects.reading_hub, "opener", opener):
+            floor.reading(1)
+        self.assertEqual((titles(given[0])[104], given[0]["reading"]), ("At once", True))
+
+
+class AnswersFromBefore(unittest.TestCase):
+    """GitHub may say "not modified" a second after a change. The page then kept what was there until another delivery came."""
+
+    def test_one_does_not_put_the_page_back(self):
+        floor = On()
+        when = floor.when()
+        floor.comes(*request(floor.busy, 12, title="New words", updated_at=when))      # (GitHub's own answers do not know of it yet)
+        first, report, _ = floor.looked(1)
+        self.assertIn("New words", json.dumps(first))
+        self.assertIn("New words", json.dumps(report))
+        self.assertNotIn("New words", json.dumps(floor.held()))      # the copy keeps GitHub's word, and nothing else
+        self.assertRegex(floor.said[-1], "behind [1-9]")
+        self.assertIs(report["again"], True)
+        self.assertEqual([row["value"]["title"] for row in floor.there().rows], ["New words"])
+        self.assertLessEqual(floor.projects._kept_for(mb.SHOP, report), shared.SECOND_LOOK)      # it is asked once more by itself
+        floor.busy.issues[12].update(title="New words", updated_at=when)
+        _, report, asked = floor.looked(shared.SECOND_LOOK)
+        self.assertTrue([path for path in asked if path.startswith("issues?")], asked)
+        self.assertIn("New words", json.dumps(report))
+        self.assertNotIn("again", report)
+        self.assertEqual(floor.there().rows, [])
+        self.assertIn("New words", json.dumps(floor.held()))
+
+    def test_a_label_is_asked_about_until_github_knows_of_it(self):
+        """[R1] Never shown from the delivery; and an answer from before it does not settle it."""
+        floor = On()
+        when = floor.when()
+        floor.comes(*request(floor.busy, 11, "labeled", labels=[{"name": "bug"}], updated_at=when))
+        floor.looked(1)
+        floor.looked(shared.SECOND_LOOK)
+        self.assertEqual([n for n, _ in floor.there().needs["requests"]], [11])
+        floor.busy.issues[11].update(labels=[{"name": "bug"}], updated_at=when)
+        floor.looked(5)
+        self.assertEqual((floor.there().rows, floor.there().needs), ([], {}))
+
+    def test_what_github_never_says_is_dropped_in_the_end(self):
+        floor = On()
+        floor.comes(*request(floor.busy, 12, title="Never so", updated_at=floor.when()))
+        for _ in range(8):
+            report = floor.looked(100)[1]
+        self.assertNotIn("Never so", json.dumps(report))
+        self.assertEqual(floor.there().rows, [])
+
+    def test_a_status_is_asked_again_once_it_has_settled_and_little_else_is(self):
+        floor = On()
+        sha = floor.busy.prs[105]["head"]["sha"]
+        path = f"commits/{sha}/statuses?per_page=100&page=1"
+        floor.comes(*delivery(floor.busy, "status", None, sha=sha, context="x"))
+        _, report, asked = floor.looked(1)
+        self.assertIn(path, asked)
+        self.assertFalse([one for one in asked if "/runs" in one and "check-runs" not in one or "compare/" in one], asked)
+        self.assertLessEqual(len(asked), 10, asked)
+        self.assertIs(report["again"], True)
+        self.assertEqual([n for n, _ in floor.there().needs["commits"]], [sha])
+        _, report, asked = floor.looked(shared.SECOND_LOOK)
+        self.assertIn(path, asked)
+        self.assertNotIn("again", report)
+        self.assertEqual(floor.there().needs, {})
+
+    def test_a_flood_has_github_asked_about_thirty_numbers_a_minute(self):
+        """[S7]"""
+        share, now = [1_800_000_000.0, 0], 1_800_000_000.0
+        fed = feed.Fed(OF, [], {"commits": [[f"{n:040x}", 10 ** 15 + n] for n in range(100)]}, {}, None)
+        none = {"changes": frozenset(), "commits": frozenset(), "runs": frozenset()}
+        asks = lambda at: feed.Seen(1, fed, at, None, True, share).asks(none)["commits"]      # noqa: E731
+        self.assertEqual(asks(now + 1), {f"{n:040x}" for n in range(70, 100)})      # the newest
+        self.assertEqual(asks(now + 30), frozenset())
+        self.assertEqual(len(asks(now + 61)), feed.ASKS)
+
+
+class InSeconds(unittest.TestCase):
+    """The whole way, on the made-up Lambda floor (tests/test_seconds.py): the delivery, the word an open page asks for, the job, the page."""
+
+    def test_what_a_delivery_says_is_everybodys_before_the_first_question_about_the_project(self):
+        real = told.Told.__init__
+        more = {"FACTORY_FEED": "on", "FACTORY_FEED_PROOF": Proven.WHOLE, "FACTORY_GITHUB_FEED": "dynamodb://factory-floor", "FACTORY_FEED_ACCOUNTS": str(tf.ACCOUNT)}
+        with mock.patch.object(told.Told, "__init__", lambda one, test, **settings: real(one, test, **settings, **more)):
+            floor = seconds.Seconds(self)
+        floor.busy.repo["owner"] = {"login": seconds.SHOP.split("/")[0], "id": tf.ACCOUNT}
+        author = {"login": floor.ask(floor.mine, "/api/v1/me")[1]["login"], "id": 77, "type": "User"}
+        for issue in floor.busy.issues.values():
+            issue.update(user=author, html_url=f"https://github.com/{seconds.SHOP}/issues/{issue['number']}", closed_at=None)
+        floor.told(100)
+        floor.later(app.KEPT_SECONDS + 1)                # (past what GitHub said of the repository at sign-in, before it had an owner here)
+        floor.about(floor.mine, seconds.SHOP, "access")
+        copies = next(iter(floor.copy.signins.rooms.values())).copies
+        copies.clock = copies.feed.clock = lambda: floor.wall[0]      # (the project's own "now")
+        floor.about(floor.mine, seconds.SHOP, "state")
+        floor.copy(tl.named(seconds.SHOP))
+        floor.quiet(20)
+        table = seconds.store.named("dynamodb://factory-floor", seconds.os.environ, space=floor.host)
+        log = []
+        taking, first, show = feed.Taking(table, (tf.INSTALLATION,), (tf.ACCOUNT,), log.append), [], shared.Projects._show_first
+
+        def shown(*a):
+            show(*a)
+            first.append((floor.wall[0], len(floor.wire.asked)))
+        began, before = floor.wall[0], len(floor.wire.asked)
+        when = floor.when()
+
+        def closes():
+            floor.busy.issues[12].update(state="closed", closed_at=when, updated_at=when)
+            taking.take("issues", {"action": "closed", "installation": {"id": tf.INSTALLATION}, "issue": copying.deepcopy(floor.busy.issues[12]),
+                                   "repository": {"id": seconds.SHOP_ID, "full_name": seconds.SHOP, "private": False, "visibility": "public", "owner": {"login": "x", "id": tf.ACCOUNT}, "default_branch": "main"}}, seconds.SHOP_ID, floor.wall[0])
+        with mock.patch.object(shared.Projects, "_show_first", shown):
+            took = floor.until(closes, lambda: not floor.shows(12), 12)
+        self.assertEqual(log, ["feed: request: kept (1 rows, 0 numbers)"])
+        self.assertEqual(len(first), 1)
+        if seconds.SAY:
+            sys.__stdout__.write(f"everybody's {first[0][0] - began:.1f} s after the change, with {first[0][1] - before} questions asked; and GitHub's own word {took:.1f} s after it\n")
+        self.assertLess(first[0][0] - began, 5)
+        self.assertLess(took, 7)
+
+
+class Proven(unittest.TestCase):
+    """`on` is a setting, refused until the shadow's numbers are there."""
+    WHOLE = "fold=1 lines=100 whole=5 hours=48 better=0 change=30 review=0 request=30 push=30 comment=30 status=30 suite=30 run=30"
+    refused = tl.Settings.refused
+
+    def test_each_number_that_is_short_refuses_it(self):
+        self.assertEqual(feed.short_of(self.WHOLE), [])
+        for name, bad in (("fold", "fold=2"), ("better", "better=1"), ("lines", "lines=99"), ("whole", "whole=4"), ("hours", "hours=47"),
+                          *((kind, f"{kind}=29") for kind in feed.BAR if kind not in ("lines", "whole", "hours"))):
+            for text in (re.sub(rf"\b{name}=\d+", bad, self.WHOLE), re.sub(rf"\b{name}=\d+ ?", "", self.WHOLE)):
+                self.assertEqual(feed.short_of(text), [name], text)
+        self.assertEqual(len(feed.short_of("yes")), len(feed.BAR) + 2)
+
+    def test_the_floor_starts_with_it_and_not_without(self):
+        settings = {**tf.Settings.COPY, **tf.Settings.ON, "FACTORY_FEED": "on"}
+        self.refused("is short of: request.", **{**settings, "FACTORY_FEED_PROOF": self.WHOLE.replace("request=30", "request=3")})
+        for mode, on in (("on", True), ("shadow", False)):
+            floor = tl.Floor(self, FACTORY_COPY="dynamodb://factory-floor", **{**tf.Settings.ON, "FACTORY_FEED": mode, "FACTORY_FEED_PROOF": self.WHOLE})
+            floor.about(floor.sign_in()[2], tl.SHOP, "state")
+            self.assertEqual({room.copies.feed.on for room in floor.copy.signins.rooms.values()}, {on})
+
+    def test_the_script_writes_what_the_floor_reads(self):
+        sys.path.insert(0, str(ROOT / "hosting"))
+        self.addCleanup(sys.path.remove, str(ROOT / "hosting"))
+        import feed_count
+        self.assertEqual(feed_count.FOLD, feed.FOLD)
+        fed = feed.Fed(OF, [], {}, dict.fromkeys(feed.KINDS, 1), None)
+        lines = [f"2026-03-{10 + n // 24:02}T{n % 24:02}:00:00 " + feed.line(1, fed, {}, 0, n < 5) for n in range(100)]
+        short = lambda some: feed.short_of(feed_count.proof(feed_count.total(some)))      # noqa: E731
+        self.assertEqual(short(lines), [])
+        self.assertEqual(short(lines[:99]), ["lines"])
+        self.assertIn("hours", short(lines[:40]))
+        self.assertTrue(short([]))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -4038,8 +4038,11 @@ def build(argv: list[str] | None = None, sharing: dict | None = None, proxied: b
                         "what GitHub last said of each project, so that a reading asks only what moved (docs/SERVERLESS.md; FACTORY_COPY)")
     parser.add_argument("--github-feed", metavar="WHERE", default=os.environ.get("FACTORY_GITHUB_FEED", ""), help="with --feed: dynamodb://TABLE, the table of its own where what "
                         "GitHub's deliveries say is kept (docs/SERVERLESS.md; FACTORY_GITHUB_FEED)")
-    parser.add_argument("--feed", metavar="off|shadow", default=os.environ.get("FACTORY_FEED") or "off", help="with --copy: `shadow` compares what GitHub's deliveries say with "
-                        "what GitHub answers, and writes the count of differences to the log. Nothing is shown from it (default: off; FACTORY_FEED)")
+    parser.add_argument("--feed", metavar="off|shadow|on", default=os.environ.get("FACTORY_FEED") or "off", help="with --copy: `shadow` compares what GitHub's deliveries say with "
+                        "what GitHub answers, and writes the count of differences to the log; nothing is shown from it. `on` draws the page from them first, while GitHub is asked, and "
+                        "is refused without --feed-proof (default: off; FACTORY_FEED)")
+    parser.add_argument("--feed-proof", metavar="WORDS", default=os.environ.get("FACTORY_FEED_PROOF", ""), help="with --feed on: what the shadow has shown, the last line of "
+                        "hosting/feed_count.py (docs/SERVERLESS.md; FACTORY_FEED_PROOF)")
     parser.add_argument("--feed-accounts", metavar="N,N", default=os.environ.get("FACTORY_FEED_ACCOUNTS", ""), help="with --feed: the GitHub accounts it is for, by number: the list the function that "
                         "takes the deliveries keeps by. Only their projects have a feed, and a stored copy kept twelve months; every other has neither (FACTORY_FEED_ACCOUNTS)")
     parser.add_argument("--check-often", action="store_true", default=os.environ.get("FACTORY_CHECK_OFTEN", "") == "1", help="with --github-news: let an open page ask this server "
@@ -4197,10 +4200,10 @@ def build(argv: list[str] | None = None, sharing: dict | None = None, proxied: b
         except ValueError:
             print("--copy (or FACTORY_COPY) takes dynamodb://TABLE, in the region AWS_REGION says. Nothing was started.", file=sys.stderr)
             return 2
-    # The feed (feed.py): only compared with GitHub so far (`shadow`), and only for the accounts on the list the
+    # The feed (feed.py): compared with GitHub (`shadow`), or the page drawn from it first (`on`), and only for the accounts on the list the
     # receiver keeps by. Anybody's project may be on the same floor: another account's has no feed, and its copy no longer life.
-    if args.feed not in ("off", "shadow"):
-        print("--feed (or FACTORY_FEED) is off or shadow. (`on`, showing what GitHub's deliveries say, is not there yet.) Nothing was started.", file=sys.stderr)
+    if args.feed not in ("off", "shadow", "on"):
+        print("--feed (or FACTORY_FEED) is off or shadow; or on, with the shadow's proof (FACTORY_FEED_PROOF). Nothing was started.", file=sys.stderr)
         return 2
     if args.feed != "off":
         if copies is None or not args.github_feed:
@@ -4211,8 +4214,13 @@ def build(argv: list[str] | None = None, sharing: dict | None = None, proxied: b
             print("--feed (or FACTORY_FEED) goes with --feed-accounts (FACTORY_FEED_ACCOUNTS): GitHub's numbers for the accounts it is for, with commas between. Nothing was started.", file=sys.stderr)
             return 2
         from . import feed                               # noqa: PLC0415  loaded only by a server that takes the feed
+        lacks = feed.short_of(args.feed_proof) if args.feed == "on" else []
+        if lacks:
+            print("--feed on (or FACTORY_FEED=on) shows what GitHub's deliveries say, and is refused until a shadow has shown that they agree with GitHub: --feed-proof (or "
+                  f"FACTORY_FEED_PROOF), as hosting/feed_count.py writes it from the floor's log, is short of: {', '.join(lacks)}. It is off or shadow until then. Nothing was started.", file=sys.stderr)
+            return 2
         try:
-            copies.feed = feed.Feed(shared_store.named(args.github_feed, os.environ, space=site.host), accounts=accounts)
+            copies.feed = feed.Feed(shared_store.named(args.github_feed, os.environ, space=site.host), accounts=accounts, on=args.feed == "on")
         except ValueError:
             print("--github-feed (or FACTORY_GITHUB_FEED) takes dynamodb://TABLE, in the region AWS_REGION says. Nothing was started.", file=sys.stderr)
             return 2

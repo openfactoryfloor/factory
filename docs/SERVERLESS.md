@@ -1149,9 +1149,9 @@ The list of fields is `FIELDS` in `factory/copied.py`; an answer not on it is no
 
 ## The feed
 
-From 0.159.2 (0.159.0 for the function that takes the deliveries), and off unless it is turned on. **`shadow` is all there is so far: nothing is shown from it.** For a floor [told by GitHub](#told-by-github) that keeps [the stored copy](#the-stored-copy). The function that takes GitHub's deliveries keeps, of each, the few fields the page is drawn from. Each reading then compares them with what GitHub answers, and writes one line in the floor's log. That shows whether a page could be drawn from them. **It has not been run against a real GitHub or a real AWS yet.**
+From 0.159.2 (0.159.0 for the function that takes the deliveries), and off unless it is turned on. With `shadow` nothing is shown from it. With [`on`](#on) (0.160.2) the page is drawn from it first. For a floor [told by GitHub](#told-by-github) that keeps [the stored copy](#the-stored-copy). The function that takes GitHub's deliveries keeps, of each, the few fields the page is drawn from. Each reading then compares them with what GitHub answers, and writes one line in the floor's log. That shows whether a page could be drawn from them. **It has not been run against a real GitHub or a real AWS yet.**
 
-**What the function may keep.** The part that hears from GitHub may now store titles, labels, states and usernames from GitHub's messages, and the page may show them without asking GitHub first; it still never stores descriptions, comments, code or e-mail addresses, and nothing is ever decided from what it stores. (In `shadow` the page does not show them.) It may store branch names and a fork's repository name as well. With them go what a row needs to be used: numbers, times, commit ids, links, account numbers, and the factory's own marks. The list is `FORMS` in `factory/feed.py`.
+**What the function may keep.** The part that hears from GitHub may now store titles, labels, states and usernames from GitHub's messages, and the page may show them without asking GitHub first; it still never stores descriptions, comments, code or e-mail addresses, and nothing is ever decided from what it stores. (Only with `on` does the page show them.) It may store branch names and a fork's repository name as well. With them go what a row needs to be used: numbers, times, commit ids, links, account numbers, and the factory's own marks. The list is `FORMS` in `factory/feed.py`.
 
 **Where, and how long.** In a table of its own, `factory-floor-NAME-feed`: `fed/NUMBER`, under GitHub's number for the repository, 40 KB at most, and `watched/NUMBER`, when somebody who may write last looked.
 
@@ -1167,7 +1167,8 @@ From 0.159.2 (0.159.0 for the function that takes the deliveries), and off unles
 
 | Setting | On | What it is |
 |---|---|---|
-| `FACTORY_FEED` | both | `off` or `shadow`. (`on` is refused) |
+| `FACTORY_FEED` | both | `off` or `shadow`; on the floor alone, `on` |
+| `FACTORY_FEED_PROOF` | the floor | With `on`: [the shadow's proof](#on) |
 | `FACTORY_GITHUB_FEED` | both | `dynamodb://factory-floor-NAME-feed`. The function keeps it when the feed is off, so that what is taken away still goes from the table |
 | `FACTORY_FEED_ACCOUNTS` | both, the same | The accounts, by GitHub's numbers, with commas between |
 | `FACTORY_FEED_INSTALLATIONS` | the function | The installations, the same way |
@@ -1208,6 +1209,28 @@ aws logs tail /aws/lambda/factory-floor-NAME --since 7d --format short --filter-
 ```
 
 `--since` and `--until` (`2026-01-31T09:00`) count part of it: deliveries made on purpose are then told apart from ordinary work by when they were made.
+
+### On
+
+From 0.160.2. **Refused until a shadow has shown enough**, and only for a floor where every account on the list is its owner's own. **It has not been run against a real GitHub or a real AWS yet.**
+
+**What it does.** A delivery starts a reading, as before. That reading first draws the page from the stored copy and what the deliveries said, asking GitHub nothing but the factory file, and everybody is shown it, people and [their agents](#agents) alike, as still being updated. Then it asks GitHub, and shows the page again.
+
+**What waits for GitHub.** A delivery alone may make a change look worse or the same, never better. Nothing it says is shown of a change or a request that GitHub is still to be asked about: a label, a new version, a change just opened, a status, a review, anything from somebody who may not write, two things in the same second. One thing is taken off at once: a deleted record's "pass".
+
+**What GitHub is asked.** What the deliveries were about, 30 numbers a minute for a project, and only the lists those could be on. A run that has begun is told by no delivery, so it may show only at the next full reading.
+
+**An answer from before the delivery.** GitHub may say "not modified" a moment after a change. What the delivery said then stands on the page until GitHub's own time for the thing is as late. What has no time of its own (a status, a check, a comment) is asked about once more, 20 seconds after it came.
+
+**Everything is asked again** as often as before: five minutes after the last time, ten while deliveries keep coming, and only while somebody looks. It is behind the page, which is drawn first.
+
+**Nothing is decided from it.** A deciding press reads GitHub at that moment.
+
+**The proof.** The last line of `hosting/feed_count.py` is what `FACTORY_FEED_PROOF` takes. The floor refuses `on` unless it says, of this version's way of reading deliveries (`fold`): 100 lines, 5 of them `whole`; 48 hours; 30 deliveries each of changes, requests, pushes, comments, statuses, check suites and runs; and `better` 0. (`BAR` in `factory/feed.py`.) It is your word: the floor cannot see the log. What no number says, have somebody read: what each `different`, `behind` and `missed` came of, that each kind of happening was seen, and that no other account is on the list.
+
+**Turning it on**, by hand, on the floor's function: `FACTORY_FEED=on` and `FACTORY_FEED_PROOF`. The function that takes the deliveries stays at `shadow`. **Back:** `FACTORY_FEED=shadow`. Do that at once if `better` is ever above 0, or a wrong thing is seen.
+
+**In the log**, beside the `Feed of` line, which is written as before: `Shown first, project 1: drawn in 0.32 s, 1.4 s after the last row came.`
 
 ## Roles
 

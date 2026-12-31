@@ -187,11 +187,14 @@ class Reading(kept.Reading):
         with concurrent.futures.ThreadPoolExecutor(max_workers=AT_ONCE) as pool:
             self.ask_again(pool)
 
-    def look(self, now: float, told: dict | None = None, lately: dict | None = None) -> None:
+    def look(self, now: float, told: dict | None = None, lately: dict | None = None, only: bool = False) -> None:
         """Ask the lists, and from here on only what they show to have moved. `told`: the numbers GitHub's deliveries were about since the copy was
-        made (News.numbers_since), None when that is not known. `lately`: the same since SETTLING before it, as GitHub's lists can run behind."""
+        made (News.numbers_since), None when that is not known. `lately`: the same since SETTLING before it, as GitHub's lists can run behind.
+        `only`: a list is asked only when what they were about could be on it (feed.py, `on`)."""
         with concurrent.futures.ThreadPoolExecutor(max_workers=AT_ONCE) as pool:
             still = runs_pages(self.held, lately["runs"]) if told is not None and lately is not None else frozenset()
+            if only and told is not None and lately is not None:
+                still |= frozenset(path for path in self.held if (path.startswith("actions/workflows/") and not lately["runs"] | told["runs"]) or (path.startswith(("pulls?", "issues?")) and not lately["changes"] | told["changes"]))
             touched = by_lists(self, self.held, now, pool, still)
             if told is not None:
                 numbers = touched.numbers | told["changes"] | self.unsettled()
@@ -225,6 +228,19 @@ class Reading(kept.Reading):
         if tag:
             self.got[name] = [tag, text]
         return text.encode(), new, tag
+
+    def graphql(self, query: str, variables: dict) -> dict:
+        """As the hub's. What it said is remembered in this server's memory, for `Drawn` alone."""
+        said = self.hub.graphql(query, variables)
+        self.hub.store.put(_graphql(query, variables), "", json.dumps(said))
+        return said
+
+    def put(self, answers: dict) -> None:
+        """From here on this reading is given these in place of what GitHub said: what deliveries later than its answers say
+        (feed.shown), as GitHub may say "not modified", from before it, a moment after a delivery. The next copy keeps GitHub's own."""
+        with self.lock:
+            for path, (_, text) in answers.items():
+                self.answers[(JSON, path)] = (text.encode(), True, None)
 
     def _request(self, method: str, path: str, body: dict | None = None, accept: str = JSON) -> bytes:
         fields = fields_of(path) if method == "GET" and accept == JSON else None
@@ -262,6 +278,66 @@ class Reading(kept.Reading):
         if found is not None and (still is None or still(found)):
             return json.loads(self._once((JSON, path), lambda: self._asked(path, path, None, False)))
         return self.get(path)
+
+
+# ── the page before GitHub is asked ───────────────────────────────────────────────────────────────────────────────
+def _graphql(query: str, variables: dict) -> str:
+    return "graphql " + json.dumps([query, variables], sort_keys=True)
+
+
+class NotHeld(Exception):
+    """Something the page needs is not held: it cannot be drawn without asking."""
+
+
+class Drawn(Reading):
+    """A reading that asks nobody. What has no fields, and so is never in the copy (the factory file at a commit, what two
+    commits differ in, the lessons file, GraphQL's word), is as this server was last told it, or is not held."""
+
+    OWN = (*Reading.OWN, "lacks")
+
+    def __init__(self, hub, held: dict):
+        super().__init__(hub, held)
+        self.lacks = set()
+
+    def _lacking(self, path: str):
+        self.lacks.add(path)
+        raise NotHeld(path.partition("/")[0])
+
+    def graphql(self, query: str, variables: dict) -> dict:
+        have = self.hub.store.get(_graphql(query, variables))
+        return json.loads(have[1]) if have is not None else self._lacking("graphql")
+
+    def _asked(self, name: str, path: str, fields, ask: bool) -> tuple:
+        have = self.held.get(name)
+        return (have[1].encode(), False, have[0] or None) if have is not None else self._lacking(path)
+
+    def _request(self, method: str, path: str, body: dict | None = None, accept: str = JSON) -> bytes:
+        if method != "GET":
+            return self._lacking(path)
+        fields = fields_of(path) if accept == JSON else None
+        if fields is not None:
+            return self._once((accept, path), lambda: self._asked(path, path, fields, False))
+        have = self.hub.store.get(accept + " " + path)
+        return have[1].encode() if have is not None else self._lacking(path)
+
+
+def draw(hub, held: dict, shown: dict, gather, before: dict | None):
+    """gather(reading), from the copy's answers with `shown` (feed.shown) in their place, and GitHub not asked. None when that
+    changes nothing, or it cannot be done. `before`: the page as it is, from which come the batches of the release lines when
+    what one is worked out from (what two commits differ in) has not been asked yet."""
+    if not shown:
+        return None
+    reading = Drawn(hub, {**held, **shown})
+    try:
+        report = gather(reading)
+    except NotHeld:
+        return None
+    if reading.lacks:
+        was = {line.get("line"): line for line in (before or {}).get("lines") or []}
+        if not all(BY_IDS.fullmatch(path) for path in reading.lacks) or not all(line["line"] in was for line in report.get("lines") or []):
+            return None
+        report["lines"] = [{**line, "batch": was[line["line"]]["batch"]} if "batch" in was[line["line"]] else line for line in report["lines"]]
+    return report
 
 
 # ── where it is kept ──────────────────────────────────────────────────────────────────────────────────────────────

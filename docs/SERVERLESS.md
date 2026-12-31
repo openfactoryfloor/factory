@@ -107,6 +107,8 @@ Every name begins with the floor's address and `|`. A HASH is a SHA-256. PROJECT
 | `progress/PROJECT` | On a copy that leaves its readings for later: how far the reading being made has got. The stage (`changes`, `lines` or `hoppers`), how many changes of how many, when that was written, which job it is for and a hash of whose session, and whether the reading will be everybody's. Kept ten minutes; [said for forty seconds](#what-is-left-to-be-done-later) |
 | `project/OWNER/REPO` | Only where whoever runs the floor has written it with [`factory.served`](#projects-kept-as-records-in-the-store), in small letters: a project the floor is to serve, GitHub's number for its repository, `show`, `decide`, and when it lapses. Read only by a floor [started to serve the records](#serving-the-records-factory_projectsstore) |
 
+On a floor that lets agents in, what is kept for them is [in its own list](YOUR_AGENTS.md#what-is-kept-and-how-it-is-held).
+
 **Locked** means locked by AWS KMS with the floor's key (its own, or [the one floors share](#one-key-for-every-floor)), for words that tie it to this floor's address, this session or attempt, and when it began and must end ([as for kept sign-ins](HOSTING.md#staying-signed-in-across-a-restart)). Locked bytes moved to another record, another floor or a later ending do not open, and a record that will not open is removed.
 
 No token, refresh token, device code, verifier, `state`, cookie, client secret or AWS access is in the table in the clear, and none of them, nor anything KMS locked, is ever in a log line, an error or an answer. The tests look for every one of them in the whole table after every case.
@@ -465,7 +467,7 @@ The entry ([`factory/on_lambda.py`](../factory/on_lambda.py)) reads an HTTP API'
 
 | | Function URL | HTTP API, `$default` route and stage | Done |
 |---|---|---|---|
-| The path | `rawPath`, as sent | `rawPath`, as sent. **A named stage puts its name in front** (`/prod/api/v1/me`) | Only `$default` is made; an event from any other stage or route is answered 404 and never reaches the app, rather than guessed at |
+| The path | `rawPath`, as sent | `rawPath`, as sent. **A named stage puts its name in front** (`/prod/api/v1/me`) | Only `$default` is made; an event from any other stage or route (but [the version's](#told-by-github) and [an agent's](YOUR_AGENTS.md)) is answered 404 and never reaches the app, rather than guessed at |
 | Where it was sent | `requestContext.domainName`: `ID.lambda-url.REGION.on.aws` | The custom domain, `floor.example.com` (or `ID.execute-api…`, switched off) | Must be the floor's own address, or 403 before the app sees it. For an HTTP API AWS says it should equal the incoming `Host` header, so it is not a second witness; it fails closed because the gateway picks the custom domain, and so the API, by that name, and the app checks `Host` itself as well |
 | `Host` | The URL's | The custom name | Checked by the app against `FACTORY_HOSTED`, as always |
 | Who is calling | `requestContext.http.sourceIp` | The same | The same: no header is ever believed |
@@ -1077,7 +1079,7 @@ Everything GitHub signed is answered 202, kept or dropped. The function answers 
 
     **To go back to an earlier version**, in this order: `update NAME --check-often off`; take the route off the API (`aws apigatewayv2 get-routes --api-id API` gives its `RouteId`, then `aws apigatewayv2 delete-route --api-id API --route-id ROUTE`); `update NAME --version VERSION`.
 
-**That is the only other route the floor answers**, and only to a GET of exactly that path, asking nothing more. The answer, the sign-in and who is let in are the same as by `$default`. Make no other route that leads to the floor's own function.
+**That is the only other route the floor answers**, but for the two of a floor that [lets agents in](YOUR_AGENTS.md#switching-it-on-on-aws), and only to a GET of exactly that path, asking nothing more. The answer, the sign-in and who is let in are the same as by `$default`. Make no other route that leads to the floor's own function.
 
 **How soon a change shows.** With all of this on: GitHub's delivery, about a second until the page asks (up to four where nobody has touched it for two minutes), the time a reading of the project takes, and half a second until the page takes it up. The reading is most of it on a busy project. Changes that follow close on one another wait longer: a reading is made again after a quarter of a minute at the soonest (five seconds with [the stored copy](#the-stored-copy)), and never beyond [the share of the allowance](APP.md#githubs-hourly-allowance) it may use. Without GitHub's deliveries it cannot be seconds, however often the page asks: GitHub is then read again only when the reading is a minute old at the least, and five or fifteen where little is happening.
 

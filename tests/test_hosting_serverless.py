@@ -2422,7 +2422,9 @@ class LettingAgentsIn(unittest.TestCase):
         self.assertIn("may drop the limits of routes it is not given", said)
         self.refused(cloud, *self.ON, words="no limits of their own on shop")
         limits = self.by_hand(cloud, said)
-        self.assertEqual(limits, {key: {"ThrottlingRateLimit": 2, "ThrottlingBurstLimit": 10} for key in tool.AGENT_ROUTES})
+        self.assertEqual(limits, {"POST /mcp": {"ThrottlingRateLimit": 2, "ThrottlingBurstLimit": 5}, "GET /agent/{proxy+}": {"ThrottlingRateLimit": 1, "ThrottlingBurstLimit": 3}})
+        with open(os.path.join(ROOT, "docs", "YOUR_AGENTS.md"), encoding="utf-8") as guide:
+            self.assertIn("--route-settings '" + json.dumps(limits) + "'", guide.read())
         since = len(cloud.did)
         code, said = run(cloud, *self.ROUTES)            # all there: nothing more to make, and it says what is next
         self.assertEqual((code, did(cloud, since)), (0, []), said)
@@ -2469,7 +2471,7 @@ class LettingAgentsIn(unittest.TestCase):
         theirs = {self.OTHER: {"ThrottlingRateLimit": 20.0, "ThrottlingBurstLimit": 100, "DetailedMetricsEnabled": False}, "GET /it's": {"ThrottlingRateLimit": 1.0, "ThrottlingBurstLimit": 1}}
         self.api(cloud)["stages"][0]["RouteSettings"] = {**theirs, "POST /mcp": {"ThrottlingRateLimit": 1.0, "ThrottlingBurstLimit": 3}}
         limits = self.by_hand(cloud, run(cloud, *self.ROUTES)[1])
-        self.assertEqual(limits, {**theirs, "POST /mcp": {"ThrottlingRateLimit": 1.0, "ThrottlingBurstLimit": 3}, "GET /agent/{proxy+}": {"ThrottlingRateLimit": 2, "ThrottlingBurstLimit": 10}})
+        self.assertEqual(limits, {**theirs, "POST /mcp": {"ThrottlingRateLimit": 1.0, "ThrottlingBurstLimit": 3}, "GET /agent/{proxy+}": {"ThrottlingRateLimit": 1, "ThrottlingBurstLimit": 3}})
         self.assertEqual(run(cloud, *self.ON)[0], 0)     # other routes with limits do not stand in its way
 
     def test_a_limit_is_both_numbers_and_under_the_whole_floors(self):
@@ -2569,7 +2571,8 @@ class LettingAgentsIn(unittest.TestCase):
                     code, said = run(cloud, *argv)
                     self.assertEqual((code, said.count("LOOK AT THIS: shop lets agents in, but their two routes do not both have a limit")), (0, 1), said)
                     self.assertIn("may drop the limits of routes it is not given", said)
-            self.assertEqual({**self.by_hand(cloud, said), **other}, {**dict.fromkeys(tool.AGENT_ROUTES, good), **other})
+            whole = {key: held[key] if held.get(key) == good else tool.AGENT_LIMITS[key] for key in tool.AGENT_ROUTES}      # what was good is as it was
+            self.assertEqual({**self.by_hand(cloud, said), **other}, {**whole, **other})
             self.assertTrue(set(held) <= set(self.api(cloud)["stages"][0]["RouteSettings"]))
             self.assertNotIn("LOOK AT THIS", run(cloud, "list")[1])
             self.api(cloud)["stages"][0]["RouteSettings"] = {}

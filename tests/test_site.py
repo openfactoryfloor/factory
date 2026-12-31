@@ -1155,7 +1155,7 @@ class Legal(unittest.TestCase):
                       'press "Your agents", then "Turn off"', "Signing out does not end it", "about a month after its last use",
                       "held in memory for ten minutes", "An agent you connect may take what it reads outside the UK"):
             self.assertIn(words, text)
-        self.assertIn("they use at most a tenth of what GitHub allows you", text)
+        self.assertIn("they use at most a tenth of what GitHub allows you; and, in memory alone, GitHub's last answers to those questions", text)
         self.assertEqual((agents.MOST, agents.UNUSED, agents.WRONG_SECONDS, agents.SPEND), (182 * 86400, 30 * 86400, 600, 500), "the notice says these: change it first")
 
     def test_the_privacy_notice_says_what_uk_gdpr_needs(self):

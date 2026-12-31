@@ -357,6 +357,16 @@ class MoreThanAMinutesShare(unittest.TestCase):
         for n in range(how_many):
             floor.taking.take(*delivery(floor.busy, "status", None, sha=f"{n + 1:040x}", context="x"), 1, floor.clock())
 
+    def test_what_there_was_no_share_left_for_is_kept_though_no_delivery_named_it_as_a_need(self):
+        """Only a mark or a row named it. A whole reading asks everything, and a floor that only compares asks as it always did."""
+        for on, whole, kept in ((True, False, True), (True, True, False), (False, False, False)):
+            floor = On()
+            floor.comes(*request(floor.busy, 12, updated_at=floor.when()))
+            place, sha = floor.room.copies.feed, "e" * 40
+            seen = place.read(1, OF)._replace(on=on, dropped={("commits", sha), ("changes", 104)})
+            place.against(seen, floor.held(), floor.clock(), {}, whole)
+            self.assertEqual({what: [n for n, _ in pairs] for what, pairs in floor.there().needs.items()}, {"commits": [sha], "changes": [104]} if kept else {}, (on, whole))
+
     def test_a_change_shown_ready_whose_tests_failed_since_is_asked_about_whatever_else_there_is(self):
         floor = On()
         self.assertEqual(stands(floor.room.history.reading, self.READY), "ready")

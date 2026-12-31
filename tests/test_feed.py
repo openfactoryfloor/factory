@@ -924,11 +924,42 @@ class AtTheDoor(unittest.TestCase):
             said = change(self.busy, 104) if header == "pull_request" else delivery(self.busy, header, action)
             said[1]["repository"].update({"private": private, **more})
             self.assertEqual(floor.comes(*said), 202)
-            self.assertTrue(floor.copies.held)           # (its stored copy is not deleted for that: it was not taken away, and is not used, `of`)
+            self.assertEqual(bool(floor.copies.held), bool(floor.there()))      # its stored copy with it: nobody may be shown that either
             return floor.there()
         self.assertEqual([sent("public", False), sent("always", True), sent("always", False)], [both] * 3)
         self.assertEqual([sent("public", True), sent("public", None), sent("public", False, visibility="internal"), sent("public", True, "repository", "privatized")], [[]] * 4)
         self.assertEqual(sent("always", True, "repository", "privatized"), both)      # it may be shown all the same
+
+    def test_one_made_private_loses_its_copy_with_the_feed_off_too_and_what_is_cut_off_is_finished(self):
+        def floor_(show="public"):
+            floor = Receiver()
+            floor.records.put(served.key(ev.SHOP), served.record(ev.SHOP, ev.NUMBER, show, False, None))
+            removal.begin(floor.fed, ACCOUNT, ev.NUMBER, ev.SHOP, floor.at[0])
+            slept = []
+            floor.door.sleep = slept.append
+            return floor, slept
+        private = delivery(self.busy, "repository", "privatized")
+        for feeding in ("on", "off", "none"):
+            floor, slept = floor_()
+            if feeding != "on":
+                floor.door.feeding = None if feeding == "none" else feed.Taking(floor.fed, (), (), floor.said.append, False)
+            self.assertEqual((floor.comes(*private), floor.copies.held, slept), (202, {}, [github_events.UNDER_WAY]), feeding)      # (a reading under way may still write it)
+            self.assertIn(f"moved/{ev.NUMBER}", floor.kept())
+        floor, slept = floor_()                          # that message was lost: any other of the project says the same, and holds nobody up
+        self.assertEqual((floor.comes(*change(self.busy, 104)), floor.copies.held, floor.there(), slept), (202, {}, [], [0]))
+        floor, _ = floor_()
+        with mock.patch.object(floor.copies, "wipe", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            floor.comes(*private)
+        self.assertEqual(floor.fed.get(removal.account(ACCOUNT)).value["going"], [ev.NUMBER])
+        floor.door.tidied = 0.0
+        floor.door.tidy(floor.door.feeding, floor.at[0])
+        self.assertEqual((floor.copies.held, floor.there()), ({}, []))
+        floor, _ = floor_()
+        with mock.patch.object(removal, "take", side_effect=store.Unreachable("made up")):
+            self.assertEqual((floor.comes(*private), floor.copies.held), (503, {}))
+        floor, _ = floor_("always")                      # it may be shown all the same
+        floor.comes(*private)
+        self.assertTrue(floor.copies.held and floor.there())
 
     def test_a_row_does_not_stay_when_it_cannot_be_told_whether_its_project_was_taken_away(self):
         """The table fails in the instant after the write."""

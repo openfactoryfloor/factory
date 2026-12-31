@@ -37,7 +37,8 @@ either cannot be done the answer is 503.
 THE STORED COPY IS ONLY EVER DELETED HERE, never read, written or listed (`forgetting_from`, on the owner's word of 31
 December 2026), and by a request that can say nothing of what it deletes (store.wipe_items), which is all this function's
 role is given leave for. It is deleted by GitHub's number for the repository, which the delivery names, and for no other reason than
-that delivery: not for a person who lost access, nor for a repository made private or renamed, whose copy is not used (`of`).
+that delivery: it was taken away, or is no longer public and its record lets it be shown only while it is. Not for a person who
+lost access, nor for a repository renamed, whose copy is not used (`of`).
 
 THE ANSWER says nothing about why: 400 to whatever fails 1 or 2, always the same; 202 to everything GitHub signed,
 kept or dropped; 503 when it could not be checked or kept just now. GitHub does not send a delivery again by itself:
@@ -195,13 +196,8 @@ class Door:
         if not about and not gone and not every:
             return NO_USE, 202
         unwritten = None
-        if self.feeding is not None and (gone or every):           # in one write, before anything is deleted: what this run does not come to, a later one does (`tidy`)
-            if account is None:                                    # what it names goes all the same
-                self.say(WHOSE)
-            try:
-                gone = list(dict.fromkeys([*gone, *self.feeding.going(account, None if every else gone, self.clock())]))
-            except stores.StoreError as e:                         # what it names is marked, and its copy deleted, all the same; and it is not taken as having come
-                unwritten = e
+        if self.feeding is not None and (gone or every):
+            gone, unwritten = self.written(self.feeding, account, gone, every)
         try:
             found = [(number, next((entry for entry in map(self.serving.has, names) if served.matches(entry, number)), None)) for names, number in about]
             ids = [number for number, entry in found if entry is not None]
@@ -225,8 +221,10 @@ class Door:
             if rest:                                                # before anything of theirs is deleted: a reading under way may write it again
                 with concurrent.futures.ThreadPoolExecutor(8) as several:
                     list(several.map(lambda number: news.taken(self.store, number, now), rest))
-            if hidden and self.feeding is not None:                 # (these after them: that who may see it has changed is said whatever becomes of this)
-                self.feeding.drop(hidden)
+            if hidden:                                              # (these after them: that who may see it has changed is said whatever becomes of this)
+                if self.feeding is not None:
+                    _, unwritten = self.written(self.feeding, account, hidden)
+                self.away(hidden, account, self.feeding, UNDER_WAY if moved else 0)      # (no wait at each delivery of a private repository: the next takes what a reading wrote late)
             self.away(gone, account, self.feeding, UNDER_WAY)
             if unwritten is not None:
                 raise unwritten
@@ -235,6 +233,17 @@ class Door:
             return NOT_KEPT, 503
         self.tidy(self.feeding, now)
         return KEPT, 202
+
+    def written(self, feeding, account, numbers: list, every: bool = False) -> tuple:
+        """Write down that these are going (`every`: all the account has), in one write, before anything is deleted: what this run
+        does not come to, a later one does (`tidy`). -> (these and all others that go, the error if it could not be written): what
+        a delivery names goes all the same, and it is then not taken as having come."""
+        if account is None:
+            self.say(WHOSE)
+        try:
+            return list(dict.fromkeys([*numbers, *feeding.going(account, None if every else numbers, self.clock())])), None
+        except stores.StoreError as e:
+            return numbers, e
 
     def tidy(self, feeding, now: float) -> None:
         """After a delivery that was kept, once a minute at most: delete some of what is still here and should not be, because a

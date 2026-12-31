@@ -224,7 +224,7 @@ class Keepalive:
 # a number `N`, a commit id `SHA`; and everything after `contents/`, `branches/` and `git/ref/` is one `*`, whatever
 # words it holds. Counted only, never sent anywhere: the reading's log line says it (app.Projects.made_of).
 MEASURE = "FACTORY_MEASURE_READINGS"
-TAIL_AFTER = (("contents",), ("branches",), ("git", "ref"))      # a file's path, a branch's name, a ref: never read word by word
+TAIL_AFTER = (("contents",), ("branches",), ("collaborators",), ("git", "ref"))      # a file's path, a branch's name, a login, a ref: never read word by word
 
 
 def measuring(environ=None) -> bool:
@@ -233,7 +233,7 @@ def measuring(environ=None) -> bool:
 PATH_WORDS = frozenset(("actions", "artifacts", "branches", "check-runs", "check-suites", "commits", "comments", "compare", "contents",
                         "events", "git", "issues", "jobs", "labels", "merge", "protection", "pulls", "ref", "refs", "releases",
                         "required_status_checks", "reviews", "rules", "rulesets", "runs", "status", "statuses", "tags", "timeline",
-                        "trees", "workflows", "installations", "repositories", "user", "files", "heads", "branch"))
+                        "trees", "workflows", "collaborators", "installations", "repositories", "user", "files", "heads", "branch"))
 
 
 def path_kind(path: str) -> str:

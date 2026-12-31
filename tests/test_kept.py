@@ -88,7 +88,7 @@ class Kept(unittest.TestCase):
     def test_after_contents_branches_and_a_ref_everything_is_one_star_whatever_words_it_holds(self):
         for path, kind in (("contents/pulls/12/commits/runs.md?ref=x", "contents/*"), ("contents/a", "contents/*"), ("branches/main/protection", "branches/*"),
                            ("branches/issues/pulls/actions/runs", "branches/*"), ("git/ref/heads/pulls/commits", "git/ref/*"), ("git/ref/tags/v1", "git/ref/*"),
-                           ("contents", "contents"), ("git/trees/" + "a" * 40, "git/trees/SHA"), ("pulls/12/commits", "pulls/N/commits")):
+                           ("contents", "contents"), ("collaborators/issues/permission", "collaborators/*"), ("git/trees/" + "a" * 40, "git/trees/SHA"), ("pulls/12/commits", "pulls/N/commits")):
             with self.subTest(path=path):
                 self.assertEqual(kept.path_kind(path), kind)
 

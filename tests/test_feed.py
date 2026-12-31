@@ -1099,15 +1099,15 @@ class Compared(unittest.TestCase):
         self.assertEqual(said({**new, "title": "Other"}, new, new["updated_at"]), ({"different": {"request": 1}}, 0))      # as new as the delivery: no excuse
         self.assertEqual(said({**old, "state": "closed"}, new, new["updated_at"]), ({"behind": {"request": 1}}, 1))
 
-    def planted(self, wait, fault=None):
+    def planted(self, wait, fault=None, number=104):
         """A change closed, GitHub caught up with it, and the reading `wait` seconds after: the counts of the line."""
         floor = Floor()
         floor.reading()
         floor.at[0] += 90
         real, when = feed._View.place, floor.when()
         with mock.patch.object(feed._View, "place", (lambda one, what, n, value: real(one, what, n, fault(value) if what == "pulls" else value)) if fault else real):
-            floor.busy.prs[104].update(state="closed", closed_at=when, updated_at=when)
-            floor.comes(*change(floor.busy, 104, "closed"))
+            floor.busy.prs[number].update(state="closed", closed_at=when, updated_at=when)
+            floor.comes(*change(floor.busy, number, "closed"))
             floor.reading(wait)
         return {word: int(n) for word, n in re.findall(r"(behind|later|untold|different|better) (\d+)", floor.said[-1])}
 
@@ -1119,6 +1119,15 @@ class Compared(unittest.TestCase):
                 self.assertEqual(self.planted(wait), none)
                 self.assertEqual(self.planted(wait, lambda value: {**value, "state": "open", "closed_at": None}), {**none, "different": 2, "better": 1})
                 self.assertGreaterEqual(self.planted(wait, lambda value: {**value, "title": "Wrong"})["different"], 1)
+
+    def test_whether_a_closed_change_clashes_is_no_difference_and_an_open_one_is(self):
+        self.assertEqual(self.planted(2, number=106), {"later": 0, "behind": 0, "untold": 0, "different": 0, "better": 0})      # (one that had passed: it was asked about on its own)
+        theirs = {"number": 1, "state": "closed", "title": "T", "mergeable": True, "mergeable_state": "clean"}
+        ours = {**theirs, "mergeable": None, "mergeable_state": "unknown"}
+        self.assertTrue(feed._agree(ours, theirs))
+        for wrong in ({**ours, "title": "X"}, {**ours, "state": "open"}, {**theirs, "mergeable": False}, None):
+            self.assertFalse(feed._agree(wrong, theirs), wrong)
+        self.assertFalse(feed._agree({**ours, "state": "open"}, {**theirs, "state": "open"}))
 
     def test_what_githubs_answer_does_not_list_is_never_behind(self):
         thing = lambda n, at, **more: {"number": n, "state": "open", "title": "T", "labels": [], "updated_at": f"2026-03-10T08:00:{at:02}Z", **more}      # noqa: E731

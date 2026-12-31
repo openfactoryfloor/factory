@@ -12,7 +12,7 @@ WHAT IS KEPT, in a table of its own of the shape store.py has (one key, `name`),
     seen/GUID    a delivery's own id, so that the same one sent again is refused                         {}
     what/ID      (0.155.0) what those deliveries were about, by number, for the last WHILE seconds       {"from", "changes", "commits", "runs"}
 
-ALL THAT IS KEPT OF A DELIVERY is the number of the change or request, the commit's id (40 hex digits) and the workflow
+ALL THAT IS KEPT OF A DELIVERY HERE (the feed, feed.py, has a table of its own) is the number of the change or request, the commit's id (40 hex digits) and the workflow
 run's number, each with the time it came. NEVER a title, a name, a login or any other text: `numbers_of` lets nothing
 else through, whoever calls, and `numbers_since` reads nothing else back. `what/ID` tells of everything that came since
 its `from`; a delivery that cannot be said in such numbers (a push to the main branch, say) begins it afresh, and the

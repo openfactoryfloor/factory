@@ -36,8 +36,12 @@ floor (shared.Projects), which asks whether GitHub still lets them in, and takes
 answer to them, never from the copy. Only the readings of people who may write use it, as only theirs are everybody's.
 A copy made while the repository had another name, or could be seen by other people, is not used (`of`).
 
-HOW LONG. DAYS after it was last written, and only a reading by somebody GitHub lets in writes it. One that has lapsed
-is not there (store.py). It is one item, so it is written whole or not at all, and removed whole.
+HOW LONG. While the project is on the floor: whoever takes it off removes this with it (`remove`). And never longer than DAYS
+(twelve months) after it was last written, which only a reading by somebody GitHub lets in does. One that has lapsed is not
+there (store.py). It is one item, so it is written whole or not at all, and removed whole.
+
+WHAT GITHUB'S DELIVERIES SAY is held against it, on a floor that takes the feed (feed.py, `Copies.fed`, `Copies.against`):
+only compared and counted, and never shown.
 
 WHAT IS ASKED AGAIN (`Touched`) is worked out in one place, `Reading.look`: from GitHub's own lists, and, for what no list
 shows (statuses, checks, whether a change clashes), from the numbers GitHub's deliveries were about (news.py) when those
@@ -55,11 +59,12 @@ import time
 import urllib.error
 import zlib
 
-from . import cost, hoppers, kept, merger, release, review_gate, sinks, status, watch
+from . import kept
 from . import store as stores
+from .fields import (CHANGE, DAYS, FIELDS, FINAL, KIND, NOTICES, OURS, REQUEST, SHA, STEPS, USER, change_bones, comment_bones, commit_status, fields_of, labels, merges, notes,  # noqa: F401
+                     pick, record_lines, request_bones, run)
 
 FORMAT = 1
-DAYS = 14
 WHOLE_SECONDS = 300              # a reading made this long after the last whole one is whole: what the lists do not show is mended by then
 LATE = 10                        # seconds before the copy was begun that a delivery still counts as since: GitHub's answers can run behind it, and clocks differ
 AWAY = 1000                      # seconds with no reading at all after which nobody was looking: past the longest a reading is kept (app.kept_for)
@@ -68,162 +73,6 @@ AT_ONCE = 8                      # questions asked side by side
 UNPACKED = 12_000_000            # bytes of a copy unpacked, at most
 PACKED = stores.LARGEST - 2_000  # characters of one packed: what does not fit is left out, the largest answers first
 JSON = "application/vnd.github+json"
-TITLE = 256
-
-
-# ── the fields ────────────────────────────────────────────────────────────────────────────────────────────────────
-KIND = hoppers.KIND_LINE.format(kind="person")
-HELD = re.compile(r"<!-- factory-release-hold line=[A-Za-z0-9_-]{1,40} -->")
-TIMED = re.compile(r"<!-- factory-timer line=[A-Za-z0-9_-]{1,40} -->")
-OTHER = "·"                      # stands where words were, and says none of them
-STEPS = (release.NOTHING_STEP, release.WAIT_STEP, release.UNATTENDED_STEP, release.BATCH_STEP)
-NOTICES = (watch.NOTICE, watch.UNDOING, sinks.NOTICE)
-OURS = (review_gate.CONTEXT, "factory-builder/pushed")      # the statuses whose words are read
-
-
-def _text(body) -> str:
-    return str(body or "").replace("\r\n", "\n")
-
-
-def change_bones(body):
-    """Of a change's description: what it reverts, the requests it closes, and whose request it was built for."""
-    if not isinstance(body, str) or not body:
-        return "" if body == "" else None                # (what is not text is not kept at all)
-    text = _text(body)
-    out = [m.group(0) for m in status.REVERTS.finditer(str(body)[:2000])]
-    out += [f"closes #{n}" for n in dict.fromkeys(hoppers.CLOSES.findall(str(body)))][:100]
-    last = next((line for line in reversed(text.split("\n")) if line.strip()), "")
-    return "\n".join([*out, last if hoppers.REQUESTER_SEEN.fullmatch(last) else OTHER])
-
-
-def request_bones(body):
-    """Of a request's or a notice's description: the factory's own marks, each where it counts (the door's in its head
-    block, the gate's and the lessons program's on the last line)."""
-    if not isinstance(body, str) or not body:
-        return "" if body == "" else None
-    head = [line for line in hoppers.head_block(body) if hoppers.KEY_SEEN.fullmatch(line) or line == KIND][:20]
-    marks = [hoppers.DOOR] if hoppers.DOOR_SEEN.search(body) else []
-    builds = [int(n) for n in hoppers.BUILDS_SEEN.findall(body)]
-    marks += [hoppers.builds_line(min(builds))] if builds else []
-    held = HELD.findall(body)[:5]
-    wrong = [m.group(0) for m in release.WRONG.finditer(body)][:50]
-    last = body.replace("\r", "").rstrip().split("\n")[-1]
-    ends = []
-    if release.WRONG.fullmatch(last):
-        wrong, ends = wrong[:-1], [last]
-    elif HELD.fullmatch(last):
-        held, ends = held[:-1], [last]
-    else:
-        lessons = hoppers.lessons_mark_of(body)
-        ends = [lessons["mark"]] if lessons else []
-    return "\n".join([*head, OTHER, *(f"{OTHER} {mark}" for mark in marks + held + TIMED.findall(body)[:20] + wrong), *ends])
-
-
-def comment_bones(comment: dict) -> dict:
-    """A comment that is one of the factory's records, by its mark alone; {} for any other."""
-    body = _text(comment.get("body"))
-    first = body.lstrip().split("\n", 1)[0].strip()
-    said = next((m.group(0) for m in (review_gate.MARKER.match(first), merger.MARKED.match(body)) if m), None)
-    if said is None and (comment.get("user") or {}).get("login") == merger.ACCOUNT \
-            and (hoppers.BUILDER_BINNED in body or body.startswith(hoppers.BINNED_BEFORE)):
-        lines = body.split("\n")
-        whose = hoppers.requester_in_binning(body) is not None
-        said = "\n".join([OTHER, *([hoppers.BUILDER_BINNED, lines[2]] if whose else [OTHER, hoppers.BUILDER_BINNED])])
-    return {} if said is None else {**pick(comment, {"id": 1, "html_url": 1, "created_at": 1, "updated_at": 1, "user": USER}), "body": said}
-
-
-def pick(value, fields):
-    """`value` cut to `fields`: {name: 1 (as it is), a dict (the same, inside it), [a dict] (of each in a list), or a
-    function of the field}. What is not named is left out; what is not of the kind named is kept only where it is nothing."""
-    if callable(fields):
-        return fields(value)
-    if isinstance(fields, list):
-        return [pick(one, fields[0]) for one in value] if isinstance(value, list) else None
-    if isinstance(fields, dict):
-        return {k: pick(value[k], how) for k, how in fields.items() if k in value} if isinstance(value, dict) else None
-    return value if isinstance(value, (str, int, float, bool)) or value is None else None
-
-
-def title(text):
-    return text[:TITLE] if isinstance(text, str) else None
-
-
-def there(value):                # only whether there is one
-    return None if value is None else {}
-
-
-def link(value):
-    return value if isinstance(value, str) and value.startswith("https://github.com/") else None
-
-
-def labels(value):
-    return [{"name": title(lb.get("name"))} for lb in value if isinstance(lb, dict)][:100] if isinstance(value, list) else []
-
-
-def record_lines(body):
-    """Of a review record: its "In short" lines."""
-    return "\n".join([status.SHORT_HEADING, *(f"- {line}" for line in status.in_short(body if isinstance(body, str) else None))])
-
-
-def steps(value):
-    """The factory's own steps by name; of the rest, whether any ran."""
-    found = [s for s in value if isinstance(s, dict)] if isinstance(value, list) else []
-    ran = any(s.get("conclusion") not in (None, "skipped") for s in found if s.get("name") not in STEPS)
-    return [{"name": s["name"], "conclusion": s.get("conclusion")} for s in found if s.get("name") in STEPS] + ([{"conclusion": "success"}] if ran else [])
-
-
-def run(value):
-    out = pick(value, {"id": 1, "run_number": 1, "run_attempt": 1, "status": 1, "conclusion": 1, "event": 1, "head_branch": 1, "head_sha": 1, "created_at": 1, "run_started_at": 1,
-                       "updated_at": 1, "path": 1, "html_url": link, "triggering_actor": {"login": 1}, "actor": {"login": 1}, "pull_requests": [{"number": 1}],
-                       "repository": {"full_name": 1}, "head_repository": {"full_name": 1}})
-    said = value.get("display_title") if isinstance(value, dict) else None      # (of a push it is a commit's message)
-    if isinstance(said, str) and (value.get("event") in cost.BY_A_COMMENT or cost.BUILD_ITEM.fullmatch(said)):
-        out["display_title"] = said[:TITLE]
-    return out
-
-
-def commit_status(value):
-    out = pick(value, {"id": 1, "context": 1, "state": 1, "created_at": 1, "updated_at": 1, "target_url": link, "creator": USER})
-    if isinstance(value, dict) and value.get("context") in OURS:
-        out["description"] = title(value.get("description"))
-    return out
-
-
-def notes(value):
-    return [{"title": n["title"], "message": n.get("message")} for n in value if isinstance(n, dict) and n.get("title") in NOTICES][:50] if isinstance(value, list) else []
-
-
-def merges(value):
-    """Of a commit's message: the number of the change it merged, as GitHub writes it."""
-    first = str(value or "").split("\n", 1)[0].strip()
-    found = re.match(r"Merge pull request #([0-9]{1,9}) |.*\(#([0-9]{1,9})\)\Z", first)
-    return f"(#{found.group(1) or found.group(2)})" if found else ""
-
-
-USER = {"login": 1, "type": 1, "id": 1}
-CHANGE = {"number": 1, "state": 1, "title": title, "html_url": 1, "created_at": 1, "updated_at": 1, "merged_at": 1, "closed_at": 1, "draft": 1, "merge_commit_sha": 1, "commits": 1,
-          "mergeable": 1, "mergeable_state": 1, "auto_merge": there, "labels": labels, "user": USER, "merged_by": USER, "body": change_bones,
-          "head": {"sha": 1, "ref": 1, "repo": {"full_name": 1}}, "base": {"ref": 1}}
-REQUEST = {"number": 1, "state": 1, "state_reason": 1, "title": title, "html_url": 1, "created_at": 1, "updated_at": 1, "closed_at": 1, "labels": labels, "user": USER,
-           "pull_request": there, "body": request_bones}
-DATED = {"commit": {"committer": {"date": 1}}}
-MERGED = {"commit": {"message": merges}}
-SHA = "[0-9a-f]{40}"
-# THE QUESTIONS THAT ARE KEPT, by the shape of each, and the fields of each answer. Anything else is never kept.
-FIELDS = [(re.compile(shape), fields) for shape, fields in (
-    (r"pulls\?.*", [CHANGE]), (r"pulls/\d+", CHANGE), (r"pulls/\d+/commits\?.*", [{"sha": 1, **DATED, "author": USER}]),
-    (r"issues\?.*", [REQUEST]), (r"issues/\d+", REQUEST), (r"issues/\d+/comments\?.*", [comment_bones]),
-    (r"issues/\d+/events\?.*", [lambda e: pick(e, {"event": 1, "label": {"name": 1}, "actor": {"login": 1}}) if isinstance(e, dict) and e.get("event") == "labeled" else {}]),
-    (r"issues/comments/\d+", {"body": record_lines}),
-    (rf"commits/{SHA}/statuses\?.*", [commit_status]),
-    (rf"commits/{SHA}/check-runs\?.*", {"check_runs": [{"id": 1, "name": 1, "status": 1, "conclusion": 1, "started_at": 1, "completed_at": 1, "html_url": link, "check_suite": {"id": 1}}]}),
-    (r"actions/(workflows/[^/?]+/)?runs\?.*", {"workflow_runs": [run]}),
-    (r"actions/runs/\d+/jobs\?.*", {"jobs": [{"id": 1, "name": 1, "status": 1, "conclusion": 1, "run_attempt": 1, "completed_at": 1, "steps": steps}]}),
-    (r"check-runs/\d+/annotations\?.*", notes),
-    (r"collaborators/[^/]+/permission", {"permission": 1}), (r"branches/[^/]+", {"commit": {"sha": 1}}), (r"commits\?path=.*", [DATED]),
-)]
-# (What two commits compared, and one commit, are asked for only to name the changes a release carried: `Reading.final`.)
-FINAL = [(re.compile(rf"compare/{SHA}\.\.\.{SHA}"), {"commits": [MERGED]}), (re.compile(rf"commits/{SHA}"), MERGED)]
 
 
 def due(now: float, whole: float, at: float, told: bool = False) -> tuple[bool, bool]:
@@ -238,10 +87,6 @@ def due(now: float, whole: float, at: float, told: bool = False) -> tuple[bool, 
         return True, False
     late = now - whole >= WHOLE_SECONDS
     return not late or at <= whole or now - at >= AWAY, late
-
-
-def fields_of(path: str, table=None):
-    return next((fields for shape, fields in (FIELDS if table is None else table) if shape.fullmatch(path)), None)
 
 
 # ── what is asked again ───────────────────────────────────────────────────────────────────────────────────────────
@@ -428,8 +273,8 @@ def key(number: int) -> str:
 class Copies:
     """The table of copies. Read and written only through a person's own floor, which the door answers for each time."""
 
-    def __init__(self, store, clock=time.time):
-        self.store, self.clock = store, clock
+    def __init__(self, store, clock=time.time, feed=None):
+        self.store, self.clock, self.feed = store, clock, feed      # `feed`: feed.Feed, on a floor that takes it
 
     @staticmethod
     def _door(floor, project: str) -> tuple | None:
@@ -460,7 +305,23 @@ class Copies:
         if door is not None:
             self.store.put(key(door[0]), {"format": FORMAT, "of": door[1], "at": at, "whole": whole, "answers": pack(answers)}, until=self.clock() + DAYS * 86_400)
 
+    def fed(self, floor, project: str):
+        """What GitHub's deliveries have said of the project (feed.Seen), for somebody who may have its copy, and that they looked;
+        None where there is nothing, or no feed."""
+        door = self._door(floor, project) if self.feed is not None else None
+        if door is None:
+            return None
+        self.feed.look(door[0])
+        return self.feed.read(*door, (floor.login() or {}).get("login"))
 
-def remove(store, number: int) -> None:
-    """Remove a repository's copy whole: its project has been taken off the floor (served.py)."""
+    def against(self, seen, held: dict, at: float, asked: dict, whole: bool) -> str:
+        return self.feed.against(seen, held, at, asked, whole)
+
+
+def remove(store, number: int, feed=None) -> None:
+    """Remove everything kept of a repository: its copy, and with `feed` (the feed's table) what is there. Its project has been
+    taken off the floor (served.py)."""
     store.delete(key(number))
+    if feed is not None:
+        from .feed import remove as unfeed               # (loaded only where there is a feed)
+        unfeed(feed, number)

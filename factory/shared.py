@@ -1081,6 +1081,9 @@ class SignIns(app.SignIns):
             measure, room.measure = room.measure, None
             if measure is not None:                      # (after the lease: a reading asked for meanwhile is not held up by it)
                 quietly(measure)
+            compare, room.compare = room.compare, None
+            if compare is not None:
+                quietly(compare)
 
     def lasting(self, sid: str | None = None) -> tuple[int, bool]:
         """As app.SignIns.lasting. With a store a restart never signs anybody out: (seconds, True)."""
@@ -1555,6 +1558,7 @@ class Room(app.Room):
         self.key, self.kick, self.woke = "room/" + self.kept_as, (lambda: None), threading.Event()
         self.say, self.told = say or (lambda text: None), None      # the server's log, and what was last said there (`tell`)
         self.measure = None          # what to say of the reading that has just ended, once its lease is given back; only where readings are measured (measure.py)
+        self.compare = None          # what is left to do of the reading that has just ended, after its lease too: hold the feed against it (feed.py)
         self.unwritten = False       # the last try at writing the stored copy failed (said in the log once)
         self.owed = 0.0              # seconds of the readings' share that readings here used and the store would not write down (`Projects._charge`)
         self.copies = None           # copied.Copies, on a floor that keeps the stored copy (0.155.0)
@@ -1952,6 +1956,11 @@ class Projects(app.Projects):
             hub.token, hub.allowance = main.token, main.allowance
             hub.start_counting()
             held, whole, at = room.copies.read(self, project)
+            seen, trouble = None, None
+            try:
+                seen = room.copies.fed(self, project)    # (before GitHub is asked anything: what comes after stays for the next)
+            except Exception as e:  # noqa: BLE001       (nothing is shown from it: the reading goes on without)
+                trouble = type(e).__name__
             reading = copied.Reading(hub, held)
             came = room.news.of(self.repository[0])[0] if room.news is not None else None
             part, late = copied.due(now, whole, at, came is not None and came > at - SETTLE)
@@ -1971,7 +1980,7 @@ class Projects(app.Projects):
                         was[0], was[1] = was[0] + paid, was[1] + free
                     for kind, more in (hub.spent or {}).items() if main.spent is not None else ():
                         main.spent[kind] = [x + y for x, y in zip(main.spent.get(kind, (0, 0.0, 0)), more)]
-            answers = reading.next_copy()
+            answers, written = reading.next_copy(), True
             if not part or late or answers != held:
                 try:
                     room.copies.write(self, project, answers, whole if part else now, now)
@@ -1979,7 +1988,21 @@ class Projects(app.Projects):
                 except Exception as e:  # noqa: BLE001  (this reading stands; the next asks everything again)
                     if not room.unwritten:
                         room.say(f"The stored copy of {project} could not be written ({type(e).__name__}): until it can, a reading asks GitHub more than it need.")
-                    room.unwritten = True
+                    room.unwritten, written = True, False
+            if seen is not None and written:             # (not written: the next reading begins from the same copy, and needs the same rows)
+                asked, against = {name: said for name, said in reading.got.items() if said is not held.get(name)}, room.copies.against
+
+                def compare():
+                    try:
+                        room.say(against(seen, held, at, asked, not part))
+                    except Exception as e:  # noqa: BLE001
+                        room.say(f"Feed of {seen.number}: could not be compared ({type(e).__name__}).")
+                if room.later:
+                    room.compare = compare
+                else:
+                    compare()
+            elif trouble is not None:
+                room.say(f"Feed: could not be read ({trouble}).")
             return report
         return page_reading
 

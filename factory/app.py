@@ -4034,6 +4034,10 @@ def build(argv: list[str] | None = None, sharing: dict | None = None, proxied: b
                         "(docs/SERVERLESS.md; default: GitHub is only asked)")
     parser.add_argument("--copy", metavar="WHERE", default=os.environ.get("FACTORY_COPY", ""), help="with --projects store: dynamodb://TABLE, a table of its own for "
                         "what GitHub last said of each project, so that a reading asks only what moved (docs/SERVERLESS.md; FACTORY_COPY)")
+    parser.add_argument("--github-feed", metavar="WHERE", default=os.environ.get("FACTORY_GITHUB_FEED", ""), help="with --feed: dynamodb://TABLE, the table of its own where what "
+                        "GitHub's deliveries say is kept (docs/SERVERLESS.md; FACTORY_GITHUB_FEED)")
+    parser.add_argument("--feed", metavar="off|shadow", default=os.environ.get("FACTORY_FEED") or "off", help="with --copy: `shadow` compares what GitHub's deliveries say with "
+                        "what GitHub answers, and writes the count of differences to the log. Nothing is shown from it (default: off; FACTORY_FEED)")
     parser.add_argument("--check-often", action="store_true", default=os.environ.get("FACTORY_CHECK_OFTEN", "") == "1", help="with --github-news: let an open page ask this server "
                         "every second or few whether its project has changed, in place of every half minute")
     parser.add_argument("--roles", metavar="FUNCTION", default=os.environ.get("FACTORY_ROLES", ""), help="with --projects store: the account service's function that "
@@ -4188,6 +4192,24 @@ def build(argv: list[str] | None = None, sharing: dict | None = None, proxied: b
             copies = copied.Copies(shared_store.named(args.copy, os.environ, space=site.host))
         except ValueError:
             print("--copy (or FACTORY_COPY) takes dynamodb://TABLE, in the region AWS_REGION says. Nothing was started.", file=sys.stderr)
+            return 2
+    # The feed (feed.py): only compared with GitHub so far (`shadow`), and only where nobody can sign up, as the receiver's
+    # lists are to hold the owner's own accounts. This server cannot see the account service: whoever runs it says so.
+    if args.feed not in ("off", "shadow"):
+        print("--feed (or FACTORY_FEED) is off or shadow. (`on`, showing what GitHub's deliveries say, is not there yet.) Nothing was started.", file=sys.stderr)
+        return 2
+    if args.feed != "off":
+        if copies is None or not args.github_feed:
+            print("--feed (or FACTORY_FEED) goes with --copy and --github-feed (FACTORY_GITHUB_FEED): it is held against the stored copy. Nothing was started.", file=sys.stderr)
+            return 2
+        if os.environ.get("FACTORY_SIGN_UPS") != "closed":
+            print("--feed (or FACTORY_FEED) is only for a floor that nobody can sign up to by themselves: say so with FACTORY_SIGN_UPS=closed. Nothing was started.", file=sys.stderr)
+            return 2
+        from . import feed                               # noqa: PLC0415  loaded only by a server that takes the feed
+        try:
+            copies.feed = feed.Feed(shared_store.named(args.github_feed, os.environ, space=site.host))
+        except ValueError:
+            print("--github-feed (or FACTORY_GITHUB_FEED) takes dynamodb://TABLE, in the region AWS_REGION says. Nothing was started.", file=sys.stderr)
             return 2
     asks_roles = None
     if args.roles:

@@ -1,10 +1,12 @@
 """Which projects a hosted floor serves: a fixed list given at start, or one small record per project in the store.
 
     python3 -m factory.served put OWNER/REPO --repo NUMBER --show always|public [--decide] [--days N | --until DATE]
-    python3 -m factory.served remove OWNER/REPO
+    python3 -m factory.served remove OWNER/REPO [--number NUMBER]
     python3 -m factory.served show OWNER/REPO           (ends 0 for a record that is used, 3 for none that is)
 
-(`remove` also removes the floor's stored copy of the project, where --copy or FACTORY_COPY names its table.)
+(`remove` also removes what the floor keeps of the project: its stored copy, and what GitHub's deliveries said of it,
+where --copy and --feed, or FACTORY_COPY and FACTORY_GITHUB_FEED, name their tables. It says so when it could not, and
+ends 1 when something may be left. So does `put` with another repository's number, of what is kept under the old one.)
 
 (The floor's store and address are given as the floor is given them: --store or FACTORY_STORE, --hosted or
 FACTORY_HOSTED. Its AWS access is taken as a floor takes it, or else from the `aws` command line you are signed in
@@ -385,7 +387,34 @@ def command_access(environ, run=None):
     return keep.Access(lambda: keep.container_access(environ) if keep.given_access(environ) else from_aws_command(environ, run))
 
 
-def main(argv: list[str] | None = None, environ=None, make=None, clock=time.time, run=None) -> int:
+def _let_go(remove, project: str, number, copy, feed, sleep) -> int:
+    """Remove what the floor keeps of a repository (`remove`: copied.remove), by its number, once no record serves it. -> how
+    the command ends."""
+    if copy is None:
+        print("No table of stored copies was given (--copy or FACTORY_COPY), so none was looked in. If this floor keeps stored copies, what GitHub said of the project "
+              "(titles, labels, usernames) is still there, shown to nobody, for up to twelve months"
+              + (f": run `remove {project} --number {number}` again with that table." if _number(number) else ". Its number cannot be read here: find it on GitHub (`gh api repos/OWNER/REPO --jq .id`), and give it with --number."),
+              file=sys.stderr)
+        return 0                                         # (a floor may keep none: then nothing is left)
+    if not _number(number):
+        print("ITS STORED COPY WAS NOT REMOVED: a copy is kept under GitHub's number for the repository, and no record here says it. If the project had one, what GitHub said of it "
+              f"(titles, labels, usernames) is still kept, shown to nobody, for up to twelve months. Run `remove {project} --number NUMBER`; "
+              "`gh api repos/OWNER/REPO --jq .id` says the number.", file=sys.stderr)
+        return 1
+    if feed is None:
+        print("No table for GitHub's deliveries was given (--feed or FACTORY_GITHUB_FEED), so none was looked in. If this floor has one, give it too.", file=sys.stderr)
+    from . import store as stores                        # noqa: PLC0415  (above)
+    try:
+        sleep(CACHE_SECONDS + 1)                         # a reading under way on the floor may still write the copy, until every copy of the floor has seen the record gone
+        remove(copy, number, feed)
+    except stores.StoreError as e:
+        print(f"The store: {e} The project is no longer served, BUT WHAT IS KEPT OF IT MAY STILL BE THERE: run `remove {project} --number {number}` again.", file=sys.stderr)
+        return 1
+    print("Removed its stored copy" + (", and what GitHub's deliveries said of it." if feed is not None else "."))
+    return 0
+
+
+def main(argv: list[str] | None = None, environ=None, make=None, clock=time.time, run=None, sleep=time.sleep) -> int:
     """`make(where, environ, space)`: the store (store.named with `command_access`, unless the tests give another).
     `run`: how the `aws` command is run (subprocess.run, unless the tests give another). Ends with 0 when it did
     what was asked (for `show`: a record that is used was shown), 1 when its AWS access could not be had, or the
@@ -398,8 +427,10 @@ def main(argv: list[str] | None = None, environ=None, make=None, clock=time.time
     parser.add_argument("--store", metavar="WHERE", default=environ.get("FACTORY_STORE", ""), help="the floor's store: dynamodb://TABLE (default: FACTORY_STORE)")
     parser.add_argument("--hosted", metavar="ADDRESS", default=environ.get("FACTORY_HOSTED", ""), help="the floor's address, https://NAME, under which its "
                         "records are kept (default: FACTORY_HOSTED)")
-    parser.add_argument("--copy", metavar="WHERE", default=environ.get("FACTORY_COPY", ""), help="with remove: dynamodb://TABLE, the table of stored copies, so that the project's goes too "
-                        "(default: FACTORY_COPY). Without it the copy can no longer be reached, and lapses within 14 days")
+    parser.add_argument("--copy", metavar="WHERE", default=environ.get("FACTORY_COPY", ""), help="with remove and put: dynamodb://TABLE, the table of stored copies, so that the project's goes too "
+                        "(default: FACTORY_COPY). Without it the copy can no longer be reached, but is kept until twelve months after somebody last looked")
+    parser.add_argument("--feed", metavar="WHERE", default=environ.get("FACTORY_GITHUB_FEED", ""), help="with remove and put: dynamodb://TABLE, the table of what GitHub's deliveries said, so that "
+                        "the project's goes too (default: FACTORY_GITHUB_FEED)")
     steps = parser.add_subparsers(dest="step", required=True)
     put = steps.add_parser("put", help="serve a project: write its record, in place of any there")
     put.add_argument("project", metavar="OWNER/REPO")
@@ -409,7 +440,9 @@ def main(argv: list[str] | None = None, environ=None, make=None, clock=time.time
     lease = put.add_mutually_exclusive_group()
     lease.add_argument("--days", type=int, metavar="N", help="lapse N days from now unless put again (default: no lapse)")
     lease.add_argument("--until", metavar="DATE", help="lapse at this date (UTC) or time (with its offset)")
-    steps.add_parser("remove", help="stop serving a project: remove its record").add_argument("project", metavar="OWNER/REPO")
+    take = steps.add_parser("remove", help="stop serving a project: remove its record, its stored copy and what GitHub's deliveries said of it")
+    take.add_argument("project", metavar="OWNER/REPO")
+    take.add_argument("--number", type=_repo, metavar="NUMBER", help="GitHub's number for the repository, where its record no longer says it")
     steps.add_parser("show", help="say what the record for a project says").add_argument("project", metavar="OWNER/REPO")
     args = parser.parse_args(argv)
     if key(args.project) is None:
@@ -425,12 +458,14 @@ def main(argv: list[str] | None = None, environ=None, make=None, clock=time.time
         return 2
     access = None if make is not None else command_access(environ, run)
     try:
-        tables = [make(where, environ, space=site.host) if make is not None else stores.named(where, environ, space=site.host, access=access)
-                  for where in (args.store, *([args.copy] if args.copy and args.step == "remove" else []))]
-        table = tables[0]
+        def named(where):
+            return make(where, environ, space=site.host) if make is not None else stores.named(where, environ, space=site.host, access=access)
+        table, copy, feed = named(args.store), *(named(where) if where and args.step != "show" else None for where in (args.copy, args.feed))
     except ValueError as e:
         print(str(e), file=sys.stderr)
         return 2
+    if copy is not None:
+        from . import copied                             # noqa: PLC0415  (as the store above)
     name = key(args.project)
     if args.step == "put":
         try:
@@ -448,8 +483,18 @@ def main(argv: list[str] | None = None, environ=None, make=None, clock=time.time
             return 1
     try:
         if args.step == "put":
+            old = None
+            try:
+                old = table.get(name)
+            except stores.Unreachable as e:
+                if not e.unusable:
+                    raise
             table.put(name, value, until=until)
             print(f"Put. {said(Entry(args.project, args.repo, args.show, args.decide, until))} A floor started with FACTORY_PROJECTS=store reads it: docs/SERVERLESS.md says how soon each copy does.")
+            was = old.value.get("repo") if old is not None and isinstance(old.value, dict) else None
+            if _number(was) and was != args.repo:        # another repository at the same name: the one before is taken off the floor by this
+                print(f"The record was for another repository before (GitHub's number {was}).")
+                return _let_go(copied.remove if copy is not None else None, args.project, was, copy, feed, sleep)
             return 0
         if args.step == "remove":
             item = None
@@ -461,13 +506,9 @@ def main(argv: list[str] | None = None, environ=None, make=None, clock=time.time
                     raise
                 there = True                             # something is there that is not a record: removed all the same
             table.delete(name)                           # first: from here on nobody is shown the project, or its copy
-            number = item.value.get("repo") if item is not None else None
-            if len(tables) > 1 and _number(number):
-                from . import copied                     # noqa: PLC0415  (as the store above)
-                copied.remove(tables[1], number)
-                print("Removed its stored copy.")
             print(f"Removed the record for {args.project}." if there else f"There was no record for {args.project}: nothing to remove.")
-            return 0
+            number = args.number or (item.value.get("repo") if item is not None and isinstance(item.value, dict) else None)
+            return _let_go(copied.remove if copy is not None else None, args.project, number, copy, feed, sleep)
         try:
             item = table.get(name)
             found, why = entry(args.project, item)

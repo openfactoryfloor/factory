@@ -2,8 +2,10 @@
 may look, that nothing is decided from a mark, and that a floor given no such table is exactly as it was."""
 import ast
 import datetime
+import json
 import os
 import pathlib
+import re
 import subprocess
 import sys
 import unittest
@@ -17,7 +19,7 @@ import test_listed as tl  # noqa: E402
 import test_on_lambda as lam  # noqa: E402
 import test_read_what_changed as slice_one  # noqa: E402
 import test_refresh_by_itself as refresh  # noqa: E402
-from factory import app, github_events, kept, news, on_lambda, shared, store  # noqa: E402
+from factory import app, feed, fields, github_events, kept, news, on_lambda, shared, store  # noqa: E402
 
 REAL = news.News                 # (whatever a fixture patches later)
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -341,15 +343,23 @@ class Place:
 
 
 class OnlyWhereItSays(unittest.TestCase):
+    """Widened on the owner's word, 31 December 2026: the part that hears from GitHub may keep titles, labels, states and
+    usernames of a delivery in the feed's own table (feed.py), never a description, a comment, code or an e-mail address,
+    and nothing decides from it. The marks themselves still hold numbers only."""
+
     def test_the_marks_are_read_in_two_places_and_by_nothing_that_decides(self):
         """Every use of a mark in the package, by the innermost function it is in. A new one fails here: a mark says
-        "ask GitHub again" and nothing else, so a new use is a reviewed change to this list and never a decision."""
-        loads, reads = set(), set()
+        "ask GitHub again" and nothing else, so a new use is a reviewed change to this list and never a decision. And every
+        use of the feed, the same way: it is read by the stored copy alone, and by the page's reading through that."""
+        loads, reads, feeds, fed = set(), set(), set(), set()
 
         def walk(node, path, where):
             for child in ast.iter_child_nodes(node):
                 if isinstance(child, ast.ImportFrom) and child.level == 1:
                     loads.update({path.name} if "news" in {a.name for a in child.names} | {child.module} else ())
+                    feeds.update({(path.name, where)} if "feed" in {a.name for a in child.names} | {child.module} else ())
+                if isinstance(child, ast.Attribute) and child.attr in ("feed", "fed", "against", "feeding", "compare"):
+                    fed.add((path.name, where, child.attr))
                 if isinstance(child, ast.Attribute) and child.attr in ("news", "_marks", "_ask_again"):
                     reads.add((path.name, where, child.attr))
                 walk(child, path, child.name if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) else where)
@@ -365,6 +375,59 @@ class OnlyWhereItSays(unittest.TestCase):
             ("shared.py", "version", "news"), ("shared.py", "share", "news")})         # whether there are any, not what they say
         for name in ("decide.py", "intake.py"):
             self.assertNotIn("news", (ROOT / "factory" / name).read_text(encoding="utf-8").replace("newest", ""))
+            self.assertIsNone(re.search(r"\bfeed\b", (ROOT / "factory" / name).read_text(encoding="utf-8")), name)
+        self.assertEqual(feeds, {("app.py", "build"), ("github_events.py", "feeding_from"),            # each only where it was given a table for it
+                                 ("copied.py", "remove")})                                             # to delete it
+        self.assertEqual({one for one in fed if one[0] != "feed.py"}, {
+            ("app.py", "build", "feed"), ("served.py", "main", "feed"),                                 # the setting
+            ("github_events.py", "__init__", "feeding"), ("github_events.py", "_take", "feeding"),      # the receiver writes
+            ("copied.py", "__init__", "feed"), ("copied.py", "fed", "feed"), ("copied.py", "against", "feed"), ("copied.py", "against", "against"),
+            ("shared.py", "page_reading", "fed"), ("shared.py", "page_reading", "against"),             # the page's reading: what there is, and the line for the log
+            ("shared.py", "__init__", "compare"), ("shared.py", "page_reading", "compare"), ("shared.py", "_run_job", "compare")})      # which is written once the reading is done
+
+    def test_what_is_kept_of_a_delivery_is_these_fields_and_no_others(self):
+        """Every kind of delivery the receiver takes, with words in every place GitHub puts them: what is then in its two
+        tables, by the names of the fields. A new field fails here."""
+        user = {"login": "alice", "type": "User", "id": 7, "email": "alice@mail.example", "name": "Alice Private"}
+        thing = {"number": 5, "state": "open", "title": "A title", "html_url": "https://github.com/example/shop/pull/5", "created_at": "2026-03-10T08:00:00Z", "updated_at": "2026-03-10T08:00:01Z", "closed_at": None,
+                 "labels": [{"name": "a-label", "description": "Private words"}], "user": user, "body": "Private words, mail bob@mail.example", "assignee": user, "milestone": {"title": "Private words"}}
+        change = {**thing, "merged_at": None, "draft": False, "merge_commit_sha": "d" * 40, "auto_merge": None, "merged_by": None, "mergeable": True, "additions": 3,
+                  "base": {"ref": "main", "sha": "b" * 40}, "head": {"ref": "a-branch", "sha": "c" * 40, "repo": {"full_name": "example/shop", "description": "Private words"}}}
+        issue = {**thing, "html_url": "https://github.com/example/shop/issues/5", "state_reason": None}
+        said = {"id": 900, "body": "Private words", "user": user, "html_url": "https://github.com/example/shop/issues/5#issuecomment-900"}
+        words = {"id": "e" * 40, "message": "A change (#5)\n\nPrivate words", "author": {"name": "Alice Private", "email": "alice@mail.example"}, "added": ["private.py"]}
+        sent = [("pull_request", {"action": "edited", "pull_request": change}), ("issues", {"action": "edited", "issue": issue}), ("issue_comment", {"action": "edited", "issue": issue, "comment": said}),
+                ("pull_request_review", {"action": "submitted", "pull_request": change, "review": {**said, "state": "approved"}}), ("status", {"sha": "c" * 40, "context": "a-check", "description": "Private words", "state": "success"}),
+                ("push", {"ref": "refs/heads/main", "before": "a" * 40, "after": "e" * 40, "commits": [words], "head_commit": words, "pusher": {"name": "alice", "email": "alice@mail.example"}}),
+                ("check_suite", {"action": "completed", "check_suite": {"head_sha": "c" * 40, "head_branch": "a-branch", "head_commit": words, "conclusion": "success"}}),
+                ("workflow_run", {"action": "completed", "workflow_run": {"id": 77, "head_sha": "c" * 40, "head_commit": words, "display_title": "Private words", "name": "Tests"}})]
+        now = datetime.datetime(2026, 3, 10, 8, 1, tzinfo=datetime.timezone.utc).timestamp()
+        table = store.Memory(lambda: now)
+        table.put("watched/1", {"at": now}, until=now + 86_400)
+        log = []
+        taking = feed.Taking(table, (7001,), (9001,), log.append)
+        for name, more in sent:
+            event = {"sender": user, "installation": {"id": 7001, "account": user}, "repository": {"id": 1, "full_name": "example/shop", "private": True, "default_branch": "main", "pushed_at": int(now), "description": "Private words",
+                                                                                                  "owner": {"login": "example", "id": 9001}}, **more}
+            self.assertTrue(taking.wants(event))
+            taking.take(name, event, 1, now)
+        held = {name: table.get(name).value for name in table.held}
+
+        def names(value, at=""):
+            if isinstance(value, dict):
+                return {one for k, v in value.items() for one in names(v, f"{at}.{k}" if at else k)}
+            return {one for v in value for one in names(v, at + "[]")} if isinstance(value, list) and any(isinstance(v, (dict, list)) for v in value) else {at}
+        self.assertEqual(set(held), {"fed/1", "watched/1"})
+        rows = {row["kind"]: names({k: v for k, v in row.items() if k not in ("kind", "i")}) for row in held["fed/1"]["rows"]}
+        dated = {"value." + name for name in ("number", "state", "title", "html_url", "created_at", "updated_at", "closed_at", "labels[].name", "user.login", "user.type", "user.id", "body")}
+        self.assertEqual(rows, {
+            "change": dated | {"marks", *("value." + name for name in ("merged_at", "draft", "merge_commit_sha", "auto_merge", "merged_by", "base.ref", "head.ref", "head.sha", "head.repo.full_name"))},
+            "request": dated | {"value.state_reason"}, "tip": {"branch", "before", "after", "at"}, "merged": {"commits[]"}, "gone": {"what", "n", "on"}})
+        self.assertEqual(set(held["fed/1"]), {"of", "rows", "needs", "told", "minute", "hour", "missed"})
+        self.assertEqual({row["value"]["body"] for row in held["fed/1"]["rows"] if "value" in row}, {fields.OTHER})      # there was one, and no more
+        kept = json.dumps(held) + "".join(log)
+        for words in ("Private", "@", "private.py", "a-check", "success", "approved"):
+            self.assertNotIn(words, kept)
 
     def test_a_server_given_no_such_table_loads_neither_module(self):
         done = subprocess.run([sys.executable, "-c", "import sys; from factory import app, on_lambda, shared; print([m for m in sys.modules if m in ('factory.news', 'factory.github_events')])"],

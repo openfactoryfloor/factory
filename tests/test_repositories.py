@@ -104,7 +104,7 @@ class OnAListedFloor(unittest.TestCase):
         self.assertGreater(len(reads), read)                                     # and again once it has passed
 
     def test_back_from_github_shows_what_was_just_given_at_once_and_leaves_the_door_as_it_was(self):
-        # (0.152.0) the door's ask is seconds old and kept five minutes: a return asks with the listing's own hub
+        # (0.153.0) the door's ask is seconds old and kept five minutes: a return asks with the listing's own hub
         self.floor.ask(self.mine, "/api/v1/repositories")
         mine = self.floor.floors(self.mine)
         door, asked = mine.reached, self.floor.gh.installations()

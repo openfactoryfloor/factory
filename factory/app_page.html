@@ -3247,14 +3247,14 @@ function hashParts() {
   if (OWNER.test(name)) return {name: "", section: "home", org: name};      // (v0.140.0) #OWNER: the organisation's "All projects"
   const wide = name.split("/");
   if (wide.length === 3 && wide[1] === "-" && wide[2] !== "home" && orgWide(wide[2]) && OWNER.test(wide[0])) return {name: "", section: wide[2], org: wide[0]};      // (0.145.3) #OWNER/-/people
-  if (wide.length === 3 && wide[1] === "-" && wide[2] === "connected" && OWNER.test(wide[0])) return {name: "", section: "home", org: wide[0], back: true};      // (0.152.0) #OWNER/-/connected: just back from GitHub
+  if (wide.length === 3 && wide[1] === "-" && wide[2] === "connected" && OWNER.test(wide[0])) return {name: "", section: "home", org: wide[0], back: true};      // (0.153.0) #OWNER/-/connected: just back from GitHub
   const bits = name.split("/"), last = bits.length === 3 && SECTION_IDS.includes(bits[2]) ? bits.pop() : "";
   if (bits.length === 3 && bits[2] === "setup" && FLOOR.test(bits[0] + "/" + bits[1])) return {name: "", section: "", setup: bits[0] + "/" + bits[1]};      // (0.144.0) a repository with no factory: names no project
   name = bits.join("/");
   return {name: FLOOR.test(name) ? name : "", section: last};
 }
 const OWNER = /^[A-Za-z0-9_-][A-Za-z0-9_.-]{0,99}$/;
-// (0.152.0) #OWNER/-/connected: just back from GitHub's page for the app, sent on by the account service. The mark is taken
+// (0.153.0) #OWNER/-/connected: just back from GitHub's page for the app, sent on by the account service. The mark is taken
 // off the address at once, and the person's repositories are asked for afresh as the page opens (askRepositories).
 const backAt = hashParts().back === true ? hashParts().org : "";
 if (backAt) history.replaceState(null, "", "#" + backAt);
@@ -3451,7 +3451,7 @@ function orgsKnown() {
   return seen;
 }
 const linkOf = (url, base) => typeof url === "string" && url.startsWith(base) && !/[\s"'<>\\]/.test(url) ? url : null;
-// (0.152.0) A trip to GitHub's page for the app comes back to this floor where there is an account service to send it on
+// (0.153.0) A trip to GitHub's page for the app comes back to this floor where there is an account service to send it on
 // (GitHub returns everybody there): `state` says that it began here, and on whose page. Without one, the plain address.
 const fromHere = (url, o) => url && linkOf(repos.set_up, "https://") && /^[A-Za-z0-9][A-Za-z0-9-]{0,38}$/.test(o || "") ? url + "?state=floor." + o : url;
 const connectLink = o => fromHere(linkOf(repos && repos.connect, "https://github.com/apps/"), o);

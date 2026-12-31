@@ -637,7 +637,7 @@ console.log(JSON.stringify({under, foot, footName, again: els.panel.all().some(n
             self.assertTrue(out["again"])                                      # beside it, either way
 
     def test_the_links_to_github_say_the_trip_began_here_only_with_an_account_service_to_send_it_back(self):
-        # (0.152.0) [words, address, target] of each link to GitHub: under the list, and at the foot of the two pickers
+        # (0.153.0) [words, address, target] of each link to GitHub: under the list, and at the foot of the two pickers
         drive = """showSection("home"); const links = n => n.all().filter(a => a.tag === "a" && String(a.href).startsWith("https://github.com/")).map(a => [a.attrs["aria-label"] || a.textContent, a.href, a.target || null]);
 console.log(JSON.stringify({under: links(els.panel), projects: links(els["project-pick"]), orgs: links(els["org-pick"])}));"""
         new, page, me = "https://github.com/apps/factory-floor/installations/new", "https://github.com/settings/installations/9", {"login": "someone", "sign_in": True, "signed_in": True}

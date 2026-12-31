@@ -1998,7 +1998,7 @@ class Floors:
     #   - On a listed floor the door's own ask may also be started by the listing (`_reach`, kept KEPT_SECONDS: the
     #     same ask the projects page starts, no second ask of GitHub, and it can only narrow what the door holds).
     #     It reads the store's list for at most LISTING_CHECKED repositories (one read each; the rest "unchecked").
-    #   - (0.152.0) Just back from GitHub's page for the app (`back`), a listed floor's listing asks with its own hub too,
+    #   - (0.153.0) Just back from GitHub's page for the app (`back`), a listed floor's listing asks with its own hub too,
     #     since the door's kept ask may be minutes older than what was just given there. The door never sees that answer;
     #     the listing uses it until the door's own ask is the newer.
     #   - The listing's own client, kept answer and lock are named here, where they are made, and in `renew` alone
@@ -2013,7 +2013,7 @@ class Floors:
         `again` (0.145.1, "Look again"): the kept answer is let go if it is a minute old or more (LISTING_AGAIN_SECONDS),
         so GitHub is asked by this at most once a minute for a person. On a listed floor the door's own ask is reused as
         it always is (kept KEPT_SECONDS): the listing never asks it afresh.
-        `back` (0.152.0): the person is just back from choosing repositories on GitHub, so GitHub is asked now, however
+        `back` (0.153.0): the person is just back from choosing repositories on GitHub, so GitHub is asked now, however
         new the kept answer is; once in LISTING_AGAIN_SECONDS for a person, and otherwise it is `again`.
         NotFound when this floor does not list (no `listing_reach`); CannotAnswer when GitHub or the list cannot say."""
         if self.listing_reach is None:
@@ -2366,7 +2366,7 @@ def answer(projects: Projects, path: str, headers, guide: str = SETUP_GUIDE, off
             return 404, {"error": "This floor does not list repositories: it signs nobody in."}
         try:
             asked = urllib.parse.parse_qs(query or "")
-            again, back = asked.get("again") == ["1"], asked.get("back") == ["1"]      # (0.145.1) "Look again"; (0.152.0) just back from GitHub: each at most once a minute
+            again, back = asked.get("again") == ["1"], asked.get("back") == ["1"]      # (0.145.1) "Look again"; (0.153.0) just back from GitHub: each at most once a minute
             return 200, {**projects.available(again, back), "guide": guide, **(offers or {})}
         except SignedOut as e:
             return 401, {"error": str(e), "sign_in": True, "ended": e.ended}

@@ -19,7 +19,7 @@ WHAT IS KEPT, in the feed's own table. N is GitHub's number for the repository.
                  missed  when one could not be kept, or null
     watched/N    {"at": seconds}: when somebody GitHub lets in, who may write, last had the project read here, to the day
 
-A row holds titles, labels, states, usernames, numbers, times, commit ids, branch names and links, and the factory's own
+A row holds titles, labels, states, usernames, numbers, times, commit ids, branch names, a fork's name and links, and the factory's own
 marks: never a description, a comment, code, a commit's message or an e-mail address. tests/test_feed.py holds every
 field to the letter.
 
@@ -330,7 +330,12 @@ def leave(store, number: int, said: Said, now: float) -> str:
             value = {"of": said.of, "rows": base.rows, "needs": base.needs, "told": base.told, "missed": now, **counts}
         until = at + DAYS * DAY
         if (store.put_new(key(number), value, until=until) if item is None else store.put_if(key(number), value, item.version, until=until)) is not None:
-            if looked() is None:
+            try:
+                still = looked() is not None
+            except stores.StoreError:                    # it cannot be told: the row goes all the same, and GitHub is asked as if it had been missed
+                store.delete(key(number))
+                raise
+            if not still:
                 store.delete(key(number))
                 return UNWATCHED
             return why or KEPT

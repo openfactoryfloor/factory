@@ -255,7 +255,39 @@ class Gone(unittest.TestCase):
         self.assertIn(12, folded.needs["requests"])
 
 
+    def test_no_later_word_brings_a_request_back_that_was_deleted(self):
+        floor = Floor()
+        floor.reading()
+        held = floor.held()
+        now = floor.when(-60)
+        new = {"number": 99, "html_url": f"https://github.com/{mb.SHOP}/issues/99", "body": "", "labels": [], "created_at": now, "updated_at": now}      # opened since the copy: nothing else about it would be asked
+        for n, more in ((12, {"updated_at": now}), (99, new)):
+            for later_first in (False, True):            # (as they happened, and the other way round)
+                floor.fed_.held.clear()
+                floor.room.copies.feed.look(1)
+                sent = [request(floor.busy, 12, "deleted", **more), request(floor.busy, 12, **more, title="Back again")]
+                for one in reversed(sent) if later_first else sent:
+                    floor.comes(*one)
+                folded = floor.folded(held)
+                self.assertNotIn("Back again", json.dumps(folded.answers), (n, later_first))
+                self.assertFalse([path for path in folded.answers if path.startswith("issues?") and n in [row["number"] for row in of(folded.answers, path)]])
+                self.assertIn(n, folded.needs["requests"])
+
+
 class WhatIsAsked(unittest.TestCase):
+    def test_a_new_one_with_a_label_or_from_before_the_copy_is_asked(self):
+        floor = Floor()
+        floor.reading()
+        held, now = floor.held(), floor.when(-60)
+        for more, asked in (({}, False), ({"labels": [{"name": "factory-go"}]}, True), ({"created_at": mb.at(600)}, True), ({"state": "closed", "closed_at": now}, True)):
+            for made, n, kind in ((change(floor.busy, 104, "opened", **{"number": 131, "title": "New one", "html_url": f"https://github.com/{mb.SHOP}/pull/131", "body": "", "labels": [], "created_at": now, "updated_at": now, **more}), 131, "changes"),
+                                  (request(floor.busy, 12, "opened", **{"number": 99, "title": "New one", "html_url": f"https://github.com/{mb.SHOP}/issues/99", "body": "", "labels": [], "created_at": now, "updated_at": now, **more}), 99, "requests")):
+                floor.fed_.held.clear()
+                floor.room.copies.feed.look(1)
+                floor.comes(*made)
+                folded = floor.folded(held)
+                self.assertEqual((n in folded.needs[kind], "New one" in json.dumps(folded.answers)), (asked or kind == "changes", not asked), (more, kind))      # (whether a new change clashes is always asked)
+
     def test_equal_times_labels_and_who_cannot_write_are_asked(self):
         """[S1d] [R1] [S2]"""
         floor = Floor()
@@ -794,6 +826,35 @@ class AtTheDoor(unittest.TestCase):
         self.assertEqual([sent("public", True), sent("public", None), sent("public", False, visibility="internal"), sent("public", True, "repository", "privatized")], [[]] * 4)
         self.assertEqual(sent("always", True, "repository", "privatized"), both)      # it may be shown all the same
 
+    def test_a_row_does_not_stay_when_it_cannot_be_told_whether_its_project_was_taken_away(self):
+        """The table fails in the instant after the write."""
+        floor = Receiver()
+        real, asked = floor.fed.get, []
+
+        def get(name):
+            asked.append(name)
+            if len(asked) == 3:
+                raise store.Unreachable("made up")
+            return real(name)
+        with mock.patch.object(floor.fed, "get", get):
+            self.assertEqual(floor.comes(*change(self.busy, 104)), 202)      # (the marks are as they were)
+        self.assertEqual((asked[2], floor.there()), (feed.watched(ev.NUMBER), [feed.watched(ev.NUMBER)]))
+        self.assertIn(f"feed: change: {feed.DOWN}", floor.said)
+
+    def test_what_may_not_be_shown_is_never_written_and_then_taken_out(self):
+        for header, event in (change(self.busy, 104), delivery(self.busy, "issue_comment", "deleted", issue={"number": 104}, comment={"id": 9, "body": "words"})):
+            floor = Receiver()
+            floor.records.put(served.key(ev.SHOP), served.record(ev.SHOP, ev.NUMBER, "public", False, None))
+            with mock.patch.object(floor.door.feeding, "take", side_effect=AssertionError("taken")), mock.patch.object(floor.fed, "_write", side_effect=AssertionError("written")):
+                self.assertEqual(floor.comes(header, event), 202)      # (`private`: true, as every made-up delivery says)
+
+    def test_a_copy_is_kept_twelve_months_only_while_the_feed_is_on(self):
+        floor = Floor()
+        for feeding, days in ((floor.room.copies.feed, 365), (None, 14), (floor.room.copies.feed, 365)):
+            floor.room.copies.feed = feeding
+            floor.reading(301)
+            self.assertEqual(floor.table.get(tc.KEY).until, floor.clock() + days * 86_400, days)
+
     def test_the_ceiling_ends_what_a_lost_message_left(self):
         """[R4] The message that it was taken away never came."""
         floor = Floor()
@@ -882,7 +943,7 @@ class TakenOff(unittest.TestCase):
     def test_no_table_given_is_said_never_passed_over(self):
         code, out, err, _ = self.run_it("remove", mb.SHOP, copy=False, fed=False)
         self.assertEqual((code, len(self.left())), (0, 3))
-        for words in ("No table was given for its stored copy", "No table was given for its record of GitHub's deliveries", "still kept", "twelve months", f"remove {mb.SHOP} --number 1"):
+        for words in ("No table was given for its stored copy", "No table was given for its record of GitHub's deliveries", "still kept", "14 days", "twelve months", f"remove {mb.SHOP} --number 1"):
             self.assertIn(words, err)
         code, _, err, _ = self.run_it("remove", mb.SHOP, "--number", "1", fed=False)
         self.assertEqual((code, self.left()), (0, [feed.key(1), feed.watched(1)]))

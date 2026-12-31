@@ -345,7 +345,7 @@ class Place:
 class OnlyWhereItSays(unittest.TestCase):
     """Widened on the owner's word, 31 December 2026: the part that hears from GitHub may keep titles, labels, states and
     usernames of a delivery in the feed's own table (feed.py), never a description, a comment, code or an e-mail address,
-    and nothing decides from it. The marks themselves still hold numbers only."""
+    and nothing decides from it. On his word of the same day, branch names and a fork's repository name as well. The marks themselves still hold numbers only."""
 
     def test_the_marks_are_read_in_two_places_and_by_nothing_that_decides(self):
         """Every use of a mark in the package, by the innermost function it is in. A new one fails here: a mark says
@@ -381,7 +381,8 @@ class OnlyWhereItSays(unittest.TestCase):
         self.assertEqual({one for one in fed if one[0] != "feed.py"}, {
             ("app.py", "build", "feed"), ("served.py", "main", "feed"),                                 # the setting
             ("github_events.py", "__init__", "feeding"), ("github_events.py", "_take", "feeding"),      # the receiver writes
-            ("copied.py", "__init__", "feed"), ("copied.py", "fed", "feed"), ("copied.py", "against", "feed"), ("copied.py", "against", "against"),
+            ("copied.py", "__init__", "feed"), ("copied.py", "write", "feed"),      # (`write`: only whether there is one, for how long the copy is kept)
+            ("copied.py", "fed", "feed"), ("copied.py", "against", "feed"), ("copied.py", "against", "against"),
             ("shared.py", "page_reading", "fed"), ("shared.py", "page_reading", "against"),             # the page's reading: what there is, and the line for the log
             ("shared.py", "__init__", "compare"), ("shared.py", "page_reading", "compare"), ("shared.py", "_run_job", "compare")})      # which is written once the reading is done
 

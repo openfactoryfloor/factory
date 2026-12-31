@@ -196,7 +196,7 @@ NEWS_LEAVE = "read-github-news"                  # with COPY_LEAVE and ROLES_LEA
 # THE STORED COPY (`--stored-copy on|off`, from 0.155.0: docs/SERVERLESS.md, "The stored copy"). On, the floor keeps what GitHub
 # last said of each project (factory/copied.py) in a table of its own, which this tool makes, as it makes the floor's
 # (`ensure_table`), with leave to get, put and delete there and nothing more. Off, the setting and the leave go, and the
-# table is left: with what is in it, for up to twelve months: the tool says so, and how to delete it. Neither at create nor for --all.
+# table is left, with what is in it: the tool says for how long (COPY_LASTS), and how to delete it. Neither at create nor for --all.
 COPY = "FACTORY_COPY"
 COPY_SINCE = "0.155.0"
 COPY_LEAVE = "keep-the-copy"
@@ -212,6 +212,7 @@ FEED_INSTALLATIONS, FEED_ACCOUNTS = "FACTORY_FEED_INSTALLATIONS", "FACTORY_FEED_
 FEED_SINCE = "0.159.0"
 FEED_LEAVE = "keep-the-feed"                     # on the floor's role and on the receiver's
 RECEIVER_COPIES = 2
+COPY_LASTS = "up to 14 days, or twelve months where it was written while the feed was on"      # factory/fields.py ALONE and DAYS: each copy ends as it was last written
 NUMBERS = re.compile(r"[1-9][0-9]{0,18}(?:,[1-9][0-9]{0,18})*")
 # The receiver's settings, as factory/github_events.py has them. Lambda replaces them whole, so one with any other is refused.
 RECEIVER_SETTINGS = ("FACTORY_HOSTED", "FACTORY_STORE", "FACTORY_GITHUB_NEWS", "FACTORY_GITHUB_APP", "FACTORY_GITHUB_INSTALLATIONS", "FACTORY_GITHUB_SECRET_FROM",
@@ -1901,10 +1902,11 @@ def update(aws: Aws, names: list[str], everything: bool, version: str | None, de
                                           *([] if told is KEEP else ["it is told when something happens on GitHub, and its page shows it sooner" if told else "it is no longer told when something happens on GitHub, and reads GitHub as it did before"]),
                                           *([] if often is KEEP else ["an open page asks it every few seconds whether anything changed" if often else "an open page asks it every half minute whether anything changed"]),
                                           *([] if copied is KEEP else ["it keeps what GitHub last said of each project, and asks again only what moved" if copied
-                                                                       else f"it keeps no copy of what GitHub said. THE TABLE {copy_name(name)} IS LEFT, with what is in it, for up to twelve months: to remove it now, aws dynamodb delete-table --table-name {copy_name(name)}"]),
+                                                                       else f"it keeps no copy of what GitHub said. THE TABLE {copy_name(name)} IS LEFT, with what is in it, for {COPY_LASTS}: to remove it now, aws dynamodb delete-table --table-name {copy_name(name)}"]),
                                           *([] if feed is KEEP else [f"what GitHub's deliveries say is compared with what GitHub answers, and never shown: {feed.receiver} keeps it in the table {feed_name(name)}" if feed.on
                                                                      else f"{feed.receiver} keeps nothing more of GitHub's deliveries but numbers. THE TABLE {feed_name(name)} IS LEFT, with what is in it, for up to twelve months: "
-                                                                          f"to remove it now, aws dynamodb delete-table --table-name {feed_name(name)}"]),
+                                                                          f"to remove it now, aws dynamodb delete-table --table-name {feed_name(name)}. "
+                                                                          f"A stored copy written until now keeps its twelve months until its project is next read"]),
                                           *([] if roles is KEEP else [f"it asks {roles}-roles what role a person holds" if roles else "it asks nobody for roles"]),
                                           *([] if agents is KEEP else ["people may connect their agents, which look and do nothing else" if agents else "it lets no agent in"]),
                                           *([] if auto is KEEP else ["it signs people in by itself when they arrive with no sign-in" if auto else "it shows the button to sign in, and begins nothing by itself"]),
@@ -2018,7 +2020,7 @@ def move_projects(aws: Aws, name: str, to: str, repos: list[str] | None, checked
         aws("iam", "delete-role-policy", "--role-name", role_name(name), "--policy-name", FEED_LEAVE, missing=("NoSuchEntity",))
         aws.say(f"THE FUNCTION THAT TAKES GITHUB'S DELIVERIES STILL KEEPS THEM. Take {FEED} off it, or remove it.")
     if left:
-        aws.say("What GitHub said of the projects is still kept, shown to nobody, for up to twelve months. To remove it now: " + "; ".join(f"aws dynamodb delete-table --table-name {table}" for table in left))
+        aws.say(f"What GitHub said of the projects is still kept, shown to nobody, for {'up to twelve months' if FEED in dropped else COPY_LASTS}. To remove it now: " + "; ".join(f"aws dynamodb delete-table --table-name {table}" for table in left))
     if ROLES in dropped:
         aws("iam", "delete-role-policy", "--role-name", role_name(name), "--policy-name", ROLES_LEAVE, missing=("NoSuchEntity",))
     undo = f" Back: update {name} --projects list " + " ".join(f"--repo {r}" for r in repos)
@@ -2230,7 +2232,7 @@ def delete(aws: Aws, name: str) -> int:
                f"{there['address']}, serves them again; at another address it does not see them. " if there and there["stored"] else "")
             + f"It costs nothing while nobody asks. To remove it: aws dynamodb delete-table --table-name {table_name(name)}")
     if there and there.get("copy"):
-        aws.say(f"  the table {copy_name(name)}: what GitHub last said of each project. It is kept for up to twelve months. To remove it: aws dynamodb delete-table --table-name {copy_name(name)}")
+        aws.say(f"  the table {copy_name(name)}: what GitHub last said of each project. It is kept for {'up to twelve months' if there and there.get('feed') else COPY_LASTS}. To remove it: aws dynamodb delete-table --table-name {copy_name(name)}")
     if there and there.get("feed"):
         aws.say(f"  the table {feed_name(name)}: what GitHub's deliveries said, kept for up to twelve months; and the function that writes it, which this tool did not make. To remove the table: aws dynamodb delete-table --table-name {feed_name(name)}")
     aws.say(f"  the folder {name}/ of the bucket {floor.bucket_name(account)}: each project's history and last cost report.")

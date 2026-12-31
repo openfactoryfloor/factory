@@ -11,7 +11,7 @@ record, and add to one table, or two. The floor's own function has no such addre
 WHAT IT KEEPS OF A DELIVERY. In the marks, numbers and nothing else. With the feed on (feed.py, FACTORY_FEED), in a table of
 its own, more: the part that hears from GitHub may now store titles, labels, states and usernames from GitHub's messages, and
 the page may show them without asking GitHub first; it still never stores descriptions, comments, code or e-mail addresses,
-and nothing is ever decided from what it stores. (So far they are only compared with what GitHub says, and nothing is shown
+and nothing is ever decided from what it stores. It may store branch names and a fork's repository name as well. (So far they are only compared with what GitHub says, and nothing is shown
 from them.)
 
 THE ORDER (`Door.take`). Each step returns on a no, and nothing is written or marked before the last:

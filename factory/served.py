@@ -394,7 +394,7 @@ def _let_go(remove, project: str, number, copy, feed, sleep) -> int:
     lines = {"stored copy": ("--copy or FACTORY_COPY", copy), "record of GitHub's deliveries": ("--feed or FACTORY_GITHUB_FEED", feed)}
     known, again = _number(number), f"`remove {project} --number {number if _number(number) else 'NUMBER'}`"
     how = "" if known else " `gh api repos/OWNER/REPO --jq .id` says the number."
-    kept = "(titles, labels, usernames) is still kept, shown to nobody, for up to twelve months"
+    kept = "(titles, labels, usernames) is still kept, shown to nobody, for up to 14 days, or twelve months where the floor takes the feed"
     for what, (setting, given) in lines.items():
         if given is None:
             print(f"No table was given for its {what} ({setting}), so none was looked in. If this floor has one, what GitHub said of the project {kept}: run {again} with that table.{how}", file=sys.stderr)
@@ -434,7 +434,7 @@ def main(argv: list[str] | None = None, environ=None, make=None, clock=time.time
     parser.add_argument("--hosted", metavar="ADDRESS", default=environ.get("FACTORY_HOSTED", ""), help="the floor's address, https://NAME, under which its "
                         "records are kept (default: FACTORY_HOSTED)")
     parser.add_argument("--copy", metavar="WHERE", default=environ.get("FACTORY_COPY", ""), help="with remove and put: dynamodb://TABLE, the table of stored copies, so that the project's goes too "
-                        "(default: FACTORY_COPY). Without it the copy can no longer be reached, but is kept until twelve months after somebody last looked")
+                        "(default: FACTORY_COPY). Without it the copy can no longer be reached, but is kept until 14 days after somebody last looked, or twelve months where the floor takes the feed")
     parser.add_argument("--feed", metavar="WHERE", default=environ.get("FACTORY_GITHUB_FEED", ""), help="with remove and put: dynamodb://TABLE, the table of what GitHub's deliveries said, so that "
                         "the project's goes too (default: FACTORY_GITHUB_FEED)")
     steps = parser.add_subparsers(dest="step", required=True)

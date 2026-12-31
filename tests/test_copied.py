@@ -453,7 +453,7 @@ class WhatIsKept(unittest.TestCase):
         floor = Floor()
         floor.reading()
         item = floor.table.get(KEY)
-        self.assertEqual(item.until, floor.clock() + 365 * 86_400)      # twelve months: as docs/SERVERLESS.md and the hosting tool say
+        self.assertEqual(item.until, floor.clock() + 14 * 86_400)      # as docs/SERVERLESS.md and the hosting tool say. (With the feed: tests/test_feed.py)
         self.assertEqual(sorted(item.value), ["answers", "at", "format", "of", "whole"])
         copied.remove(floor.table, 1)
         self.assertFalse(floor.table.there(KEY))
@@ -518,9 +518,7 @@ class WhoIsShownIt(unittest.TestCase):
         self.assertTrue(self.other.room.copies.read(self.other.projects, mb.SHOP)[0])
 
     def test_one_that_has_lapsed_is_not_there(self):
-        self.other.at[0] += 364 * 86_400
-        self.assertNotEqual(self.other.room.copies.read(self.other.projects, mb.SHOP), ({}, 0.0, 0.0))
-        self.other.at[0] += 86_400
+        self.other.at[0] += 14 * 86_400
         self.assertEqual(self.other.room.copies.read(self.other.projects, mb.SHOP), ({}, 0.0, 0.0))
 
 

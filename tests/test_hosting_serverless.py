@@ -2223,6 +2223,15 @@ class TheStoredCopy(unittest.TestCase):
         self.assertEqual((code, did(cloud, since)), (0, ["lambda update-function-configuration", "iam delete-role-policy"]), said)
         self.assertEqual((env_of(cloud), set(cloud.roles[FN + "-lambda"]["inline"])), (before, had))
         self.assertIn(self.COPY, cloud.tables)
+        self.assertIn(tool.COPY_LASTS, said)
+
+    def test_how_long_is_what_the_floor_keeps_it_for(self):
+        from factory import fields                       # noqa: PLC0415
+        self.assertEqual((fields.ALONE, fields.DAYS), (14, 365))
+        self.assertIn("14 days, or twelve months where", tool.COPY_LASTS)
+        cloud = self.cloud()
+        run(cloud, "update", "shop", "--stored-copy", "on")
+        self.assertIn(tool.COPY_LASTS, run(cloud, "delete", "shop")[1])
 
     def test_what_would_not_work_is_refused_before_anything_is_changed(self):
         on, theirs = ("--stored-copy", "on"), self.cloud()
@@ -2329,7 +2338,7 @@ class TheFeed(unittest.TestCase):
         self.assertEqual(code, 0, said)
         for words in (f"delete-table --table-name {self.TABLE}", "delete-table --table-name factory-floor-shop-copy", "twelve months"):
             self.assertIn(words, said)
-        self.assertNotIn("lapses within 14 days", said)
+        self.assertNotIn("14 days, or", said)            # with the feed on, a copy has its twelve months
 
 
 class AskingForRoles(unittest.TestCase):

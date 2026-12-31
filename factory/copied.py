@@ -36,9 +36,10 @@ floor (shared.Projects), which asks whether GitHub still lets them in, and takes
 answer to them, never from the copy. Only the readings of people who may write use it, as only theirs are everybody's.
 A copy made while the repository had another name, or could be seen by other people, is not used (`of`).
 
-HOW LONG. While the project is on the floor: whoever takes it off removes this with it (`remove`). And never longer than DAYS
-(twelve months) after it was last written, which only a reading by somebody GitHub lets in does. One that has lapsed is not
-there (store.py). It is one item, so it is written whole or not at all, and removed whole.
+HOW LONG. While the project is on the floor: whoever takes it off removes this with it (`remove`). And never longer than
+ALONE (fourteen days) after it was last written, which only a reading by somebody GitHub lets in does; on a floor that takes the
+feed, DAYS (twelve months). The end is written with the copy, so turning the feed on or off changes a copy's when it is next
+written. One that has lapsed is not there (store.py). It is one item, so it is written whole or not at all, and removed whole.
 
 WHAT GITHUB'S DELIVERIES SAY is held against it, on a floor that takes the feed (feed.py, `Copies.fed`, `Copies.against`):
 only compared and counted, and never shown.
@@ -61,7 +62,7 @@ import zlib
 
 from . import kept
 from . import store as stores
-from .fields import (CHANGE, DAYS, FIELDS, FINAL, KIND, NOTICES, OURS, REQUEST, SHA, STEPS, USER, change_bones, comment_bones, commit_status, fields_of, labels, merges, notes,  # noqa: F401
+from .fields import (ALONE, CHANGE, DAYS, FIELDS, FINAL, KIND, NOTICES, OURS, REQUEST, SHA, STEPS, USER, change_bones, comment_bones, commit_status, fields_of, labels, merges, notes,  # noqa: F401
                      pick, record_lines, request_bones, run)
 
 FORMAT = 1
@@ -303,7 +304,7 @@ class Copies:
     def write(self, floor, project: str, answers: dict, whole: float, at: float) -> None:
         door = self._door(floor, project)
         if door is not None:
-            self.store.put(key(door[0]), {"format": FORMAT, "of": door[1], "at": at, "whole": whole, "answers": pack(answers)}, until=self.clock() + DAYS * 86_400)
+            self.store.put(key(door[0]), {"format": FORMAT, "of": door[1], "at": at, "whole": whole, "answers": pack(answers)}, until=self.clock() + (ALONE if self.feed is None else DAYS) * 86_400)
 
     def fed(self, floor, project: str):
         """What GitHub's deliveries have said of the project (feed.Seen), for somebody who may have its copy, and that they looked;

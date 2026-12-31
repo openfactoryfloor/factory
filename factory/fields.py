@@ -8,8 +8,10 @@ import re
 
 from . import cost, hoppers, merger, release, review_gate, sinks, status, watch
 
-DAYS = 365                       # THE CEILING, for the stored copy and the feed: kept while the factory is connected, and gone twelve months after
-                                 # somebody let in last looked, so that a "disconnected" message that was lost leaves nothing for ever
+ALONE = 14                       # days a stored copy is kept after it was last written, on a floor with no feed: nothing else removes one there
+DAYS = 365                       # THE CEILING where the feed is on (only a floor nobody can sign up to: app.build), for the feed and the stored copy: kept
+                                 # while the factory is connected, and gone twelve months after somebody let in last looked, so that a
+                                 # "disconnected" message that was lost leaves nothing for ever
 TITLE = 256
 KIND = hoppers.KIND_LINE.format(kind="person")
 HELD = re.compile(r"<!-- factory-release-hold line=[A-Za-z0-9_-]{1,40} -->")

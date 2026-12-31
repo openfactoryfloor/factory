@@ -103,6 +103,38 @@ class OnAListedFloor(unittest.TestCase):
         self.floor.ask(self.mine, "/api/v1/repositories?again=1")
         self.assertGreater(len(reads), read)                                     # and again once it has passed
 
+    def test_back_from_github_shows_what_was_just_given_at_once_and_leaves_the_door_as_it_was(self):
+        # (0.153.0) the door's ask is seconds old and kept five minutes: a return asks with the listing's own hub
+        self.floor.ask(self.mine, "/api/v1/repositories")
+        mine = self.floor.floors(self.mine)
+        door, asked = mine.reached, self.floor.gh.installations()
+        self.floor.gh.reachable.append(rl.UNSEEN)                                  # just given to the app on GitHub
+        self.floor.later(20)
+        self.assertNotIn(rl.UNSEEN, [one[0] for one in rows(self.floor.ask(self.mine, "/api/v1/repositories?again=1"))])
+        back = self.floor.ask(self.mine, "/api/v1/repositories?back=1")
+        self.assertIn((rl.UNSEEN, "here", rl.UNSEEN), rows(back))
+        self.assertEqual((back[1]["as_of"], self.floor.gh.installations()), (0, asked + 1))
+        self.assertIs(mine.reached, door)                                        # the door's own answer: untouched
+        self.assertIsNot(mine.listing_hub, mine.user_hub)
+        for _ in range(4):                                                       # at most once a minute, however often it is asked
+            self.floor.later(10)
+            self.assertIn(rl.UNSEEN, [one[0] for one in rows(self.floor.ask(self.mine, "/api/v1/repositories?back=1"))])
+        self.assertEqual(self.floor.gh.installations(), asked + 1)
+        self.floor.later(app.LISTING_AGAIN_SECONDS)                              # "Look again" while the door's older ask is still kept: what was shown does not vanish
+        self.assertIn(rl.UNSEEN, [one[0] for one in rows(self.floor.ask(self.mine, "/api/v1/repositories?again=1"))])
+        self.assertEqual(self.floor.gh.installations(), asked + 1)
+        self.floor.gh.reachable.remove(rl.UNSEEN)                                # taken away again: the door's next ask is the newer, and is what is shown
+        self.floor.later(app.LISTING_SECONDS + 1)
+        self.assertNotIn(rl.UNSEEN, [one[0] for one in rows(self.floor.ask(self.mine, "/api/v1/repositories"))])
+
+    def test_back_from_github_while_it_cannot_be_asked_is_said_and_counted(self):
+        self.floor.ask(self.mine, "/api/v1/repositories")
+        self.floor.gh.fail = 500
+        self.assertEqual(self.floor.ask(self.mine, "/api/v1/repositories?back=1")[0], 503)
+        asked = self.floor.gh.installations()
+        said = self.floor.ask(self.mine, "/api/v1/repositories?back=1")          # within the minute: the kept answer, GitHub not asked
+        self.assertEqual((said[0], self.floor.gh.installations()), (200, asked))
+
     def test_github_not_answering_is_said_and_not_kept(self):
         self.floor.later(app.KEPT_SECONDS + 1)                                   # the door's ask is old: asked afresh
         self.floor.gh.fail = 500
@@ -167,6 +199,17 @@ class OnAFixedList(unittest.TestCase):
         self.floor.ask(self.mine, "/api/v1/repositories?again=1")
         self.assertEqual(len(self.floor.gh.user), asked + 2)                       # and not again within the minute
         self.assertEqual(self.floor.ask(self.mine, "/api/v1/repositories?again=yes")[0], 200)
+
+    def test_back_from_github_is_asked_at_once_and_at_most_once_a_minute(self):
+        self.floor.ask(self.mine, "/api/v1/repositories")
+        asked = len(self.floor.gh.user)
+        self.floor.gh.reachable.append(rl.UNSEEN)
+        for nearly in ("back=yes", "back=1&back=1", "back="):
+            self.assertEqual(len(self.floor.ask(self.mine, "/api/v1/repositories?" + nearly)[1]["repositories"]), 4)
+        self.assertEqual(len(self.floor.gh.user), asked)
+        self.assertEqual(len(self.floor.ask(self.mine, "/api/v1/repositories?back=1")[1]["repositories"]), 5)
+        self.assertEqual(len(self.floor.ask(self.mine, "/api/v1/repositories?back=1")[1]["repositories"]), 5)
+        self.assertEqual(len(self.floor.gh.user), asked + 2)                       # the listing's own two questions, once
 
     def test_each_installation_is_described_from_the_same_answer(self):
         said = self.floor.ask(self.mine, "/api/v1/repositories")

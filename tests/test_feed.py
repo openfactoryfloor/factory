@@ -22,7 +22,7 @@ import made_up_busy as mb  # noqa: E402
 import test_copied as tc  # noqa: E402
 import test_github_events as ev  # noqa: E402
 import test_listed as tl  # noqa: E402
-from factory import copied, feed, fields, github_events, served, status, store  # noqa: E402
+from factory import copied, feed, fields, github_events, removal, served, status, store  # noqa: E402
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 SECRET = tc.SECRET
@@ -129,7 +129,7 @@ class Better(unittest.TestCase):
                 was = {"draft": True} if what == "ready" else {"state": "closed", "closed_at": now}
                 held = {path: [tag, json.dumps(self.with_(json.loads(text), 104, was))] for path, (tag, text) in held.items()}
             self.floor.fed_.held.clear()
-            self.floor.room.copies.feed.look(1)
+            self.floor.room.copies.feed.look(1, ACCOUNT, mb.SHOP)
             self.assertTrue(self.floor.comes(*change(self.floor.busy, 104, **{**more, "updated_at": now})), what)
             folded = self.floor.folded(held)
             self.assertIn(104, folded.needs["changes"], what)
@@ -168,7 +168,7 @@ class Better(unittest.TestCase):
         for seed in range(25):
             dice, busy = random.Random(seed), Busy()
             floor = Floor(busy)
-            floor.room.copies.feed.look(1)
+            floor.room.copies.feed.look(1, ACCOUNT, mb.SHOP)
             at = floor.clock()
             held = self.held
             sent = []
@@ -268,7 +268,7 @@ class Gone(unittest.TestCase):
         for n, more in ((12, {"updated_at": now}), (99, new)):
             for later_first in (False, True):            # (as they happened, and the other way round)
                 floor.fed_.held.clear()
-                floor.room.copies.feed.look(1)
+                floor.room.copies.feed.look(1, ACCOUNT, mb.SHOP)
                 sent = [request(floor.busy, 12, "deleted", **more), request(floor.busy, 12, **more, title="Back again")]
                 for one in reversed(sent) if later_first else sent:
                     floor.comes(*one)
@@ -287,7 +287,7 @@ class WhatIsAsked(unittest.TestCase):
             for made, n, kind in ((change(floor.busy, 104, "opened", **{"number": 131, "title": "New one", "html_url": f"https://github.com/{mb.SHOP}/pull/131", "body": "", "labels": [], "created_at": now, "updated_at": now, **more}), 131, "changes"),
                                   (request(floor.busy, 12, "opened", **{"number": 99, "title": "New one", "html_url": f"https://github.com/{mb.SHOP}/issues/99", "body": "", "labels": [], "created_at": now, "updated_at": now, **more}), 99, "requests")):
                 floor.fed_.held.clear()
-                floor.room.copies.feed.look(1)
+                floor.room.copies.feed.look(1, ACCOUNT, mb.SHOP)
                 floor.comes(*made)
                 folded = floor.folded(held)
                 self.assertEqual((n in folded.needs[kind], "New one" in json.dumps(folded.answers)), (asked or kind == "changes", not asked), (more, kind))      # (whether a new change clashes is always asked)
@@ -305,7 +305,7 @@ class WhatIsAsked(unittest.TestCase):
                                     ("a stranger's change", change(floor.busy, 104, "opened", number=131, html_url=f"https://github.com/{mb.SHOP}/pull/131", user={"login": "stranger", "type": "User", "id": 77},
                                                                    created_at=now, updated_at=now, **fork), "changes", 131)):
             floor.fed_.held.clear()
-            floor.room.copies.feed.look(1)
+            floor.room.copies.feed.look(1, ACCOUNT, mb.SHOP)
             floor.comes(*sent)
             folded = floor.folded(held)
             self.assertIn(n, folded.needs[kind], what)
@@ -377,7 +377,7 @@ class ItsForm(unittest.TestCase):
                 delivery(busy, "workflow_run", "completed", workflow_run={"id": 7, "head_sha": SHA, "display_title": SECRET, "head_commit": {"message": SECRET}}),
                 delivery(busy, "pull_request_review", "submitted", pull_request={"number": 104, "title": SECRET}, review={"body": SECRET, "state": "approved"})]
         floor = Floor(busy)
-        floor.room.copies.feed.look(1)
+        floor.room.copies.feed.look(1, ACCOUNT, mb.SHOP)
         for header, event in sent:
             event = self.full(event)
             event["repository"].update(pushed_at=1_773_000_000)
@@ -386,7 +386,7 @@ class ItsForm(unittest.TestCase):
         self.assertNotIn(SECRET, json.dumps(item))
         self.assertNotIn("@", json.dumps(item))
         self.assertEqual(set(item), {"of", "rows", "needs", "told", "missed", "minute", "hour"})
-        self.assertEqual(set(self.fed(floor)), {"fed/1", "watched/1", f"counted/{INSTALLATION}"})
+        self.assertEqual(set(self.fed(floor)), {"fed/1", "watched/1", f"counted/{INSTALLATION}", f"account/{ACCOUNT}", "accounts"})
         for row in item["rows"]:
             found.setdefault(row["kind"], set()).update(tc.named({name: v for name, v in row.items() if name not in ("i", "commits")}) | ({"commits"} if "commits" in row else set()))
         self.assertEqual(next(row for row in item["rows"] if row["kind"] == "merged")["commits"], [["b" * 40, "(#100)"]])
@@ -737,8 +737,8 @@ class Receiver(ev.Endpoint):
         return self.door.take("POST", ev.headers_for(header, body, n=self.n), body)
 
     def there(self):
-        """What the feed's table holds of a repository. (Beside it: how much of the installation's hour is taken, which is of none.)"""
-        return sorted(name for name in self.fed.held if not name.startswith("counted/"))
+        """What the feed's table holds of a repository. (Beside it: how much of the installation's hour is taken, and which projects each account has here.)"""
+        return sorted(name for name in self.fed.held if not name.startswith(("counted/", "account")))
 
 
 class AtTheDoor(unittest.TestCase):
@@ -773,7 +773,7 @@ class AtTheDoor(unittest.TestCase):
             floor = Receiver()
             with mock.patch.object(floor.fed, "get", side_effect=store.Unreachable("made up")):
                 self.assertEqual(floor.comes(header, sent), 202)      # and when the feed cannot be written, still
-            self.assertEqual((plain.kept(), floor.said), (floor.kept(), [f"feed: {feed.HEADERS[header]}: {feed.DOWN}", github_events.KEPT]))
+            self.assertEqual((plain.kept(), floor.said), (floor.kept(), [f"feed: {feed.HEADERS[header]}: {feed.DOWN}", github_events.NOT_TIDY, github_events.KEPT]))
 
     def test_a_comment_edited_with_no_mark_left_is_told_to_the_feed_alone(self):
         """[S1b] It may have been one of the factory's records. It asks for no reading, as before."""
@@ -927,11 +927,42 @@ class AtTheDoor(unittest.TestCase):
             said = change(self.busy, 104) if header == "pull_request" else delivery(self.busy, header, action)
             said[1]["repository"].update({"private": private, **more})
             self.assertEqual(floor.comes(*said), 202)
-            self.assertTrue(floor.copies.held)           # (its stored copy is not deleted for that: it was not taken away, and is not used, `of`)
+            self.assertEqual(bool(floor.copies.held), bool(floor.there()))      # its stored copy with it: nobody may be shown that either
             return floor.there()
         self.assertEqual([sent("public", False), sent("always", True), sent("always", False)], [both] * 3)
         self.assertEqual([sent("public", True), sent("public", None), sent("public", False, visibility="internal"), sent("public", True, "repository", "privatized")], [[]] * 4)
         self.assertEqual(sent("always", True, "repository", "privatized"), both)      # it may be shown all the same
+
+    def test_one_made_private_loses_its_copy_with_the_feed_off_too_and_what_is_cut_off_is_finished(self):
+        def floor_(show="public"):
+            floor = Receiver()
+            floor.records.put(served.key(ev.SHOP), served.record(ev.SHOP, ev.NUMBER, show, False, None))
+            removal.begin(floor.fed, ACCOUNT, ev.NUMBER, ev.SHOP, floor.at[0])
+            slept = []
+            floor.door.sleep = slept.append
+            return floor, slept
+        private = delivery(self.busy, "repository", "privatized")
+        for feeding in ("on", "off", "none"):
+            floor, slept = floor_()
+            if feeding != "on":
+                floor.door.feeding = None if feeding == "none" else feed.Taking(floor.fed, (), (), floor.said.append, False)
+            self.assertEqual((floor.comes(*private), floor.copies.held, slept), (202, {}, [github_events.UNDER_WAY]), feeding)      # (a reading under way may still write it)
+            self.assertIn(f"moved/{ev.NUMBER}", floor.kept())
+        floor, slept = floor_()                          # that message was lost: any other of the project says the same, and holds nobody up
+        self.assertEqual((floor.comes(*change(self.busy, 104)), floor.copies.held, floor.there(), slept), (202, {}, [], [0]))
+        floor, _ = floor_()
+        with mock.patch.object(floor.copies, "wipe", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            floor.comes(*private)
+        self.assertEqual(floor.fed.get(removal.account(ACCOUNT)).value["going"], [ev.NUMBER])
+        floor.door.tidied = 0.0
+        floor.door.tidy(floor.door.feeding, floor.at[0])
+        self.assertEqual((floor.copies.held, floor.there()), ({}, []))
+        floor, _ = floor_()
+        with mock.patch.object(removal, "take", side_effect=store.Unreachable("made up")):
+            self.assertEqual((floor.comes(*private), floor.copies.held), (503, {}))
+        floor, _ = floor_("always")                      # it may be shown all the same
+        floor.comes(*private)
+        self.assertTrue(floor.copies.held and floor.there())
 
     def test_a_row_does_not_stay_when_it_cannot_be_told_whether_its_project_was_taken_away(self):
         """The table fails in the instant after the write."""
@@ -972,7 +1003,7 @@ class AtTheDoor(unittest.TestCase):
             floor.reading()
         lives = lambda n: mine.table.get(copied.key(n)).until - mine.clock()      # noqa: E731
         self.assertEqual((lives(1), lives(2)), (365 * 86_400, 14 * 86_400))
-        self.assertEqual(sorted(mine.fed_.held), ["watched/1"])      # and the other has nothing in the feed's table, not even that somebody looked
+        self.assertEqual(sorted(mine.fed_.held), [f"account/{ACCOUNT}", "accounts", "watched/1"])      # and the other has nothing in the feed's table, not even that somebody looked
         with mock.patch.object(mine.room.copies.feed, "read", side_effect=AssertionError("read")):
             theirs.reading(301)
         self.assertEqual((lives(2), theirs.said), (14 * 86_400, []))
@@ -982,18 +1013,18 @@ class AtTheDoor(unittest.TestCase):
             floor = Floor()
             floor.reading()
             floor.comes(*change(floor.busy, 104))
-            self.assertEqual((floor.table.get(tc.KEY).until - floor.clock(), sorted(floor.fed_.held)), (365 * 86_400, [f"counted/{INSTALLATION}", "fed/1", "watched/1"]))
+            self.assertEqual((floor.table.get(tc.KEY).until - floor.clock(), sorted(floor.fed_.held)), (365 * 86_400, [f"account/{ACCOUNT}", "accounts", f"counted/{INSTALLATION}", "fed/1", "watched/1"]))
             if leaves == "the list":                     # (a setting changed: the next server's)
                 floor.room.copies.feed = feed.Feed(floor.fed_, floor.clock, (9002,))
             else:                                        # moved to another account, or GitHub does not say whose it is in a number
                 floor.busy.repo["owner"] = {"the repository": {"id": 9002}, "a word": {"id": str(ACCOUNT)}, "unsaid": None}[leaves]
                 floor.projects.kept.pop((mb.SHOP, "access"))
             floor.reading(301)
-            self.assertEqual(sorted(floor.fed_.held), [f"counted/{INSTALLATION}"], leaves)      # (of no project, and gone by itself in two hours)
+            self.assertEqual(sorted(floor.fed_.held), [f"account/{ACCOUNT}", "accounts", f"counted/{INSTALLATION}"], leaves)      # (of no project, and gone by itself in two hours)
             floor.reading(301)                           # (the first of the two found nothing changed, and wrote nothing)
             self.assertEqual(floor.table.get(tc.KEY).until - floor.clock(), 14 * 86_400, leaves)
             floor.comes(*change(floor.busy, 104, title="Later"))      # (even while the receiver still has the older list)
-            self.assertEqual(sorted(floor.fed_.held), [f"counted/{INSTALLATION}"])
+            self.assertEqual(sorted(floor.fed_.held), [f"account/{ACCOUNT}", "accounts", f"counted/{INSTALLATION}"])
 
     def test_the_ceiling_ends_what_a_lost_message_left(self):
         """[R4] The message that it was taken away never came."""
@@ -1003,6 +1034,248 @@ class AtTheDoor(unittest.TestCase):
         self.assertEqual({floor.fed_.get(name).until for name in ("fed/1", "watched/1")} | {floor.table.get(tc.KEY).until}, {floor.clock() + 365 * 86_400, floor.clock() - 30 + 365 * 86_400} & {floor.table.get(tc.KEY).until})
         floor.at[0] += 366 * 86_400
         self.assertEqual([floor.fed_.get("fed/1"), floor.fed_.get("watched/1"), floor.table.get(tc.KEY)], [None] * 3)
+
+
+class TakenAwayLater(unittest.TestCase):
+    """[ruling 7] [R4] What is taken away goes though a delivery names only some of it, is cut off, or never comes (removal.py)."""
+
+    def setUp(self):
+        self.busy = Busy()
+
+    def account(self, many, start=1000):
+        """A receiver, and `many` projects of the account, each served, looked at and with a copy; and one of another account."""
+        floor = Receiver(accounts=(ACCOUNT, 9002))
+        look = feed.Feed(floor.fed, lambda: floor.at[0], (ACCOUNT, 9002))
+        floor.fed.held.clear()
+        floor.copies.held.clear()
+        for owner, n, name in [(ACCOUNT, start + i, f"example/p{i}") for i in range(many)] + [(ACCOUNT, ev.NUMBER, ev.SHOP), (9002, 7, "other/seven")]:
+            floor.records.put(served.key(name), served.record(name, n, "always", False, None))
+            look.look(n, owner, name)
+            floor.fed.put(feed.key(n), {})
+            floor.copies.put(copied.key(n), {})
+        floor.look = look
+        return floor
+
+    @staticmethod
+    def left(floor):
+        """The projects that have anything at all, by number."""
+        return {int(name.split("/")[1]) for table in (floor.fed, floor.copies) for name in table.held if name.startswith(("fed/", "watched/", "copy/"))}
+
+    def says(self, floor, action="deleted", named=(), header="installation"):
+        field = {"installation": "repositories", "installation_repositories": "repositories_removed"}[header]
+        return floor.comes(header, {"action": action, "installation": {"id": ev.OURS, "account": {"id": ACCOUNT, "login": "example"}}, field: ev.repos(*named)})
+
+    def busy_elsewhere(self, floor, minutes=1):
+        """Something else happens at the other account's project, which has nothing to do with it."""
+        for _ in range(minutes):
+            floor.at[0] += 61
+            self.assertEqual(floor.comes(*change(self.busy, 104), number=7, shop="other/seven"), 202)
+
+    def test_an_uninstall_takes_everything_of_the_account_whatever_it_names(self):
+        for action in ("deleted", "suspend"):
+            for named in ((), (("example/p0", 1000),), ((ev.SHOP, ev.NUMBER), ("example/never-seen", 5))):
+                floor = self.account(120)
+                self.assertEqual((self.says(floor, action, named), self.left(floor)), (202, {7}))
+                self.assertEqual(floor.fed.get(removal.account(ACCOUNT)).value["of"], {})
+                self.assertEqual({int(name.split("/")[1]) for name in floor.marks.held if name.startswith("moved/")}, {ev.NUMBER, *range(1000, 1120)} | {n for _, n in named} - {5})      # all marked, too
+
+    def test_a_removal_takes_what_it_names_and_everything_when_its_list_may_be_cut(self):
+        floor = self.account(60)
+        self.says(floor, "removed", [("example/p1", 1001), ("example/p2", 1002)], "installation_repositories")
+        self.assertEqual(self.left(floor), {7, ev.NUMBER, *range(1000, 1060)} - {1001, 1002})
+        self.says(floor, "removed", [(f"example/p{i}", 1000 + i) for i in range(10, 10 + github_events.CUT)], "installation_repositories")
+        self.assertEqual(self.left(floor), {7})
+
+    def test_one_cut_off_is_finished_by_later_runs_some_at_a_time_on_any_copy(self):
+        for at in ("watched/", "copy/", "fed/"):
+            floor = self.account(130)
+            cut, real = [], floor.fed.delete if at != "copy/" else floor.copies.delete
+
+            def delete(name, cut=cut, real=real, at=at):
+                if name.startswith(at) and len(cut) >= 20:
+                    raise KeyboardInterrupt              # as Lambda ends it: nothing after this is done, nor answered
+                cut.append(name)
+                return real(name)
+            with mock.patch.object(floor.fed if at != "copy/" else floor.copies, "delete", delete), self.assertRaises(KeyboardInterrupt):
+                self.says(floor)
+            self.assertGreater(len(self.left(floor)), 50)
+            sizes = [len(self.left(floor))]
+            for _ in range(12):
+                fresh = Receiver(accounts=(ACCOUNT, 9002))      # another copy each time, over the same tables
+                fresh.at, fresh.fed, fresh.copies, fresh.marks, fresh.records, fresh.n = floor.at, floor.fed, floor.copies, floor.marks, floor.records, floor.n
+                fresh.door.feeding.store, fresh.door.store, fresh.door.serving.store = floor.fed, floor.marks, floor.records
+                self.busy_elsewhere(fresh)
+                floor.n = fresh.n
+                sizes.append(len(self.left(floor)))
+            self.assertEqual(self.left(floor), {7}, at)
+            self.assertLessEqual(max(a - b for a, b in zip(sizes, sizes[1:])), removal.SOME)      # bounded, each run
+
+    def test_when_the_message_never_comes_what_is_no_longer_served_goes_within_a_day_and_what_is_stays(self):
+        floor = self.account(120)
+        for i in range(0, 120, 2):
+            floor.records.delete(served.key(f"example/p{i}"))
+        floor.records.put(served.key("example/p1"), served.record("example/p1", 999_999, "always", False, None))      # another repository of that name
+        floor.at[0] += 86_400
+        with mock.patch.object(floor.door.serving, "has", side_effect=served.Unavailable("made up")):
+            floor.door.tidy(floor.door.feeding, floor.at[0])
+        self.assertEqual((len(self.left(floor)), floor.said[-1]), (122, github_events.NOT_TIDY))      # it could not be told: nothing goes
+        self.busy_elsewhere(floor, 10)
+        self.assertEqual(self.left(floor), {7, ev.NUMBER, *range(1003, 1120, 2)})
+        asked = []
+        real = floor.door.serving.has
+        with mock.patch.object(floor.door.serving, "has", lambda name: asked.append(name) or real(name)):
+            self.busy_elsewhere(floor, 30)
+        self.assertEqual(set(asked), {"other/seven"})    # (the delivery's own.) Looked at once a day, and no more
+
+    def test_so_many_are_looked_at_in_one_run_and_the_last_is_come_to(self):
+        floor = self.account(130)
+        floor.records.delete(served.key("example/p129"))
+        floor.at[0] += 86_400
+        asked = []
+        real = floor.door.serving.has
+        with mock.patch.object(floor.door.serving, "has", lambda name: asked.append(name) or real(name)):
+            for _ in range(4):
+                before = len(asked)
+                self.busy_elsewhere(floor)
+                self.assertLessEqual(len([name for name in asked[before:] if name.startswith("example/")]), removal.SOME)
+        self.assertNotIn(1129, self.left(floor))
+
+    def test_what_a_delivery_names_goes_though_the_feeds_table_cannot_be_asked(self):
+        """The marks and the copy do not wait for it; and it is not taken as having come, so that it is taken whole when sent again."""
+        for named, there in (((ev.SHOP, ev.NUMBER), True), (("example/p0", 1000), False)):
+            floor = self.account(2)
+            if not there:
+                floor.records.delete(served.key(named[0]))
+            with mock.patch.object(floor.fed, "get", side_effect=store.Unreachable("made up")), mock.patch.object(floor.fed, "delete", side_effect=store.Unreachable("made up")):
+                self.assertEqual(self.says(floor, named=[named]), 503)
+            self.assertNotIn(copied.key(named[1]), floor.copies.held)
+            self.assertEqual(floor.marks.there(f"moved/{named[1]}"), there)
+            with mock.patch.object(removal, "take", side_effect=store.Unreachable("made up")):      # only the first of its steps
+                self.assertEqual(self.says(floor, named=[named]), 503)
+            self.assertNotIn(named[1], self.left(floor))
+            floor.n -= 1                                 # the same delivery again
+            self.assertEqual((self.says(floor), self.left(floor)), (202, {7}))
+
+    def test_a_repository_deleted_or_transferred_is_looked_for_under_the_account_that_had_it(self):
+        """GitHub says only the installation's own number in an event of a repository."""
+        owner = lambda n: {"id": n, "login": "x"}      # noqa: E731
+        for action, mine, changes, known in (("deleted", ACCOUNT, None, True), ("transferred", 555, {"owner": {"from": {"user": owner(ACCOUNT)}}}, True), ("transferred", 555, {"owner": {"from": {"organization": owner(ACCOUNT)}}}, True),
+                                             ("transferred", ACCOUNT, None, False), ("transferred", ACCOUNT, {"owner": {"from": "x"}}, False), ("deleted", None, None, False)):
+            for cut in (False, True):
+                floor = self.account(3)
+                event = {"action": action, "sender": {}, "repository": {"private": True, **({"owner": owner(mine)} if mine else {})}, **({"changes": changes} if changes else {})}
+                if cut:
+                    with mock.patch.object(floor.fed, "delete", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+                        floor.comes("repository", event)
+                else:
+                    self.assertEqual(floor.comes("repository", event), 202)
+                    self.assertNotIn(ev.NUMBER, self.left(floor))      # what it names goes, whether it says whose it was or not
+                held = floor.fed.get(removal.account(ACCOUNT)).value
+                self.assertEqual((ev.NUMBER in held["going"], str(ev.NUMBER) in held["of"]), (cut and known, cut or not known), (action, changes, cut))
+                self.assertEqual(github_events.WHOSE in floor.said, not known)
+                if cut and known:
+                    self.busy_elsewhere(floor)
+                    self.assertEqual(self.left(floor), {7, 1000, 1001, 1002})
+
+    def test_a_look_written_as_its_project_is_taken_away_does_not_stay(self):
+        """The removal lands between what is written down first and the look; or part-way, so that it is still going; or it cannot be told."""
+        def whole(floor):
+            self.says(floor)
+
+        def begun(floor):
+            removal.take(floor.fed, ACCOUNT, None, floor.at[0])
+
+        def down(floor):
+            floor.fed.get = mock.Mock(side_effect=store.Unreachable("made up"))
+        for meanwhile in (whole, begun, down):
+            floor = self.account(0)
+            floor.fed.delete(feed.watched(ev.NUMBER))
+            real, once = floor.fed.put, [True]
+
+            def put(name, *a, floor=floor, real=real, once=once, meanwhile=meanwhile, **k):
+                if once and name == feed.watched(ev.NUMBER):
+                    once.clear()
+                    meanwhile(floor)
+                return real(name, *a, **k)
+            with mock.patch.object(floor.fed, "put", put):
+                floor.look.look(ev.NUMBER, ACCOUNT, ev.SHOP)
+            self.assertEqual((once, feed.watched(ev.NUMBER) in floor.fed.held), ([], False), meanwhile.__name__)
+
+    def test_one_looked_at_again_meanwhile_is_kept(self):
+        floor = self.account(3)
+        self.assertEqual(removal.take(floor.fed, ACCOUNT, None, floor.at[0]), [ev.NUMBER, 1000, 1001, 1002])
+        floor.fed.delete(feed.watched(1001))             # its delete was under way as somebody let in looked
+        floor.look.look(1001, ACCOUNT, "example/p1")
+        removal.gone(floor.fed, ACCOUNT, [ev.NUMBER, 1000, 1001, 1002], floor.at[0])
+        self.assertEqual(floor.fed.get(removal.account(ACCOUNT)).value, {"of": {"1001": "example/p1"}, "going": [], "after": 0})
+
+    def test_everything_of_an_account_that_left_the_list_goes_and_not_because_the_feed_is_off(self):
+        floor = self.account(60)
+        floor.at[0] += 86_400
+        floor.door.feeding = feed.Taking(floor.fed, (ev.OURS,), (), floor.said.append, False)      # turned off
+        self.busy_elsewhere(floor, 8)
+        self.assertEqual(len(self.left(floor)), 62)
+        floor.at[0] += 86_400
+        floor.door.feeding = feed.Taking(floor.fed, (ev.OURS,), (9002,), floor.said.append)
+        self.busy_elsewhere(floor, 8)
+        self.assertEqual(self.left(floor), {7})
+
+    def test_it_is_written_down_first_and_a_project_that_cannot_be_is_not_kept_long(self):
+        floor = Floor()
+        with mock.patch.object(removal, "MOST", 0):
+            floor.reading()
+        self.assertEqual((set(floor.fed_.held), floor.table.get(tc.KEY).until - floor.clock()), ({"accounts"}, 14 * 86_400))
+        floor = Floor()
+        order, real = [], floor.fed_._write
+        with mock.patch.object(floor.fed_, "_write", lambda name, *a: order.append(name) or real(name, *a)):
+            floor.reading()
+        self.assertEqual(order, ["accounts", f"account/{ACCOUNT}", feed.watched(1)])
+        self.assertEqual(floor.fed_.get(f"account/{ACCOUNT}").value, {"of": {"1": mb.SHOP}, "going": [], "after": 0})      # its name as the feed has it, and numbers
+        for name in ("accounts", f"account/{ACCOUNT}"):  # and it ends after all it speaks of, however late that is written
+            self.assertGreater(floor.fed_.get(name).until, floor.clock() + (365 + 29) * 86_400)
+        floor.at[0] += 45 * 86_400                       # written again when that would no longer be so, and not at each look
+        floor.reading(301)
+        self.assertGreater(floor.fed_.get(f"account/{ACCOUNT}").until, floor.clock() + (365 + 29) * 86_400)
+        floor.at[0] += 86_401
+        with mock.patch.object(floor.fed_, "_write", lambda name, *a: order.append(name) or real(name, *a)):
+            order.clear()
+            floor.reading(301)
+        self.assertEqual(order[0], feed.watched(1))
+
+    def test_a_copy_written_as_its_project_is_taken_away_does_not_stay(self):
+        """A reading of a public repository goes on though the App is gone from it, and ends after everything was deleted."""
+        floor = Floor()
+        floor.reading()
+        real = floor.table.put
+
+        def put(name, *a, **k):
+            feed.Taking(floor.fed_, (INSTALLATION,), (ACCOUNT,), lambda line: None).drop([1], lambda: floor.table.delete(name))
+            return real(name, *a, **k)
+        with mock.patch.object(floor.table, "put", put):
+            floor.reading(301)
+            floor.reading(301)
+        self.assertIsNone(floor.table.get(tc.KEY))
+
+    def test_two_that_change_it_at_once_both_stand(self):
+        table = store.Memory(lambda: 1000.0)
+        removal.begin(table, ACCOUNT, 1, "example/one", 1000.0)
+        real, once = table.put_if, [True]
+
+        def meanwhile(name, *a, **k):
+            if once and name == f"account/{ACCOUNT}":
+                once.clear()
+                removal.begin(table, ACCOUNT, 3, "example/three", 1000.0)
+            return real(name, *a, **k)
+        with mock.patch.object(table, "put_if", meanwhile):
+            removal.begin(table, ACCOUNT, 2, "Example/Two", 1000.0)
+        self.assertEqual(table.get(f"account/{ACCOUNT}").value["of"], {"1": "example/one", "2": "example/two", "3": "example/three"})
+
+    def test_what_is_not_of_its_form_is_not_there(self):
+        table = store.Memory(lambda: 1000.0)
+        for bad in ({}, {"of": []}, {"of": {"x": "a/b", "1": 5}, "going": "all", "after": "9"}, {"of": {"\u0661": "a/b", "-1": "a/b"}, "going": [True, 5]}):
+            table.put(f"account/{ACCOUNT}", bad)
+            table.put("accounts", {"seen": {"x": 1, str(ACCOUNT): 0}})
+            self.assertIsNone(removal.due(table, lambda *a: self.fail(a), (ACCOUNT,), 1000.0 + 86_400), bad)
 
 
 class Settings(unittest.TestCase):

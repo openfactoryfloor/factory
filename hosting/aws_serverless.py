@@ -21,7 +21,7 @@ bucket, its keys, its images and its rules.
     python3 hosting/aws_serverless.py update shop --measure-readings on|off
     python3 hosting/aws_serverless.py update shop --github-news on|off --check-often on|off
     python3 hosting/aws_serverless.py update shop --stored-copy on|off
-    python3 hosting/aws_serverless.py update shop --feed shadow --receiver FUNCTION --feed-installations N --feed-accounts N --sign-ups closed
+    python3 hosting/aws_serverless.py update shop --feed shadow --receiver FUNCTION --feed-installations N --feed-accounts N
     python3 hosting/aws_serverless.py update shop --feed off --receiver FUNCTION
     python3 hosting/aws_serverless.py update shop --roles on --service NAME | --roles off
     python3 hosting/aws_serverless.py update shop --app-slug SLUG | --no-app-slug
@@ -170,7 +170,7 @@ ASKS = {
 SETTINGS = ("FACTORY_HOSTED", "FACTORY_SIGN_IN", "GITHUB_REPOSITORY", "GITHUB_REPOSITORIES", "FACTORY_DECIDE", "FACTORY_LET_IN", "FACTORY_KEEP", floor.KEY_VAR, "FACTORY_STORE", "FACTORY_SIGN_IN_SECRET_FROM", floor.THEME_VAR,
             "FACTORY_SETUP_GUIDE", "FACTORY_PROJECTS", "FACTORY_NOT_SERVED_LINK", "FACTORY_SIGN_IN_AUTO", "FACTORY_BUILDER_COMMITS",
             "FACTORY_MEASURE_READINGS", "FACTORY_APP_SLUG", "FACTORY_ACCOUNT", "FACTORY_GITHUB_NEWS", "FACTORY_CHECK_OFTEN", "FACTORY_COPY", "FACTORY_ROLES",
-            "FACTORY_AGENTS", "FACTORY_AGENTS_SINCE", "FACTORY_GITHUB_FEED", "FACTORY_FEED", "FACTORY_SIGN_UPS")       # (FACTORY_SETUP_GUIDE only ever put there by hand: the tool keeps it and sends it back, and never sets it)
+            "FACTORY_AGENTS", "FACTORY_AGENTS_SINCE", "FACTORY_GITHUB_FEED", "FACTORY_FEED", "FACTORY_FEED_ACCOUNTS", "FACTORY_SIGN_UPS")       # (FACTORY_SETUP_GUIDE only ever put there by hand: the tool keeps it and sends it back, and never sets it)
 
 # A FLOOR THAT SIGNS PEOPLE IN BY ITSELF (`--sign-in-auto on`: docs/APP.md, "Signing in by itself"). Only with one click
 # (`--secret`), which is what it begins; the app refuses to start with it otherwise.
@@ -204,15 +204,16 @@ COPY_LEAVE = "keep-the-copy"
 # deliveries (made by hand: this tool does not make it) keeps the few fields of each that the page is drawn from in a table
 # of their own, and the floor compares them with what GitHub answers. This tool makes the table, gives the floor's role and
 # the receiver's one leave each on it, and sets both. `shadow` is refused unless the receiver is this floor's, runs a version
-# that has the feed, and is held to two copies at once (its limits are counted by each copy for itself); and unless whoever
-# runs the floor says nobody can sign up to it. THE RECEIVER'S IMAGE AND ITS COPIES ARE CHANGED BY HAND, by the commands this
+# that has the feed, and is held to two copies at once (its limits are counted by each copy for itself). Both are given the
+# list of accounts: only their projects have a feed, and a stored copy kept twelve months, whoever else is on the floor. THE RECEIVER'S IMAGE AND ITS COPIES ARE CHANGED BY HAND, by the commands this
 # prints. Off, the receiver stops first and keeps its leave and the table's name, so that what is taken away still goes from it.
-FEED, FEED_TABLE, SIGN_UPS = "FACTORY_FEED", "FACTORY_GITHUB_FEED", "FACTORY_SIGN_UPS"
+FEED, FEED_TABLE = "FACTORY_FEED", "FACTORY_GITHUB_FEED"
+SIGN_UPS = "FACTORY_SIGN_UPS"                    # asked for by 0.159.0 and 0.159.1 alone: read by nothing now, and taken off
 FEED_INSTALLATIONS, FEED_ACCOUNTS = "FACTORY_FEED_INSTALLATIONS", "FACTORY_FEED_ACCOUNTS"
-FEED_SINCE = "0.159.0"
+FEED_SINCE, RECEIVER_SINCE = "0.159.2", "0.159.0"      # the floor, once it is given the accounts; the receiver
 FEED_LEAVE = "keep-the-feed"                     # on the floor's role and on the receiver's
 RECEIVER_COPIES = 2
-COPY_LASTS = "up to 14 days, or twelve months where it was written while the feed was on"      # factory/fields.py ALONE and DAYS: each copy ends as it was last written
+COPY_LASTS = "up to 14 days, or twelve months where its account was on the feed's list"      # factory/fields.py ALONE and DAYS: each copy ends as it was last written
 NUMBERS = re.compile(r"[1-9][0-9]{0,18}(?:,[1-9][0-9]{0,18})*")
 # The receiver's settings, as factory/github_events.py has them. Lambda replaces them whole, so one with any other is refused.
 RECEIVER_SETTINGS = ("FACTORY_HOSTED", "FACTORY_STORE", "FACTORY_GITHUB_NEWS", "FACTORY_GITHUB_APP", "FACTORY_GITHUB_INSTALLATIONS", "FACTORY_GITHUB_SECRET_FROM",
@@ -502,9 +503,9 @@ def feed_fits(aws: Aws, one: dict, version: str, feed: Feeding, copied, account:
     if not (one["copy"] if copied is KEEP else copied):
         raise Stop(f"{name} keeps no stored copy, which the feed is held against (the app refuses to start with it otherwise). Nothing was changed. Give --stored-copy on as well.")
     if version_of(version) is None or version_of(version) < version_of(FEED_SINCE):
-        raise Stop(f"{name} would run version {version}, which has no feed: that came with {FEED_SINCE}. Nothing was changed. Give --version {FEED_SINCE} or later as well.")
-    if version_of(receiver["version"]) is None or version_of(receiver["version"]) < version_of(FEED_SINCE):
-        raise Stop(f"{feed.receiver} runs version {receiver['version']}, which has no feed: that came with {FEED_SINCE}. Nothing was changed. Move it first: "
+        raise Stop(f"{name} would run version {version}, which takes no list of the feed's accounts: that came with {FEED_SINCE}. Nothing was changed. Give --version {FEED_SINCE} or later as well.")
+    if version_of(receiver["version"]) is None or version_of(receiver["version"]) < version_of(RECEIVER_SINCE):
+        raise Stop(f"{feed.receiver} runs version {receiver['version']}, which has no feed: that came with {RECEIVER_SINCE}. Nothing was changed. Move it first: "
                    f"aws lambda update-function-code --function-name {feed.receiver} --image-uri {one['image'].rsplit(':', 1)[0]}:{version}{SUFFIX}")
     if receiver["copies"] != RECEIVER_COPIES:
         raise Stop(f"{feed.receiver} is held to {receiver['copies'] or 'no number of'} copies at once, and the feed's limits are counted by each copy for itself. Nothing was changed. Hold it to {RECEIVER_COPIES} first: "
@@ -1717,6 +1718,10 @@ def update(aws: Aws, names: list[str], everything: bool, version: str | None, de
             feeding = feed_fits(aws, one, version or one["version"], feed, copied, account)
         elif one["feed"] and copied is False:
             raise Stop(f"{one['name']} holds the feed against its stored copy: the app would refuse to start. Nothing was changed. Give --feed off --receiver FUNCTION as well.")
+        elif one["feed"] and one["env"].get(FEED_ACCOUNTS) and version and (version_of(version) or (0,)) < version_of(FEED_SINCE):
+            raise Stop(f"{one['name']} takes the feed, and version {version} takes no list of its accounts: that came with {FEED_SINCE}. Nothing was changed. Give --feed off --receiver FUNCTION as well.")
+        elif one["feed"] and not one["env"].get(FEED_ACCOUNTS) and (version_of(version or one["version"]) or (0,)) >= version_of(FEED_SINCE):
+            raise Stop(f"{one['name']} takes the feed and has no list of its accounts: the app would refuse to start from {FEED_SINCE}. Nothing was changed. Give --feed shadow, --receiver and both lists (or --feed off) as well.")
         if roles is not KEEP:
             roles_fits(aws, one, version or one["version"], roles, account, region)
         elif one["roles"] and version and (version_of(version) or (0,)) < version_of(ROLES_SINCE):
@@ -1799,9 +1804,10 @@ def update(aws: Aws, names: list[str], everything: bool, version: str | None, de
         elif copied is False:
             env.pop(COPY, None)
         if feed is not KEEP and feed.on:
-            env.update({FEED: "shadow", FEED_TABLE: "dynamodb://" + feed_name(name), SIGN_UPS: "closed"})
+            env.update({FEED: "shadow", FEED_TABLE: "dynamodb://" + feed_name(name), FEED_ACCOUNTS: feed.accounts})
+            env.pop(SIGN_UPS, None)
         elif feed is not KEEP:
-            for setting in (FEED, FEED_TABLE, SIGN_UPS):
+            for setting in (FEED, FEED_TABLE, FEED_ACCOUNTS, SIGN_UPS):
                 env.pop(setting, None)
         if roles is None:
             env.pop(ROLES, None)
@@ -1903,10 +1909,10 @@ def update(aws: Aws, names: list[str], everything: bool, version: str | None, de
                                           *([] if often is KEEP else ["an open page asks it every few seconds whether anything changed" if often else "an open page asks it every half minute whether anything changed"]),
                                           *([] if copied is KEEP else ["it keeps what GitHub last said of each project, and asks again only what moved" if copied
                                                                        else f"it keeps no copy of what GitHub said. THE TABLE {copy_name(name)} IS LEFT, with what is in it, for {COPY_LASTS}: to remove it now, aws dynamodb delete-table --table-name {copy_name(name)}"]),
-                                          *([] if feed is KEEP else [f"what GitHub's deliveries say is compared with what GitHub answers, and never shown: {feed.receiver} keeps it in the table {feed_name(name)}" if feed.on
+                                          *([] if feed is KEEP else [f"what GitHub's deliveries say is compared with what GitHub answers, and never shown: {feed.receiver} keeps it in the table {feed_name(name)}, for the {len(set(feed.accounts.split(',')))} accounts listed alone" if feed.on
                                                                      else f"{feed.receiver} keeps nothing more of GitHub's deliveries but numbers. THE TABLE {feed_name(name)} IS LEFT, with what is in it, for up to twelve months: "
                                                                           f"to remove it now, aws dynamodb delete-table --table-name {feed_name(name)}. "
-                                                                          f"A stored copy written until now keeps its twelve months until its project is next read"]),
+                                                                          f"A stored copy written for an account on the list keeps its twelve months until it is next written: a project nobody opens again keeps them"]),
                                           *([] if roles is KEEP else [f"it asks {roles}-roles what role a person holds" if roles else "it asks nobody for roles"]),
                                           *([] if agents is KEEP else ["people may connect their agents, which look and do nothing else" if agents else "it lets no agent in"]),
                                           *([] if auto is KEEP else ["it signs people in by itself when they arrive with no sign-in" if auto else "it shows the button to sign in, and begins nothing by itself"]),
@@ -1985,7 +1991,7 @@ def move_projects(aws: Aws, name: str, to: str, repos: list[str] | None, checked
         env.pop("GITHUB_REPOSITORIES", None)
         env[PROJECTS] = STORED
     else:
-        dropped = [setting for setting in (LINK, NEWS, OFTEN, COPY, FEED, FEED_TABLE, SIGN_UPS, ROLES, AGENTS) if env.pop(setting, None) is not None]      # the app refuses to start with these on a list
+        dropped = [setting for setting in (LINK, NEWS, OFTEN, COPY, FEED, FEED_TABLE, FEED_ACCOUNTS, SIGN_UPS, ROLES, AGENTS) if env.pop(setting, None) is not None]      # the app refuses to start with these on a list
         env.pop(PROJECTS)
         floor.set_repos(env, repos)
     whatever = "" if to == STORED else " Every project named is served, and may be decided on where the floor decides, whatever its record says."
@@ -2020,7 +2026,7 @@ def move_projects(aws: Aws, name: str, to: str, repos: list[str] | None, checked
         aws("iam", "delete-role-policy", "--role-name", role_name(name), "--policy-name", FEED_LEAVE, missing=("NoSuchEntity",))
         aws.say(f"THE FUNCTION THAT TAKES GITHUB'S DELIVERIES STILL KEEPS THEM. Take {FEED} off it, or remove it.")
     if left:
-        aws.say(f"What GitHub said of the projects is still kept, shown to nobody, for {'up to twelve months' if FEED in dropped else COPY_LASTS}. To remove it now: " + "; ".join(f"aws dynamodb delete-table --table-name {table}" for table in left))
+        aws.say(f"What GitHub said of the projects is still kept, shown to nobody, for {COPY_LASTS}. To remove it now: " + "; ".join(f"aws dynamodb delete-table --table-name {table}" for table in left))
     if ROLES in dropped:
         aws("iam", "delete-role-policy", "--role-name", role_name(name), "--policy-name", ROLES_LEAVE, missing=("NoSuchEntity",))
     undo = f" Back: update {name} --projects list " + " ".join(f"--repo {r}" for r in repos)
@@ -2232,7 +2238,7 @@ def delete(aws: Aws, name: str) -> int:
                f"{there['address']}, serves them again; at another address it does not see them. " if there and there["stored"] else "")
             + f"It costs nothing while nobody asks. To remove it: aws dynamodb delete-table --table-name {table_name(name)}")
     if there and there.get("copy"):
-        aws.say(f"  the table {copy_name(name)}: what GitHub last said of each project. It is kept for {'up to twelve months' if there and there.get('feed') else COPY_LASTS}. To remove it: aws dynamodb delete-table --table-name {copy_name(name)}")
+        aws.say(f"  the table {copy_name(name)}: what GitHub last said of each project. It is kept for {COPY_LASTS}. To remove it: aws dynamodb delete-table --table-name {copy_name(name)}")
     if there and there.get("feed"):
         aws.say(f"  the table {feed_name(name)}: what GitHub's deliveries said, kept for up to twelve months; and the function that writes it, which this tool did not make. To remove the table: aws dynamodb delete-table --table-name {feed_name(name)}")
     aws.say(f"  the folder {name}/ of the bucket {floor.bucket_name(account)}: each project's history and last cost report.")
@@ -2527,8 +2533,7 @@ def main(argv: list[str] | None = None, aws: Aws | None = None) -> int:
                     "drawn from, in the table factory-floor-NAME-feed, and the floor compare them with what GitHub answers. Nothing is shown from them (docs/SERVERLESS.md, \"The feed\"). Needs version " + FEED_SINCE + " or later")
     up.add_argument("--receiver", metavar="FUNCTION", help="with --feed: the function that takes GitHub's deliveries, in this account and region")
     up.add_argument("--feed-installations", metavar="N,N", help="with --feed shadow: the GitHub App's installations whose deliveries are kept, by number")
-    up.add_argument("--feed-accounts", metavar="N,N", help="with --feed shadow: the GitHub accounts whose repositories they are of, by number")
-    up.add_argument("--sign-ups", choices=("closed",), help="with --feed shadow: you say that nobody can sign up to this floor by themselves")
+    up.add_argument("--feed-accounts", metavar="N,N", help="with --feed shadow: the GitHub accounts whose repositories they are of, by number. The floor is given this list too: only their projects have a feed, and a stored copy kept twelve months")
     up.add_argument("--roles", choices=("on", "off"), help="for floors named that serve the projects kept as records: `on`, with --service, has the floor ask that account service what role a person "
                     "holds in an organisation (docs/SERVERLESS.md, \"Roles\"). `off` takes it away. Needs version " + ROLES_SINCE + " or later")
     up.add_argument("--service", metavar="NAME", help="with --roles on: the account service's own function, in this account and region")
@@ -2598,10 +2603,8 @@ def main(argv: list[str] | None = None, aws: Aws | None = None) -> int:
             if (args.feed is None) != (args.receiver is None) or args.receiver is not None and not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", args.receiver):
                 raise Stop("--feed goes with --receiver FUNCTION, the name of the function that takes GitHub's deliveries. Nothing was changed.")
             lists = (args.feed_installations, args.feed_accounts)
-            if args.feed == "shadow" and not all(one and NUMBERS.fullmatch(one) for one in lists) or args.feed != "shadow" and any(one is not None for one in (*lists, args.sign_ups)):
+            if args.feed == "shadow" and not all(one and NUMBERS.fullmatch(one) for one in lists) or args.feed != "shadow" and any(one is not None for one in lists):
                 raise Stop("--feed shadow goes with --feed-installations and --feed-accounts, GitHub's numbers with commas between, and --feed off without them. Nothing was changed.")
-            if args.feed == "shadow" and args.sign_ups != "closed":
-                raise Stop("--feed shadow is only for a floor that nobody can sign up to by themselves. If that is so, say it with --sign-ups closed. Nothing was changed.")
             given = KEEP if args.builder_commits is None else None if args.builder_commits == "none" else builders_fit(args.builder_commits)
             if given is not KEEP and given is None and args.builder_commits != "none":
                 raise Stop(BUILDERS_WORDS + " Nothing was changed.")

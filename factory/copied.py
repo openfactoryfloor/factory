@@ -37,9 +37,9 @@ answer to them, never from the copy. Only the readings of people who may write u
 A copy made while the repository had another name, or could be seen by other people, is not used (`of`).
 
 HOW LONG. While the project is on the floor: whoever takes it off removes this with it (`remove`). And never longer than
-ALONE (fourteen days) after it was last written, which only a reading by somebody GitHub lets in does; on a floor that takes the
-feed, DAYS (twelve months). The end is written with the copy, so turning the feed on or off changes a copy's when it is next
-written. One that has lapsed is not there (store.py). It is one item, so it is written whole or not at all, and removed whole.
+ALONE (fourteen days) after it was last written, which only a reading by somebody GitHub lets in does; for a project
+whose account is on the feed's list, on a floor that takes the feed, DAYS (twelve months). The end is written with the copy, so
+a change of the list, or of the feed, changes a copy's when it is next written. One that has lapsed is not there (store.py). It is one item, so it is written whole or not at all, and removed whole.
 
 WHAT GITHUB'S DELIVERIES SAY is held against it, on a floor that takes the feed (feed.py, `Copies.fed`, `Copies.against`):
 only compared and counted, and never shown.
@@ -304,13 +304,17 @@ class Copies:
     def write(self, floor, project: str, answers: dict, whole: float, at: float) -> None:
         door = self._door(floor, project)
         if door is not None:
-            self.store.put(key(door[0]), {"format": FORMAT, "of": door[1], "at": at, "whole": whole, "answers": pack(answers)}, until=self.clock() + (ALONE if self.feed is None else DAYS) * 86_400)
+            self.store.put(key(door[0]), {"format": FORMAT, "of": door[1], "at": at, "whole": whole, "answers": pack(answers)}, until=self.clock() + (DAYS if self.feed is not None and self.feed.keeps(floor.owner) else ALONE) * 86_400)
 
     def fed(self, floor, project: str):
         """What GitHub's deliveries have said of the project (feed.Seen), for somebody who may have its copy, and that they looked;
-        None where there is nothing, or no feed."""
+        None where there is nothing, or no feed. For a project whose account is not on the feed's list there is none, and what is
+        there from when it was goes."""
         door = self._door(floor, project) if self.feed is not None else None
         if door is None:
+            return None
+        if not self.feed.keeps(floor.owner):
+            self.feed.clear(door[0])
             return None
         self.feed.look(door[0])
         return self.feed.read(*door, (floor.login() or {}).get("login"))

@@ -23,6 +23,9 @@ A row holds titles, labels, states, usernames, numbers, times, commit ids, branc
 marks: never a description, a comment, code, a commit's message or an e-mail address. tests/test_feed.py holds every
 field to the letter.
 
+FOR WHOM. Only the repositories of the accounts on one list, which the receiver and the floor are both given: the receiver
+keeps nothing of another's (`Taking.wants`), and the floor reads nothing and clears what is there (`Feed.keeps`).
+
 HOW LONG. fields.DAYS after `watched/N`, and a row is written only while that stands. The receiver removes both at once
 when the App or the repository is taken away, and whoever takes a project off the floor removes them with its copy
 (copied.remove). Whoever reads an item checks its end date (store.py): AWS removes what has lapsed days late.
@@ -707,8 +710,17 @@ Seen = collections.namedtuple("Seen", "number fed at who")      # what the feed 
 class Feed:
     """The floor's side of the table. Used only by the stored copy (copied.Copies), which asks the door first."""
 
-    def __init__(self, store, clock=time.time):
-        self.store, self.clock = store, clock
+    def __init__(self, store, clock=time.time, accounts=()):
+        self.store, self.clock, self.accounts = store, clock, frozenset(accounts)      # `accounts`: the list the receiver keeps by (FACTORY_FEED_ACCOUNTS)
+
+    def keeps(self, account) -> bool:
+        """Is the feed for the repositories of this account? By GitHub's number for it, as it says who owns the repository now."""
+        return _number(account) and account in self.accounts
+
+    def clear(self, number: int) -> None:
+        """This repository's account is not on the list: whatever is here is from when it was, or from another account."""
+        if any(_get(self.store, name) is not None for name in (watched(number), key(number))):
+            remove(self.store, number)
 
     def look(self, number: int) -> None:
         """Somebody let in, who may write, is having the project read: written down at most once a day."""

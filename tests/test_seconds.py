@@ -7,6 +7,7 @@ import os
 import pathlib
 import sys
 import threading
+import time
 import types
 import unittest
 from unittest import mock
@@ -14,7 +15,7 @@ from unittest import mock
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
-from factory import app, config, copied, kept, shared, status, store  # noqa: E402
+from factory import app, config, copied, keep, kept, shared, status, store  # noqa: E402
 REAL_HUB, REAL_GATHER, REAL_PARSE, REAL_COST, REAL_NAMED = kept.KeptHub, status.gather, config.parse, app.Projects.cost, store.named      # (before a fixture replaces them)
 import made_up_busy as mb  # noqa: E402
 import test_github_news as told  # noqa: E402
@@ -141,20 +142,86 @@ class WhatItMayUse(unittest.TestCase):
     def test_over_two_hours_whatever_each_reading_costs(self):
         for each in (3, 60, 200, 700):
             now, said, paid = [0.0], {}, []
-            room = types.SimpleNamespace(copies=object(), clock=lambda: now[0], glance=lambda: said)
+            room = types.SimpleNamespace(copies=object(), clock=lambda: now[0], glance=lambda: said, owed=0.0)
             cost = {"last_reading": {"paid": each}, "allowance": {"limit": 5000}}
             floor = object.__new__(shared.Projects)
             floor.__dict__.update(room=room, standing="write", _marks=lambda now=now: (now[0] + 9, None), _last_cost=lambda *a: None)
-            report = {"as_of": "1970-01-01T00:00:00Z"}
             with mock.patch.object(app.Projects, "_kept_for", lambda *a: 1e9):
                 while now[0] < 7200:                     # a delivery every second
                     said = {"newest": {"at": now[0], "cost": cost}, "paid_until": max(now[0], said.get("paid_until", 0)) + app.afforded(cost)}
                     paid.append((now[0], each))
-                    wait = floor._kept_for("p", report)
+                    wait = floor._kept_for("p", {"as_of": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now[0]))})
                     self.assertGreaterEqual(wait, shared.COPIED_SECONDS)
                     now[0] += wait
             for begins in range(0, 3600, 300):
                 self.assertLessEqual(sum(p for at, p in paid if begins <= at < begins + 3600), 1000 + 500 + each, each)
+
+    def played(self, floor, seconds=3600):
+        """What GitHub charged for `seconds` of an open page on the real floor, while every open change's record is edited
+        and told of, one each second."""
+        floor.wire.counted()
+        ends, n, words = floor.wall[0] + seconds, 0, [said[0]["body"] for said in floor.busy.comments.values()]
+        while floor.wall[0] < ends:
+            n += 1
+            number = 100 + n % 12
+            floor.busy.comments[number][0].update(body=f"{words[number - 100]}\n- Once more, {n}.", updated_at=floor.when())
+            floor.busy.prs[number]["updated_at"] = floor.when()
+            floor.told(number)
+            floor.second()
+        return floor.wire.counted()[0]
+
+    def room(self, floor):
+        return next(room for room in floor.copy.signins.rooms.values() if room.project == SHOP)
+
+    def begun(self):
+        floor = Seconds(self)
+        floor.told(100)
+        floor.later(60)
+        floor.about(floor.mine, SHOP, "state")
+        floor.copy(tl.named(SHOP))
+        return floor
+
+    def test_a_reading_is_written_down_as_it_was_charged(self):
+        floor = self.begun()
+        paid = floor.wire.counted()[0]
+        self.assertGreater(paid, 200)
+        self.assertAlmostEqual(self.room(floor).glance()["paid_until"], floor.wall[0] + paid * 3600 / 1000, delta=60)
+
+    def test_a_played_hour_stays_within_it_whatever_cannot_be_written(self):
+        """A fifth of the allowance, a tenth more once, and one reading (the fullest is under 300)."""
+        real = shared.Room.alter
+
+        def uncharged(room, how):                        # the store takes everything but what was charged
+            def without(said):
+                new = how(json.loads(json.dumps(said)))
+                if new is not None and new.get("paid_until") != said.get("paid_until"):
+                    raise store.Unreachable("made up")
+                return new
+            return real(room, without)
+        spent = {}
+        for name, broken in (("nothing", None), ("the history", mock.patch.object(keep.Bucket, "store", side_effect=keep.KeepError("made up"))), ("the account", mock.patch.object(shared.Room, "alter", uncharged))):
+            with self.subTest(cannot=name):
+                floor = self.begun()
+                if broken is not None:
+                    broken.start()
+                    self.addCleanup(broken.stop)
+                spent[name] = self.played(floor)
+                if broken is not None:
+                    broken.stop()
+                self.assertLess(spent[name], 1000 + 500 + 300)
+        if SAY:
+            sys.__stdout__.write(f"charged in an hour: {spent}\n")
+
+    def test_a_reading_that_did_not_end_is_charged_too(self):
+        floor = self.begun()
+        room = self.room(floor)
+        before = room.glance()["paid_until"]
+        floor.quiet(copied.WHOLE_SECONDS + 60)
+        floor.busy.prs[103]["updated_at"] = floor.when()
+        with mock.patch.object(shared.app, "history", side_effect=ValueError("made up")):
+            floor.told(103)
+            floor.quiet(20)
+        self.assertGreater(room.glance()["paid_until"], before)
 
 
 if __name__ == "__main__":

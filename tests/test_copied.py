@@ -244,6 +244,12 @@ class WhatDeliveriesSaid(unittest.TestCase):
         self.same(report)
         self.floor.reading(2)
         self.assertEqual([".." in p for p in pages(self.floor.wire.asked)], [False])      # and again, within the minute that GitHub's list may be behind
+        self.floor.at[0] += copied.SETTLING
+        self.floor.busy.ci[0].update(run_attempt=2, updated_at=mb.at(1))      # one of the days before, run again: on the page it was on
+        self.floor.told(runs=[self.floor.busy.ci[0]["id"]])
+        report, *_, asked = self.floor.reading(2)
+        self.assertEqual(sorted(".." in p for p in pages(asked)), [False, True])
+        self.same(report)
 
     def test_a_review_record_is_asked_about_only_with_its_own_change(self):
         records = lambda asked: [p for p in asked if p.startswith("issues/comments/")]      # noqa: E731

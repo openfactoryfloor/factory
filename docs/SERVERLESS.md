@@ -1057,6 +1057,26 @@ Everything GitHub signed is answered 202, kept or dropped. The function answers 
 
 **What a page left open costs.** About a thousand small requests an hour, each some hundredth of a second of the function and five or six reads of the table: with all of it at list prices, around two cents for a working day. Asking costs GitHub nothing. While nothing happens GitHub is read again every five minutes, all of it "not modified", which is not charged to anybody's allowance. On a busy project, a page left open with nobody at it can use up to a fifth of its viewer's allowance an hour, for the eight hours until it stops.
 
+## Roles
+
+From 0.147.0, and off unless `FACTORY_ROLES` is set. For a floor [serving the records in its store](#serving-the-records-factory_projectsstore) beside an account service that keeps an organisation's owners, managers and members. **Nothing here has been run against a real AWS or a real account service**, and the hosting tool does not set it yet.
+
+**Nothing obeys a role yet.** The floor says what the person is on [People and roles](APP.md), and that is all. Who may use the floor is GitHub's answer, as on every floor. When roles are obeyed they will only narrow that answer: no role will allow anything GitHub does not.
+
+**What it is set to.** `FACTORY_ROLES` is the name of the service's function for roles, `NAME-roles`. The service's own table is then `NAME`, in the same account and region.
+
+**How the floor asks, for one organisation:**
+
+1. It reads one item of the service's table, `signup|roleson/ACCOUNT_NUMBER`: does this organisation use roles? The item names no person. If there is none, roles are off there, and nothing more is asked.
+2. If there is one, it asks the function, sending the organisation's number and name and the person's own GitHub access token. The function asks GitHub who that is.
+3. If the item cannot be read, or the function gives no answer or one that is not a role, the answer is "could not be checked". It is never taken as "off", nor as any role. An item with no record of roles behind it is the same.
+
+**The token** goes to that function and nowhere else, in the body of a request signed for AWS. Only the short-lived access token is sent, never the refresh token. It is not kept or logged, and a call that failed is not made again by itself.
+
+**What is kept:** the answer, in one copy's memory, for that person's session alone: five minutes, or five seconds for "could not be checked". Signing out drops it.
+
+**What the floor's role in AWS needs:** `dynamodb:GetItem` on the service's table, for names beginning `signup|roleson/` alone, and `lambda:InvokeFunction` on that one function.
+
 ## What comes next
 
 1. **Two floors sharing one key, on AWS itself**, with the list above in hand: that each role is held to its own address, and what KMS answers when it is not.

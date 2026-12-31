@@ -1557,6 +1557,10 @@ class Floors:
         # floor that signs people in, for the listing alone. `listing_held`: (when it was worked out here, when its data was asked of GitHub, the answer), kept LISTING_SECONDS from the first
         # in this memory only; `listing_hub`: the fixed list's own hub for it (a listed floor uses the door's, `_reach`).
         self.listing_reach, self.listing_held, self.listing_hub, self.listing_lock = None, None, None, threading.Lock()
+        # ROLES (`role`): factory.roles' Roles, handed over by SignIns on a floor given FACTORY_ROLES; None on every other.
+        # `listing_numbers`: each account's GitHub number, from the listing's own answer. `roles_held`: {number: (when, the
+        # answer)}, this session's alone and in this memory alone, so gone with it at sign-out.
+        self.roles, self.listing_numbers, self.roles_held, self.roles_lock = None, {}, {}, threading.Lock()
         # What this server serves (served.Fixed: the projects given at start), handed over by SignIns. Floors made
         # without it (a maker of the caller's own, as in the tests) serve exactly the floors they were given.
         self._serving, self._given = serving, None
@@ -2058,7 +2062,26 @@ class Floors:
                     "installations": [{"account": one.account, "selected": bool(one.selected), "count": one.count, **({"settings": one.settings} if one.settings else {})}
                                       for one in seats]}
             self.listing_held = (self.clock(), made, body)
+            self.listing_numbers = {one.account.lower(): (one.account, one.number) for one in seats if one.account and one.number}
             return {**body, "as_of": max(0, int(self.clock() - made))}
+
+    def role(self, login: str) -> dict:
+        """{"account": its name, "role": roles.py's word for this person there}, on a floor with roles, for an account the
+        app is installed on that GitHub lists for them. NotFound otherwise; CannotAnswer when GitHub cannot say.
+        FOR SHOWING ONLY: a kept answer never decides anything, and nothing obeys a role yet (factory/roles.py)."""
+        if self.roles is None:
+            raise NotFound("roles")
+        from . import roles                              # noqa: PLC0415  (loaded already: `self.roles` is one of its)
+        self.available()                                 # GitHub's own list, kept as ever: the names and numbers of the accounts
+        name, number = self.listing_numbers.get(login.lower()) or (None, None)
+        if number is None:
+            raise NotFound(login)
+        with self.roles_lock:                            # (one at a time for a session: a page that asks twice asks the office once)
+            held = self.roles_held.get(number)
+            if held is None or not 0 <= self.clock() - held[0] < (roles.UNKNOWN_SECONDS if held[1] == roles.UNKNOWN else roles.KEPT_SECONDS):
+                found = self.roles.ask(number, name, self.token)
+                held = self.roles_held[number] = (self.clock(), found)
+        return {"account": name, "role": held[1]}
 
     def _none_here(self) -> None:
         """(Listed.) A definite answer that nothing here is open to this person: the session is ended (`closer`), and
@@ -2334,6 +2357,19 @@ def answer(projects: Projects, path: str, headers, guide: str = SETUP_GUIDE, off
             return 401, {"error": str(e), "sign_in": True, "ended": e.ended}
         except CannotAnswer as e:
             return 503, {"error": str(e)}
+    if path == "/api/v1/role":
+        # What this person is in one organisation, on a floor with roles (Floors.role). Anywhere else, nothing here.
+        of = urllib.parse.parse_qs(query or "").get("of") or [""]
+        try:
+            if not isinstance(projects, Floors) or len(of) != 1:
+                raise NotFound("roles")
+            return 200, projects.role(of[0])
+        except NotFound:
+            return 404, {"error": "There is nothing at that address."}
+        except SignedOut as e:
+            return 401, {"error": str(e), "sign_in": True, "ended": e.ended}
+        except CannotAnswer as e:
+            return 503, {"error": str(e)}
     if path == "/api/v1/projects":
         # Behind a sign-in: only the projects this person is let in to, each with what they may do there (Floors).
         try:
@@ -2553,6 +2589,7 @@ class SignIns:
         # (0.144.0) `listing`: factory.reach for the repositories listing alone (Floors.available), on any floor that
         # signs people in. Never the door's: on the fixed list `reaching` stays None and the door is as it was.
         self.listing = listing
+        self.roles = None                                # (factory.roles' Roles, on a floor given FACTORY_ROLES: `build`)
         if self.listed:
             if type(serving) is not served.Listed or reaching is None or standing is not None or (project if isinstance(project, str) else list(project)):
                 raise ValueError("A listed floor is given its list (served.Listed) and the way to ask GitHub what a person can reach, and no projects, and asks the door itself.")
@@ -2647,6 +2684,7 @@ class SignIns:
         mine = Floors(token, serving=self.serving, listed=self.listed, **more)
         mine.reaching = self.reaching
         mine.listing_reach = self.listing                # (for the repositories listing alone)
+        mine.roles = self.roles
         return mine
 
     def entry_for(self, name: str) -> dict:
@@ -3247,6 +3285,8 @@ def handler(projects: Projects | None, page: bytes, signins: SignIns | None = No
     # A listed floor says so in /me, with the link it was given, so that the page uses its own words for somebody
     # none of whose projects is served here. Nothing is added on the fixed list.
     by_records = {"listed": True, **({"not_served_link": not_served} if not_served else {})} if signins is not None and listed(signins) else {}
+    if getattr(signins, "roles", None) is not None:      # the page asks for a person's role only where the server says it has them
+        by_records["roles"] = True
     # Does a restart leave people signed in? Said in /me, and nowhere else. (`shared`: sessions are in a store all copies share: shared.py.)
     kept_in = bool(signins is not None and (getattr(signins, "staying", None) is not None or getattr(signins, "shared", False)))
     attempt_cookie = "__Host-" + ATTEMPT_COOKIE
@@ -3808,6 +3848,8 @@ def build(argv: list[str] | None = None, sharing: dict | None = None, proxied: b
                         "(docs/SERVERLESS.md; default: GitHub is only asked)")
     parser.add_argument("--check-often", action="store_true", default=os.environ.get("FACTORY_CHECK_OFTEN", "") == "1", help="with --github-news: let an open page ask this server "
                         "every few seconds whether its project has changed, in place of every half minute")
+    parser.add_argument("--roles", metavar="FUNCTION", default=os.environ.get("FACTORY_ROLES", ""), help="with --projects store: the account service's function that "
+                        "says what role a person holds in an organisation, NAME-roles, for the page \"People and roles\" (default: there are no roles)")
     parser.add_argument("--not-served-link", metavar="URL", default=os.environ.get("FACTORY_NOT_SERVED_LINK", ""), help="with --projects store: the https address of a page "
                         "that says how to have a project served here, linked from what somebody none of whose projects is served is told (default: no link)")
     parser.add_argument("--app-slug", metavar="SLUG", default=os.environ.get("FACTORY_APP_SLUG", ""), help="with --sign-in: the GitHub App's slug, as in "
@@ -3942,6 +3984,19 @@ def build(argv: list[str] | None = None, sharing: dict | None = None, proxied: b
     elif args.check_often:
         print("--check-often (or FACTORY_CHECK_OFTEN=1) goes with --github-news: without it there is nothing sooner to see. Nothing was started.", file=sys.stderr)
         return 2
+    asks_roles = None
+    if args.roles:
+        if not by_records:
+            print("--roles (or FACTORY_ROLES) goes with --projects store: it is for a floor whose projects an account service adds. Nothing was started.", file=sys.stderr)
+            return 2
+        from . import roles                              # noqa: PLC0415  loaded only by a server that has roles
+        try:
+            marks = shared_store.named("dynamodb://" + roles.table_of(args.roles), os.environ, space=roles.SPACE)
+        except ValueError:
+            print("--roles (or FACTORY_ROLES) takes the name of the account service's function for roles, which ends in -roles, in the region AWS_REGION says. "
+                  "Nothing was started.", file=sys.stderr)
+            return 2
+        asks_roles = roles.Roles(args.roles, marks, marks.region, say=lambda text: print(text, file=sys.stderr, flush=True))
     # The GitHub App's client secret, for the one-click sign-in. From the environment alone (what is typed after a
     # command shows in the machine's list of what is running), taken out of it at once, and never printed.
     secret = os.environ.pop("FACTORY_SIGN_IN_SECRET", "")
@@ -4088,6 +4143,7 @@ def build(argv: list[str] | None = None, sharing: dict | None = None, proxied: b
             signins = shared.SignIns(args.sign_in, () if by_records else project if len(projects) == 1 else projects, table, locker, "https://" + site.host, deciding=args.decide,
                                      let_in=args.let_in, secret=secret, places=places, serving=serving, say=lambda text: print(f"The store: {text}", file=sys.stderr, flush=True),
                                      **({"listed": True, "reaching": reaching} if by_records else {}), **({"news": told} if told is not None else {}), listing=listing, **(sharing or {}))
+            signins.roles = asks_roles
             return handler(None, page, signins, site, shared.Callers(table), **({"door": intake.Door("", hosted=True)} if args.intake else {}), **how), signins
         if args.sign_in:
             signins = SignIns(args.sign_in, project if len(projects) == 1 else projects, args.decide, let_in=args.let_in if site.hosted else "", history=history, secret=secret,

@@ -718,11 +718,12 @@ def better(ours, theirs) -> bool:
                 _at(ours, "head", "sha") != _at(theirs, "head", "sha")))
 
 
-def compare(folded: Folded, asked: dict, read_at: float, said_at: dict | None = None, held: dict | None = None, behind: set | None = None) -> tuple[dict, int]:
+def compare(folded: Folded, asked: dict, read_at: float, said_at: dict | None = None, held: dict | None = None, behind: set | None = None, wrong: set | None = None) -> tuple[dict, int]:
     """({outcome: {what of: how many answers}}, how many things would have looked better than GitHub says). `asked`: the
     answers GitHub gave after the feed was read, {question: [tag, text]}. An answer the feed did not change, and GitHub
     did not either, is not counted. `said_at`: the newest time a row gives for each change and request, by its number.
-    `held`: the copy's answers before the fold. `behind`, when given, is filled with the numbers of what was behind.
+    `held`: the copy's answers before the fold. `behind`, when given, is filled with the numbers of what was behind, and `wrong`
+    with (what of, number) of what was different and has a number of its own: an order has none, nor has a branch's tip.
     Each of the others is one of:
 
         same         what the feed made is what GitHub says
@@ -770,6 +771,9 @@ def compare(folded: Folded, asked: dict, read_at: float, said_at: dict | None = 
                     verdicts.append(LATER if at(row) >= late else UNTOLD if at(row) > at(mine) else WRONG)
                 if verdicts[-1] == BEHIND and behind is not None:
                     behind.add(n or _at(mine, "number"))
+                if verdicts[-1] == WRONG and wrong is not None:
+                    which = next((one for one in (n, _at(row, "number"), _at(mine, "number"), _at(row, "id"), _at(mine, "id")) if _number(one) and one > 0), None)
+                    wrong |= {(place_of(path), which)} if which else set()
                 looked += verdicts[-1] in (WRONG, BEHIND) and place_of(path) in WORK and better(mine, row)
             if verdicts == [SAME] and path.partition("?")[0] in ("pulls", "issues"):      # the same rows: in the same order too?
                 order = Listed(path).order
@@ -814,16 +818,19 @@ def saw(fed: Fed, held: dict, at: float, asked: dict, read_at: float) -> dict:
 
 
 BEHIND_SAID = 30                 # numbers of what was behind, at most, in one line
+WRONG_SAID = 30                  # and of what was different
 
 
-def line(number: int, fed: Fed, found: dict, looked: int, whole: bool, seen: dict | None = None, behind=()) -> str:
+def line(number: int, fed: Fed, found: dict, looked: int, whole: bool, seen: dict | None = None, behind=(), wrong=()) -> str:
     """The comparison in one line for the log: fixed words and numbers, and nothing else of anything. `behind`: the changes and
-    requests that were, by GitHub's numbers for them, so that one that goes on being so is seen (hosting/feed_count.py)."""
+    requests that were, by GitHub's numbers for them, so that one that goes on being so is seen (hosting/feed_count.py). `wrong`: what was different, each by what it is of and
+    GitHub's number for it, so that its cause can be looked for."""
     def counted(of):
         return f"{sum(of.values())}" + (f" ({', '.join(f'{name} {n}' for name, n in sorted(of.items()))})" if of else "")
     return f"Feed of {number}, {'whole' if whole else 'part'}: told {counted(fed.told)}, rows {len(fed.rows)}, missed {int(fed.missed is not None)}; " \
         + ", ".join(f"{outcome} {counted(found.get(outcome, {}))}" for outcome in OUTCOMES) + f"; better {looked}" \
         + (f"; behind {', '.join(str(n) for n in sorted(behind)[:BEHIND_SAID])}" if behind else "") \
+        + (f"; different {', '.join(f'{place} {n}' for place, n in sorted(wrong)[:WRONG_SAID])}" if wrong else "") \
         + (f"; saw {', '.join(f'{word} {n}' for word, n in seen.items())}" if seen else "") + "."
 
 
@@ -882,10 +889,10 @@ class Feed:
         for row in seen.fed.rows:
             if "value" in row:
                 said_at[row["value"]["number"]] = max(said_at.get(row["value"]["number"], ""), row["value"]["updated_at"])
-        behind = set()
-        found, looked = compare(folded, asked, seen.at, said_at, held, behind)
+        behind, wrong = set(), set()
+        found, looked = compare(folded, asked, seen.at, said_at, held, behind, wrong)
         done = self.taken(seen, [] if whole else folded.gone)
-        return line(seen.number, seen.fed, found, looked, whole, saw(seen.fed, held, at, asked, seen.at), behind) + ("" if done else " It could not be taken out, and is folded again.")
+        return line(seen.number, seen.fed, found, looked, whole, saw(seen.fed, held, at, asked, seen.at), behind, wrong) + ("" if done else " It could not be taken out, and is folded again.")
 
     def taken(self, seen: Seen, but=()) -> bool:
         """Take out what was there at `seen`, and only that; `but` these rows. When it cannot be, it stays, and is folded again."""

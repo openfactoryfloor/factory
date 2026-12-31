@@ -1196,7 +1196,7 @@ The last makes the table, gives the floor's role and the function's leave to get
 |---|---|
 | `whole`, `part` | Whether that reading asked GitHub everything |
 | `told`, `rows`, `missed` | The deliveries since the last reading, how many rows they left, and whether any may be missing: past a limit, or (from 0.160.0) the feed was made anew |
-| `same`, `different` | What the feed says as GitHub does, and what it does not, or lost. **`different` should be 0**: each needs a cause |
+| `same`, `different` | What the feed says as GitHub does, and what it does not, or lost. **`different` should be 0**: each needs a cause. From 0.160.2 `different runs 123456`, after `better`, names each by GitHub's number for it, 30 at most. A list in another order, and a branch, have none |
 | `asked` | What would not have been shown until GitHub had answered |
 | `later` | What changed on GitHub again before the reading, after the last delivery about it |
 | `behind` | From 0.160.0: GitHub's answer was older than its own delivery, by GitHub's own times. What its answer does not list has no time, and is `different`. `behind 104, 107`, after `better`, gives GitHub's numbers for them. The same number in two readings more than a minute apart needs a cause: the script below lists those |

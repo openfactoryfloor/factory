@@ -1060,7 +1060,7 @@ Everything GitHub signed is answered 202, kept or dropped. The function answers 
 1. The table `factory-floor-NAME-inbox`, of [the same shape](#turning-it-on) as the floor's own: a partition key called `name`, and time-to-live on `until`.
 2. The webhook's secret: at least 32 random characters, made by whoever runs the floor and put in Secrets Manager. It is not typed after a command.
 3. A role for the function that may do four things and no more: read that secret (and the same name with `-next`), read (`GetItem`) the floor's own table under `FLOOR-HOST|project/` only, read and add by name (`GetItem`, `PutItem`) in the inbox, and write its own log.
-4. The function, from the floor's image with `factory.github_events.handler` as its command: arm64, 256 MB, 10 seconds, 2 copies at most, its log kept 30 days, and the settings above.
+4. The function, from the floor's image with `factory.github_events.handler` as its command: arm64, 256 MB, 10 seconds (60 with [the feed](#the-feed)), 2 copies at most, its log kept 30 days, and the settings above.
 5. A route `POST /api/v1/github/events` on the floor's API leading to it, with a limit of its own (20 a second, 100 at once), given as in step 10, with every other route's limits. `hosting/aws_serverless.py` does not make this route, or the one in step 10, yet: until it does, `create` and `switch` refuse to touch a floor whose API has either. `update` and `list` work.
 6. An alarm on the function's log, for the line "unlisted installation created": a metric filter on those words, and an alarm that e-mails whoever runs the floor when it counts one. It says that somebody not on the list has installed the App.
 7. **Look at who has the App installed** (the App's settings on GitHub, and its installations). From the next step the deliveries of every installation arrive here, and each is dropped unless its number is on the list. Check that the list holds yours, and decide whether anybody else should be able to install the App.
@@ -1157,7 +1157,7 @@ From 0.159.2 (0.159.3 for the function that takes the deliveries), and off unles
 
 - Each reading takes out what it has compared. A record edited or deleted is remembered until GitHub has been asked everything.
 - Nothing is kept for a project nobody has looked at in twelve months, and what is there is gone by then. [The stored copy](#the-stored-copy) of a project the feed is for is kept as long, in place of its fourteen days.
-- When the App is uninstalled or suspended, or the repository is taken off it, deleted or transferred, the function deletes both items at once, for every repository the delivery names, **and the project's [stored copy](#the-stored-copy)** two seconds later (from 0.159.3), when no reading under way can write it again. It may delete there and nothing else: it cannot read, write or list a copy. When one cannot be deleted it answers 503, and the delivery is not taken as having come: have GitHub send it again (the App's settings, Advanced).
+- When the App is uninstalled or suspended, or the repository is taken off it, deleted or transferred, the function deletes both items at once, for every repository the delivery names, **and the project's [stored copy](#the-stored-copy)** two seconds later (from 0.159.3), when no reading under way can write it again. Its leave there is for deleting alone, by a request that AWS answers with nothing of what was deleted: it cannot read or list a copy. When one cannot be deleted, or there were too many for its minute, it answers 503 or is cut off, and the delivery is not taken as having come: have GitHub send it again (the App's settings, Advanced).
 - What the project's record would not let be shown is not kept: under `show: public`, a repository that is not public has nothing here, and one made private loses what there was.
 - `factory.served remove`, given `--feed`, deletes them with the record.
 
@@ -1173,16 +1173,17 @@ From 0.159.2 (0.159.3 for the function that takes the deliveries), and off unles
 | `FACTORY_FEED_INSTALLATIONS` | the function | The installations, the same way |
 | `FACTORY_COPY` | both, the same | `dynamodb://factory-floor-NAME-copy`. The function only deletes there, with the feed on or off |
 
-**Turning it on.** `FUNCTION` is the function that takes the deliveries, and its first two steps are done by hand:
+**Turning it on.** `FUNCTION` is the function that takes the deliveries, and its first three steps are done by hand:
 
 ```
 aws lambda update-function-code --function-name FUNCTION --image-uri REPOSITORY:0.159.3-lambda
 aws lambda put-function-concurrency --function-name FUNCTION --reserved-concurrent-executions 2
+aws lambda update-function-configuration --function-name FUNCTION --timeout 60
 python3 hosting/aws_serverless.py update NAME --version 0.159.3 --feed shadow --receiver FUNCTION \
     --feed-installations N,N --feed-accounts N,N
 ```
 
-The last makes the table, gives the floor's role and the function's leave to get, put and delete in it, and sets both. It gives the function leave to delete in the table of stored copies, and no other leave there. To change a list, give both again. It is refused, with nothing changed, unless both lists are given and the function is this floor's, is on 0.159.3 or later, and is held to two copies.
+The last makes the table, gives the floor's role and the function's leave to get, put and delete in it, and sets both. It gives the function leave to delete in the table of stored copies (`dynamodb:BatchWriteItem`, on no attribute but `name`), and no other leave there. To change a list, give both again. It is refused, with nothing changed, unless both lists are given and the function is this floor's, is on 0.159.3 or later, is held to two copies, and may run for a minute.
 
 **Turning it off:** `update NAME --feed off --receiver FUNCTION`. The table is left, with what is in it: the tool prints the command that deletes it. Once it is deleted, take `FACTORY_GITHUB_FEED` off the function (and `FACTORY_COPY`, once the table of stored copies is), or a delivery that takes something away is answered 503.
 

@@ -581,12 +581,12 @@ class NothingIsDecidedFromTheCopy(slice_one.DecidedOnGitHubNotOnWhatIsKept):
 
     def test_what_hears_from_github_may_delete_a_copy_and_nothing_else(self):
         """The one public door with no sign-in. It may delete the stored copy of a project GitHub says was taken away, and
-        never read, write or list one: `copied.remove`, in one function, and the table is handed no further."""
+        never read, write or list one: `copied.wipe`, in one function, and the table is handed no further."""
         path = ROOT / "factory" / "github_events.py"
         tree = ast.parse(path.read_text(encoding="utf-8"))
         used = {(where.name, child.attr) for where in ast.walk(tree) if isinstance(where, ast.FunctionDef) for child in ast.walk(where)
                 if isinstance(child, ast.Attribute) and isinstance(child.value, ast.Name) and child.value.id == "copied"}
-        self.assertEqual(used, {("forgetting_from", "remove")})
+        self.assertEqual(used, {("forgetting_from", "wipe")})
         named = [where.name for where in ast.walk(tree) if isinstance(where, ast.FunctionDef) for child in ast.walk(where) if isinstance(child, ast.Constant) and child.value == "FACTORY_COPY"]
         self.assertEqual(set(named), {"forgetting_from"})
         inside = next(one for one in ast.walk(tree) if isinstance(one, ast.FunctionDef) and one.name == "forgetting_from")

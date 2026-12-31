@@ -2261,11 +2261,11 @@ class TheFeed(unittest.TestCase):
     ON = ("shop", "--feed", "shadow", "--receiver", "deliveries", "--feed-installations", "7001,7002", "--feed-accounts", "9001")
     OFF = ("shop", "--feed", "off", "--receiver", "deliveries")
 
-    def cloud(self, version=tool.FEED_SINCE, receiver=tool.RECEIVER_SINCE, copies=2, copy=True, **more):
+    def cloud(self, version=tool.FEED_SINCE, receiver=tool.RECEIVER_SINCE, copies=2, seconds=60, copy=True, **more):
         cloud = stored(Cloud(images=("0.155.0-lambda", tool.FEED_SINCE + "-lambda")), version=version, **({"FACTORY_COPY": "dynamodb://factory-floor-shop-copy"} if copy else {}))
         env = {"FACTORY_HOSTED": env_of(cloud)["FACTORY_HOSTED"], "FACTORY_STORE": "dynamodb://factory-floor-shop", "FACTORY_GITHUB_NEWS": "dynamodb://factory-floor-shop-inbox", "FACTORY_GITHUB_APP": "42",
                "FACTORY_GITHUB_INSTALLATIONS": "7001", "FACTORY_GITHUB_SECRET_FROM": "factory-floor-shop/github-webhook", **more}
-        cloud.functions[self.FUNCTION] = {"Configuration": {"FunctionName": self.FUNCTION, "PackageType": "Image", "State": "Active", "LastUpdateStatus": "Successful", "Role": f"arn:aws:iam::{ACCOUNT}:role/deliveries-role",
+        cloud.functions[self.FUNCTION] = {"Configuration": {"FunctionName": self.FUNCTION, "PackageType": "Image", "State": "Active", "LastUpdateStatus": "Successful", "Role": f"arn:aws:iam::{ACCOUNT}:role/deliveries-role", "Timeout": seconds,
                                                             "Environment": {"Variables": {k: v for k, v in env.items() if v is not None}}},
                                           "Code": {"ImageUri": f"{ACCOUNT}.dkr.ecr.{REGION}.amazonaws.com/factory-app:{receiver}-lambda"}, "Tags": {}, **({"Concurrency": {"ReservedConcurrentExecutions": copies}} if copies else {})}
         cloud.roles["deliveries-role"] = {"trust": TRUST, "inline": {"read-secret": {}}, "attached": []}
@@ -2282,8 +2282,8 @@ class TheFeed(unittest.TestCase):
         self.assertEqual(env_of(cloud, self.FUNCTION), {**theirs, "FACTORY_FEED": "shadow", "FACTORY_GITHUB_FEED": "dynamodb://" + self.TABLE, "FACTORY_FEED_INSTALLATIONS": "7001,7002", "FACTORY_FEED_ACCOUNTS": "9001",
                                                         "FACTORY_COPY": env_of(cloud)["FACTORY_COPY"]})
         # On the stored copies the receiver may delete, and nothing else, nor be told what was there; and it is no leave of the floor's.
-        self.assertEqual(cloud.roles["deliveries-role"]["inline"][tool.FORGET_LEAVE], {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Action": "dynamodb:DeleteItem",
-            "Resource": f"arn:aws:dynamodb:{REGION}:{ACCOUNT}:table/factory-floor-shop-copy", "Condition": {"StringEqualsIfExists": {"dynamodb:ReturnValues": "NONE"}}}]})
+        self.assertEqual(cloud.roles["deliveries-role"]["inline"][tool.FORGET_LEAVE], {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Action": "dynamodb:BatchWriteItem",
+            "Resource": f"arn:aws:dynamodb:{REGION}:{ACCOUNT}:table/factory-floor-shop-copy", "Condition": {"ForAllValues:StringEquals": {"dynamodb:Attributes": ["name"]}, "Null": {"dynamodb:Attributes": "false"}}}]})      # (why not DeleteItem: `forget_leave`)
         self.assertEqual({name for name, said_ in cloud.roles["deliveries-role"]["inline"].items() if "-copy" in json.dumps(said_)}, {tool.FORGET_LEAVE})
         self.assertNotIn(tool.FORGET_LEAVE, cloud.roles[FN + "-lambda"]["inline"])
         for role in (FN + "-lambda", "deliveries-role"):
@@ -2312,7 +2312,7 @@ class TheFeed(unittest.TestCase):
     def test_what_would_not_work_is_refused_before_anything_is_changed(self):
         on = self.ON
         swapped = lambda name, value: tuple(value if on[max(0, n - 1)] == name else one for n, one in enumerate(on))      # noqa: E731
-        for cloud, argv, words in ((self.cloud(copies=None), on, "--reserved-concurrent-executions 2"), (self.cloud(copies=5), on, "held to 5 copies"), (self.cloud(receiver="0.155.0"), on, "aws lambda update-function-code --function-name deliveries"), (self.cloud(receiver="0.159.2"), on, "does not delete the stored copy"),
+        for cloud, argv, words in ((self.cloud(seconds=10), on, "--function-name deliveries --timeout 60"), (self.cloud(copies=None), on, "--reserved-concurrent-executions 2"), (self.cloud(copies=5), on, "held to 5 copies"), (self.cloud(receiver="0.155.0"), on, "aws lambda update-function-code --function-name deliveries"), (self.cloud(receiver="0.159.2"), on, "does not delete the stored copy"),
                                    (self.cloud(version="0.155.0"), on, f"that came with {tool.FEED_SINCE}"), (self.cloud(version="0.159.0"), on, "takes no list of the feed's accounts"), (self.cloud(copy=False), on, "keeps no stored copy"), (self.cloud(SOMETHING="x-value"), on, "(SOMETHING)"),
                                    (self.cloud(FACTORY_HOSTED="https://other.example"), on, "is not the function"), (self.cloud(FACTORY_GITHUB_NEWS="dynamodb://other"), on, "is not the function"),
                                    (self.cloud(), swapped("--receiver", "nobody"), "There is no function nobody"), (self.cloud(), swapped("--receiver", FN), "is not the function"),

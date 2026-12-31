@@ -7,7 +7,7 @@ may see, and does nothing else. The agent never holds the person's GitHub access
 WHAT IS KEPT, in the floor's own store:
 
     agent/HASH              one agent, under a SHA-256 of its key (never the key): whose it is (GitHub's number), the
-                            person's name for it, the organisations it is held to, when it was made, the day it was
+                            person's name for it, the organisations it is held to (null: all), when it was made, the day it was
                             last used
     agents/PERSON           that person's agents: at most TEN
     agentpass/PERSON.ID     one pair of GitHub tokens for all of them, LOCKED by AWS KMS for words that name its kind
@@ -452,14 +452,20 @@ class Agent:
     """One agent, as its key was just found to be."""
 
     def __init__(self, name: str, row: dict):
-        self.hash, self.person, self.label, self.accounts, self.made, self.pass_ = name, row["person"], row["label"], tuple(row["accounts"]), row["made"], row["pass"]
+        self.hash, self.person, self.label, self.accounts, self.made, self.pass_ = name, row["person"], row["label"], None if row["accounts"] is None else tuple(row["accounts"]), row["made"], row["pass"]
 
     @property
     def session(self) -> str:
         return f"agent-{self.person}-{self.hash}"
 
     def may_see(self, owner: str) -> bool:
-        return not self.accounts or owner.lower() in {one.lower() for one in self.accounts}
+        return self.accounts is None or owner.lower() in {one.lower() for one in self.accounts}
+
+
+def _named(accounts) -> bool:
+    """Is this a list of organisations one may be held to? AN EMPTY LIST IS NEVER ONE: "every organisation" is None, said
+    outright, so that a list which came out short or empty never lets an agent in to more."""
+    return isinstance(accounts, list) and 0 < len(accounts) <= ACCOUNTS and all(isinstance(one, str) and ACCOUNT.fullmatch(one) for one in accounts)
 
 
 def _row(found) -> dict | None:
@@ -467,7 +473,7 @@ def _row(found) -> dict | None:
     row = found.value if found is not None else None
     if not isinstance(row, dict) or type(row.get("person")) is not int or type(row.get("made")) is not int or type(row.get("used")) is not int \
             or not isinstance(row.get("label"), str) or not LABEL.fullmatch(row["label"]) or not isinstance(row.get("pass"), str) \
-            or not row["pass"].startswith(f"{row['person']}.") or not isinstance(row.get("accounts"), list) or not all(isinstance(one, str) and ACCOUNT.fullmatch(one) for one in row["accounts"]):
+            or not row["pass"].startswith(f"{row['person']}.") or "accounts" not in row or not (row["accounts"] is None or _named(row["accounts"])):
         return None
     return row
 
@@ -592,7 +598,7 @@ class Agents:
 
     def _held_to(self, agent: Agent, name: str, body: dict) -> dict:
         """What of a list this agent is held to seeing."""
-        if not agent.accounts:
+        if agent.accounts is None:
             return body
         mine = lambda one: isinstance(one, str) and agent.may_see(one.partition("/")[0])      # noqa: E731
         if name == "list_projects":
@@ -606,7 +612,7 @@ class Agents:
         """One question, as the page would be answered it (app.answer), and where a person is needed, one link."""
         if path == WAY + "me" and not query:
             who = self._floors(agent).login() or {}
-            return 200, {"login": who.get("login"), "agent": agent.label, "may": [app.LOOK], "organisations": list(agent.accounts), "factory_version": VERSION}
+            return 200, {"login": who.get("login"), "agent": agent.label, "may": [app.LOOK], "organisations": None if agent.accounts is None else list(agent.accounts), "factory_version": VERSION}
         action, at = next(((a, found) for a, pattern in ROUTES if (found := pattern.fullmatch(path))), (None, None))
         if action is None:
             return 404, {"error": NOTHING}
@@ -733,10 +739,8 @@ class Agents:
 
     @staticmethod
     def _accounts(asked) -> list:
-        if asked is None:
-            return []
-        if not isinstance(asked, list) or len(asked) > ACCOUNTS or not all(isinstance(one, str) and ACCOUNT.fullmatch(one) for one in asked):
-            raise No("Those organisations could not be read.", 400)
+        if not _named(asked):
+            raise No(f"Name from one to {ACCOUNTS} organisations.", 400)
         return sorted(set(asked), key=str.lower)
 
     def _room(self, mine, number: int) -> None:
@@ -749,7 +753,7 @@ class Agents:
         label = asked.get("label")
         if not isinstance(label, str) or not LABEL.fullmatch(label):
             raise No("Give it a name of letters, numbers, spaces, dots and hyphens, 30 at most.", 400)
-        accounts, number, now = self._accounts(asked.get("organisations")), self._who(mine), self.clock()
+        accounts, number, now = self._accounts(asked["organisations"]) if "organisations" in asked else None, self._who(mine), self.clock()
         self._room(mine, number)
         self.trips.connecting(number)
         self.store.put("connecting/" + shared.name_of(sid), {"stage": "asked", "person": number, "label": label, "organisations": accounts, "began": int(now), "until": int(now + CONNECTING)}, until=now + CONNECTING)
@@ -942,8 +946,11 @@ class Agents:
             self._revoke(self.passes.end(ended[0]))
 
     def limit(self, mine, asked: dict) -> dict:
-        """The organisations one may look in. None named: every one its person can."""
-        number, ident, accounts = self._who(mine), asked.get("id"), self._accounts(asked.get("organisations"))
+        """The organisations one may look in: those named, or, only when asked for outright (`all`), every one its person can,
+        now and later."""
+        if (asked.get("all") is True) == ("organisations" in asked) or asked.get("all") not in (None, True):
+            raise No("Say which organisations, or all of them.", 400)
+        number, ident, accounts = self._who(mine), asked.get("id"), None if asked.get("all") is True else self._accounts(asked["organisations"])
         hashed = self._list(number)["agents"].get(ident) if isinstance(ident, str) else None
         found = self.store.get("agent/" + hashed) if hashed else None
         row = _row(found)

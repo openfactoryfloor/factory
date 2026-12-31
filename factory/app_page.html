@@ -4186,14 +4186,17 @@ function copied(text, said) {
   }, said)];
 }
 function whereItLooks(agent, said) {
-  // The organisations it may look in. All of them, until some are chosen. Folded: most people leave it.
-  const all = [...new Set([...((repos && repos.accounts) || []), ...agent.organisations])]; if (all.length < 2) return null;
+  // The organisations it may look in: every one, only where that box itself is ticked, or those ticked by name. The list
+  // here may be short (not read yet, or cut), so how many are ticked never says "all".
+  const held = agent.organisations, names = [...new Set([...(held || []), ...((repos && repos.accounts) || [])])]; if (!names.length) return null;
   const box = el("details"), save = el("button", null, "Save");
-  add(box, el("summary", "soft", agent.organisations.length ? "Only in " + agent.organisations.join(", ") : "In all your organisations"));
-  const ticks = all.map(name => { const l = el("label"), i = el("input"); i.type = "checkbox"; i.value = name; i.checked = !agent.organisations.length || agent.organisations.includes(name); add(box, add(l, i, document.createTextNode(" " + name))); return i; });
+  const tick = (words, on) => { const l = el("label"), i = el("input"); i.type = "checkbox"; i.checked = on; add(box, add(l, i, document.createTextNode(" " + words))); return i; };
+  add(box, el("summary", "soft", held ? "Only in " + held.join(", ") : "In all your organisations"));
+  const all = tick("All, and any you join later", !held), ticks = names.map(name => [name, tick(name, !!held && held.includes(name))]);
+  const follow = () => { for (const [, i] of ticks) i.disabled = all.checked; }; all.addEventListener("change", follow); follow();
   return add(box, pressed(save, async () => {
-    const on = ticks.filter(i => i.checked).map(i => i.value); if (!on.length) throw new Error("Choose one, or turn it off.");
-    await send("agents/limit", {id: agent.id, organisations: on.length === all.length ? [] : on}); await openAgents();
+    const on = ticks.filter(([, i]) => i.checked).map(([name]) => name); if (!all.checked && !on.length) throw new Error("Choose one, or turn it off.");
+    await send("agents/limit", all.checked ? {id: agent.id, all: true} : {id: agent.id, organisations: on}); await openAgents();
   }, said));
 }
 function drawAgents(d, list, made) {

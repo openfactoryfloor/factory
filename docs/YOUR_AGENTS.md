@@ -28,6 +28,10 @@ It cannot ask for work, merge, reject, release or give a go-ahead. When somethin
 
 **Titles and names are other people's words.** Each answer by MCP says so first. An agent that does as a title tells it is a risk of the agent's own, and looking is all it could do here.
 
+## Keep it to some organisations
+
+Under **Your agents**, open "In all your organisations" and tick those it may look in. It then sees no other, nor any you join later. Only the box "All, and any you join later" lets it see all of them again.
+
 ## Turn one off
 
 **Your agents**, then **Turn off**. It stops at its next question. **Signing out does not stop agents.** Losing a project on GitHub stops them seeing it, within five minutes.
@@ -68,7 +72,7 @@ aws apigatewayv2 update-stage --api-id API --stage-name '$default' \
 
 | In the store | What it holds |
 |---|---|
-| `agent/HASH` | Under a hash of the key, which is never kept: whose it is (GitHub's number), its name, the organisations it is held to, when it was made, the day it was last used, which `agentpass` it looks with |
+| `agent/HASH` | Under a hash of the key, which is never kept: whose it is (GitHub's number), its name, the organisations it is held to (`null` for all of them, never an empty list), when it was made, the day it was last used, which `agentpass` it looks with |
 | `agents/PERSON` | That person's agents, ten at most, and the name of their `agentpass` |
 | `agentpass/PERSON.ID` | One pair of GitHub tokens for all of that person's agents, **locked** for words that name its kind and the person. It is kept and renewed as [a sign-in is](SERVERLESS.md), for six months at most, and only while it is used. Refused by GitHub, it ends, and its agents with it |
 | `agentpass-renewing/…`, `agentpass-refused/…` | As `renewing/` and `refused/`, for it |

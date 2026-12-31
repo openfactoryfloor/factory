@@ -4,6 +4,8 @@ import base64
 import contextlib
 import io
 import json
+import subprocess
+import shutil
 import pathlib
 import re
 import sys
@@ -223,9 +225,9 @@ class Connecting(Case):
         self.assertRegex(said["key"], rf"^{agents.KEY.pattern}$")
         self.assertEqual(self.press("finish", {})[0], 409)
         (one,) = self.ask("GET", "/api/v1/agents", mine=self.mine)[1]["agents"]
-        self.assertEqual((one["label"], one["may"], one["used"], one["organisations"]), ("Claude", ["look"], None, []))
+        self.assertEqual((one["label"], one["may"], one["used"], one["organisations"]), ("Claude", ["look"], None, None))
         self.assertNotIn("key", one)
-        self.assertEqual(self.look("me", said["key"]), (200, {"login": "somebody", "agent": "Claude", "may": ["look"], "organisations": [], "factory_version": app.__version__}))
+        self.assertEqual(self.look("me", said["key"]), (200, {"login": "somebody", "agent": "Claude", "may": ["look"], "organisations": None, "factory_version": app.__version__}))
         self.assertIsNotNone(self.ask("GET", "/api/v1/agents", mine=self.mine)[1]["agents"][0]["used"])
 
     def test_nothing_begins_without_the_press_on_the_floors_own_page(self):
@@ -278,7 +280,7 @@ class Connecting(Case):
     def test_a_name_is_plain(self):
         for label in ("", " a", "@everyone", "a/b", FORGED, "a" * 31, "<b>", "a\nb", None, 7, "#1"):
             self.assertEqual(self.press("start", {"label": label})[0], 400, label)
-        for accounts in ("example", ["a/b"], [7], ["a"] * 21):
+        for accounts in ("example", ["a/b"], [7], ["a"] * 21, [], None):
             self.assertEqual(self.press("start", {"label": "a", "organisations": accounts})[0], 400, accounts)
 
     def test_three_trips_an_hour_and_it_says_when_to_try_again(self):
@@ -470,7 +472,7 @@ class Keys(Case):
         with mock.patch.object(app, "github_login", lambda token, opener=None: {"login": "other", "name": None, "id": OTHER}):
             theirs = self.floor.sign_in()[2]
             self.assertEqual(self.press("off", {"id": ident}, theirs)[0], 404)
-            self.assertEqual(self.press("limit", {"id": ident, "organisations": []}, theirs)[0], 404)
+            self.assertEqual(self.press("limit", {"id": ident, "all": True}, theirs)[0], 404)
             self.assertEqual(self.ask("GET", "/api/v1/agents", mine=theirs)[1]["agents"], [])
         self.ask("POST", "/api/v1/sign-out", mine=self.mine, headers=lam.OWN)
         self.assertEqual(self.look("projects", key)[0], 200)
@@ -518,6 +520,45 @@ class Looking(Case):
         (ident,) = [one["id"] for one in self.ask("GET", "/api/v1/agents", mine=self.mine)[1]["agents"]]
         self.assertEqual(self.press("limit", {"id": ident, "organisations": ["Example"]})[0], 200)
         self.assertEqual(self.look(f"projects/{tl.SHOP}/access", key)[0], 200)
+
+    def joined(self):
+        """Its person is let in to one more organisation, with a project served here."""
+        self.floor.gh.add("elsewhere/new", 201)
+        self.floor.gh.reachable.append("elsewhere/new")
+        self.floor.put("elsewhere/new")
+        self.later(app.KEPT_SECONDS + 1)
+
+    def test_only_all_said_outright_is_all_and_an_organisation_joined_later_stays_out(self):
+        key = self.connect()
+        (ident,) = [one["id"] for one in self.ask("GET", "/api/v1/agents", mine=self.mine)[1]["agents"]]
+        said = lambda: self.ask("GET", "/api/v1/agents", mine=self.mine)[1]["agents"][0]["organisations"]      # noqa: E731
+        every = self.look("repositories", key)[1]["accounts"]
+        self.assertEqual(every, ["example"])
+        self.assertEqual(self.press("limit", {"id": ident, "organisations": every})[0], 200)      # every one there is to tick
+        self.assertEqual(said(), ["example"])            # and it is still held to them
+        for asked in ({}, {"organisations": []}, {"organisations": None}, {"all": False}, {"all": 1}, {"all": "true"}, {"all": True, "organisations": ["example"]},
+                      {"all": True, "organisations": []}, {"all": False, "organisations": ["example"]}):
+            with self.subTest(asked):
+                self.assertEqual(self.press("limit", {"id": ident, **asked})[0], 400)
+                self.assertEqual(said(), ["example"])
+        self.joined()
+        self.assertEqual(self.look("projects/elsewhere/new/access", key)[0], 404)
+        self.assertNotIn("elsewhere/new", json.dumps([self.look("projects", key), self.look("repositories", key)]))
+        self.assertEqual(self.press("limit", {"id": ident, "all": True}), (200, {"organisations": None}))
+        self.assertEqual(self.look("projects/elsewhere/new/access", key)[0], 200)
+
+    def test_a_record_with_an_empty_list_opens_nothing(self):
+        key = self.connect()
+        (name, row), = self.rows("agent/").items()
+        for accounts in ([], "example", [7]):
+            self.table.items[f"{lam.NAME}|{name}"]["value"]["S"] = json.dumps({**row, "accounts": accounts})
+            self.assertEqual(self.look("projects", key)[0], 401, accounts)
+        self.table.items[f"{lam.NAME}|{name}"]["value"]["S"] = json.dumps({k: v for k, v in row.items() if k != "accounts"})
+        self.assertEqual(self.look("projects", key)[0], 401)
+        for accounts, sees in ((None, True), ([], False), (["Example"], True), (["elsewhere"], False)):      # and asked by itself
+            one = object.__new__(agents.Agent)
+            one.accounts = accounts
+            self.assertIs(one.may_see("example"), sees, accounts)
 
     def test_a_person_who_loses_a_project_loses_it_for_their_agent(self):
         key = self.connect()
@@ -804,6 +845,54 @@ class ThePage(unittest.TestCase):
             self.assertIn(words, part)
         self.assertNotRegex(part, r"localStorage|sessionStorage|innerHTML|briefly\([^)]*key")
         self.assertIn("if (me.agents)", self.PAGE)
+
+
+
+@unittest.skipUnless(shutil.which("node"), "no node here to run the page's own function")
+class ThePageNeverGuessesAll(unittest.TestCase):
+    """What the page sends when somebody says where an agent may look, run as the page has it."""
+
+    HARNESS = """
+const el = (tag, cls, text) => ({tag, text: text || "", kids: [], on: {}, addEventListener(k, f) { this.on[k] = f; }});
+const add = (to, ...kids) => { to.kids.push(...kids); return to; };
+const document = {createTextNode: text => ({tag: "#", text, kids: []})};
+const sent = []; const send = async (to, body) => { sent.push([to, body]); }; const openAgents = async () => {};
+const pressed = (button, go) => { button.go = go; return button; };
+let repos = given.repos;
+const every = n => [n, ...n.kids.flatMap(every)];
+"""
+
+    def saved(self, held, accounts, ticks):
+        page = (pathlib.Path(app.__file__).parent / "app_page.html").read_text(encoding="utf-8")
+        start = page.index("function whereItLooks(")
+        script = "const given = " + json.dumps({"repos": accounts, "held": held, "ticks": ticks}) + ";" + self.HARNESS + page[start:page.index("\nfunction ", start)] + """
+(async () => {
+  const box = whereItLooks({id: "x", organisations: given.held}, null); if (!box) { console.log(JSON.stringify(null)); return; }
+  const rows = every(box).filter(n => n.tag === "label").map(l => [l.kids[1].text.trim(), l.kids[0]]), said = {};
+  for (const [name, i] of rows) if (name in given.ticks) { i.checked = given.ticks[name]; if (i.on.change) i.on.change(); }
+  let why = null; try { await every(box).find(n => n.tag === "button").go(); } catch (e) { why = e.message; }
+  console.log(JSON.stringify({sent, why, rows: rows.map(([n, i]) => [n, !!i.checked])}));
+})();"""
+        done = subprocess.run([shutil.which("node"), "-e", script], capture_output=True, text=True, timeout=60)
+        self.assertEqual(done.returncode, 0, done.stderr[-2000:])
+        return json.loads(done.stdout)
+
+    ALL = "All, and any you join later"
+
+    def test_every_box_ticked_of_a_short_listing_stays_held_to_them(self):
+        for accounts in ({"accounts": ["example", "elsewhere"]}, {"accounts": ["example"]}, {"accounts": []}, {}, None):
+            with self.subTest(accounts):
+                out = self.saved(["example"], accounts, {"example": True, "elsewhere": True})
+                (to, body), = out["sent"]
+                self.assertEqual((to, "all" in body), ("agents/limit", False))
+                self.assertEqual(body["organisations"], [name for name, _ in out["rows"] if name != self.ALL])
+
+    def test_all_is_sent_only_from_its_own_box_and_nothing_ticked_sends_nothing(self):
+        listing = {"accounts": ["example", "elsewhere"]}
+        self.assertEqual(self.saved(["example"], listing, {self.ALL: True})["sent"], [["agents/limit", {"id": "x", "all": True}]])
+        self.assertEqual(self.saved(None, listing, {self.ALL: False, "example": True})["sent"], [["agents/limit", {"id": "x", "organisations": ["example"]}]])
+        out = self.saved(["example"], listing, {"example": False})
+        self.assertEqual((out["sent"], bool(out["why"])), ([], True))
 
 
 if __name__ == "__main__":

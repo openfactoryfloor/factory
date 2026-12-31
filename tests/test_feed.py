@@ -6,6 +6,8 @@ import json
 import os
 import pathlib
 import random
+import re
+import subprocess
 import sys
 import time
 import types
@@ -1062,9 +1064,58 @@ class Compared(unittest.TestCase):
         self.assertEqual(sorted(ours[3]), sorted(theirs[3]))      # GitHub is asked exactly what it was
         self.assertEqual(floor.held().keys(), plain.held().keys())
         line = floor.said[-1]
-        self.assertRegex(line, r"^Feed of 1, part: told 3 \(change 2, request 1\), rows 3, missed 0; same [1-9]")
+        self.assertRegex(line, r"^Feed of 1, part: told 3 \(change 2, request 1\), rows 3, missed 1; same [1-9]")      # (the first there ever was: what came before it is not known)
         self.assertRegex(line, r", untold 0, different 0; better 0\.$")
         self.assertEqual((floor.there().rows, floor.there().needs, floor.there().told), ([], {}, {}))
+
+    def test_a_feed_made_anew_says_that_something_was_missed_until_a_reading_has_taken_it_out(self):
+        """One is made anew after a delete as well (`leave`: a second look that failed), and what was deleted is not known."""
+        floor = Floor()
+        floor.reading()
+        for step in ("the first", "after a delete"):
+            floor.at[0] += 90
+            floor.comes(*request(floor.busy, 11, updated_at=floor.when()))
+            self.assertIsNotNone(floor.there().missed, step)
+            floor.comes(*request(floor.busy, 11, updated_at=floor.when()))
+            self.assertIsNotNone(floor.there().missed, step)
+            floor.reading()
+            self.assertIn(" missed 1;", floor.said[-1], step)
+            floor.at[0] += 90
+            floor.comes(*request(floor.busy, 11, updated_at=floor.when()))
+            self.assertIsNone(floor.there().missed, step)
+            floor.reading()
+            self.assertIn(" missed 0;", floor.said[-1], step)
+            floor.fed_.delete(feed.key(1))
+
+    def test_an_answer_older_than_its_delivery_is_said_to_be_behind(self):
+        """GitHub may answer as it was a moment after the delivery. That is told apart, and hides nothing that looked better."""
+        def said(theirs, ours, heard):
+            made = feed.Folded({"issues/11": ["", json.dumps(ours)]}, [], {what: set() for what in feed.NEEDS}, {"issues/11"}, set(), False)
+            return feed.compare(made, {"issues/11": ["", json.dumps(theirs)]}, 1_800_000_000, {11: heard} if heard else {})
+        old, new = ({"number": 11, "state": "open", "title": title, "labels": [], "updated_at": at} for title, at in (("Old", "2026-03-10T08:00:00Z"), ("New", "2026-03-10T08:00:05Z")))
+        self.assertEqual(said(old, new, new["updated_at"]), ({"behind": {"request": 1}}, 0))
+        self.assertEqual(said(old, new, None), ({"different": {"request": 1}}, 0))
+        self.assertEqual(said({**new, "title": "Other"}, new, new["updated_at"]), ({"different": {"request": 1}}, 0))      # as new as the delivery: no excuse
+        self.assertEqual(said({**old, "state": "closed"}, new, new["updated_at"]), ({"behind": {"request": 1}}, 1))
+
+    def test_what_happened_is_said_in_fixed_words(self):
+        floor = Floor()
+        floor.reading()
+        floor.at[0] += 90
+        when = floor.when()
+        floor.comes(*change(floor.busy, 104, "closed", state="closed", merged_at=when, closed_at=when, updated_at=when))
+        floor.comes(*request(floor.busy, 11, "labeled", labels=[{"name": "another"}], updated_at=when))
+        floor.comes(*request(floor.busy, 12, updated_at="2020-01-01T00:00:00Z"))
+        floor.reading()
+        saw = floor.said[-1].partition("; saw ")[2]
+        self.assertEqual(saw, "merged 1, labels 1, old 1.")
+        floor.at[0] += 2 * 86_400
+        floor.comes(*change(floor.busy, 106, "synchronize", head={"sha": "9" * 40, "ref": "renamed", "repo": {"full_name": "someone/shop"}}, updated_at=floor.when()))
+        floor.reading()
+        saw = floor.said[-1].partition("; saw ")[2]
+        for words in ("new version 1", "branch renamed 1", "from a fork 1", "after a quiet day 1"):
+            self.assertIn(words, saw)
+        self.assertEqual({re.sub(r" \d+$", "", one) for one in saw.rstrip(".").split(", ")} - set(feed.SAW), set())
 
     def test_what_no_delivery_told_of_is_counted(self):
         floor = Floor()
@@ -1118,6 +1169,41 @@ class Loaded(unittest.TestCase):
         for name in ("feed.py", "fields.py", "github_events.py"):
             found = [a.name for n in ast.walk(ast.parse((ROOT / "factory" / name).read_text(encoding="utf-8"))) if isinstance(n, ast.ImportFrom) for a in n.names]
             self.assertFalse({"copied", "shared", "decide", "intake"} & set(found), name)
+
+
+
+class AddedUp(unittest.TestCase):
+    """hosting/feed_count.py: the floor's lines, added up."""
+    LINE = "2026-03-10T08:00:0{} Feed of 1, {}: told 3 (change 2, request 1), rows 3, missed 0; same 2 (changes 1, requests 1), asked 0, later 0, behind 1 (request 1), untold 0, different 0; better 0; saw merged 1, old 2.\n"
+
+    def counted(self, text, *more):
+        done = subprocess.run([sys.executable, str(ROOT / "hosting" / "feed_count.py"), *more], input=text, capture_output=True, text=True, timeout=60)
+        self.assertEqual((done.returncode, done.stderr), (0, ""))
+        return done.stdout
+
+    def test_what_the_floor_writes_is_what_it_reads(self):
+        sys.path.insert(0, str(ROOT / "hosting"))
+        self.addCleanup(sys.path.remove, str(ROOT / "hosting"))
+        import feed_count
+        self.assertEqual((feed_count.KINDS, feed_count.OUTCOMES, feed_count.SAW), (tuple(feed.KINDS), feed.OUTCOMES, feed.SAW))
+        self.assertEqual(set(feed_count.PLACES), {name for _, name in feed.PLACES} | {"other"})
+        fed = feed.Fed(["example/shop", True], [], {}, dict.fromkeys(feed.KINDS, 2), 5.0)
+        written = feed.line(1, fed, {name: {"changes": 1, "tip": 2} for name in feed.OUTCOMES}, 4, True, dict.fromkeys(feed.SAW, 3))
+        one = feed_count.read(written)
+        self.assertEqual((one["told"], one["saw"], one["better"], one["missed"], one["whole"]), (fed.told, dict.fromkeys(feed.SAW, 3), 4, 1, True))
+        self.assertEqual(one["by"], {name: {"all": 3, "changes": 1, "tip": 2} for name in feed.OUTCOMES})
+        self.assertTrue(feed_count.read(written + " It could not be taken out, and is folded again.")["again"])
+
+    def test_it_adds_them_up_and_says_nothing_else_of_what_is_there(self):
+        given = self.LINE.format(1, "part") + self.LINE.format(5, "whole") + f"Feed of 1: could not be compared (RuntimeError).\nFeed of {SECRET}\n{SECRET}\n" \
+            + self.LINE.format(6, "part").replace("merged 1", f"{SECRET} 1")
+        said = self.counted(given)
+        for words in ("2 lines (1 whole, 2 with deliveries), 1 projects, 2026-03-10T08:00:01 to 2026-03-10T08:00:05", "deliveries compared: 6", "  change: 4", "  behind: 2 (request 2)", "  merged: 2", "  old: 4",
+                      "could not be compared: 1", "lines that could not be read: 2"):
+            self.assertIn(words, said)
+        self.assertNotIn(SECRET, said)
+        self.assertIn("deliveries compared: 3", self.counted(given, "--since", "2026-03-10T08:00:03"))
+        self.assertIn("deliveries compared: 3", self.counted(given, "--until", "2026-03-10T08:00:03"))
 
 
 if __name__ == "__main__":

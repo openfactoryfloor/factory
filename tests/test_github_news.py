@@ -222,6 +222,17 @@ class TheVersionByItsOwnRoute(unittest.TestCase):
         self.floor.later(3)
         self.assertNotEqual(self.floor.look(self.mine)[1]["version"], was)
 
+    def test_while_a_reading_is_made_the_answer_moves_within_half_a_second_of_its_end(self):
+        was = self.floor.look(self.mine)[1]["version"]
+        self.floor.later(20)
+        self.floor.came()
+        self.floor.later(1)
+        said = self.floor.about(self.mine, SHOP, "version")[1]
+        self.assertEqual((said["version"], said["reading"]), (was, True))
+        self.floor.copy(tl.named(SHOP))
+        self.floor.later(0.4)                                                     # (not from memory: another is being made)
+        self.assertNotEqual(self.floor.about(self.mine, SHOP, "version")[1]["version"], was)
+
     def test_it_says_nothing_to_somebody_not_signed_in_nor_of_a_project_they_cannot_reach(self):
         for cookie in (None, "__Host-factory_session=" + "x" * 43):
             answers = [self.floor.about(cookie, name, "version") for name in (SHOP, tl.UNSEEN, tl.NOTHING)]
@@ -350,6 +361,7 @@ class OnlyWhereItSays(unittest.TestCase):
             ("shared.py", "_marks", "news"),                                            # read, for these two:
             ("shared.py", "_kept_for", "_marks"), ("shared.py", "_ask_again", "_marks"),
             ("shared.py", "_still_let_in", "_ask_again"),
+            ("shared.py", "page_reading", "news"),                                      # which numbers to ask GitHub about again: the page's reading, and nothing else
             ("shared.py", "version", "news"), ("shared.py", "share", "news")})         # whether there are any, not what they say
         for name in ("decide.py", "intake.py"):
             self.assertNotIn("news", (ROOT / "factory" / name).read_text(encoding="utf-8").replace("newest", ""))
@@ -390,11 +402,61 @@ class ThePage(unittest.TestCase):
           autoSeen = Date.now() - 10 * 60 * 1000; await advance(40 * 1000); checks = []; await advance(10 * 60 * 1000);
           console.log(JSON.stringify([used, checks.length]));"""
         used, quiet = refresh.run_node(script % '{often: true}')
-        self.assertTrue(14 <= used <= 21, used)
+        self.assertTrue(48 <= used <= 60, used)                                    # (0.155.0) somebody at it: every second and a little
         self.assertTrue(140 <= quiet <= 201, quiet)                                # a floor on a wall, nobody touching it, keeps up as well
         used, quiet = refresh.run_node(script % '{}')
         self.assertTrue(1 <= used <= 3, used)
         self.assertTrue(3 <= quiet <= 6, quiet)
+
+    def test_a_change_is_on_the_page_about_a_second_after_its_reading_could_be_made(self):
+        """From the mark of a delivery to the floor drawn again, by the page's own code: every answer of the server takes
+        0.1 of a second, a reading starts 0.2 after it is asked for and takes 0.6 (docs/SERVERLESS.md, "The stored copy")."""
+        got = refresh.run_node("""
+          const took = [], real = api, slow = ms => new Promise(r => setTimeout(r, ms));
+          let marked = Infinity, ready = Infinity, n = 1, word = "v1";
+          api = async path => {
+            await slow(50);
+            if (now >= ready) { ready = marked = Infinity; word = "v" + (++n); }
+            if (now >= marked && ready === Infinity) ready = now + 800;
+            const said = path.endsWith("/version") ? (checks.push(path), {version: word, reading: ready < Infinity, failed: false, often: true})
+              : path.endsWith("/history") ? {steps: []} : {...floor(n, now), version: word, reading: ready < Infinity};
+            await slow(50);
+            return said;
+          };
+          show({...floor(1, now), version: "v1"});
+          await advance(40 * 1000);
+          for (let i = 0; i < 40; i++) {
+            autoSeen = Date.now(); await advance(7000 + i * 31);
+            const was = drawn; marked = now; const from = now;
+            while (drawn === was && now - from < 20000) await advance(10);
+            took.push(now - from);
+          }
+          checks = []; const from = now; autoSeen = now; await advance(60 * 1000);
+          console.log(JSON.stringify({most: Math.max(...took), mean: took.reduce((a, b) => a + b) / took.length, checks: checks.length}));""")
+        self.assertLessEqual(got["most"], 2900, got)
+        self.assertLessEqual(got["mean"], 2300, got)
+        if os.environ.get("FACTORY_SAY_FIGURES"):
+            print("from the mark to the page:", got)
+
+    def test_the_page_lets_go_of_a_newer_reading_when_somebody_opens_the_history_meanwhile(self):
+        got = refresh.run_node("""
+          let word = "v1";
+          answerVersion = () => ({version: word, reading: word === "v1", failed: false, often: true});
+          show({...floor(1, now), version: "v1"}); autoOften = true; stamp();
+          while (!checks.length) await advance(50);
+          at = 2; word = "v2"; answer = path => floor(2, now);
+          await advance(5000);
+          console.log(JSON.stringify({drawn, asked, checks: checks.length}));""")
+        self.assertEqual(got, {"drawn": 0, "asked": [], "checks": 1})
+
+    def test_a_long_reading_is_left_to_the_pages_own_wait(self):
+        got = refresh.run_node("""
+          answerVersion = () => ({version: "v1", reading: true, failed: false, often: true});
+          answer = path => ({...state, reading: true, progress: {stage: "changes"}});
+          show({...floor(1, now), version: "v1"}); autoOften = true; stamp();
+          await advance(60 * 1000);
+          console.log(JSON.stringify({checks: checks.length, asked, looked: looked.length}));""")
+        self.assertEqual(got, {"checks": 7, "asked": ["projects/example/shop/state"], "looked": 1})
 
     def test_one_failure_while_asking_often_is_tried_again_in_half_a_minute_and_more_back_off(self):
         got = refresh.run_node("""

@@ -1009,7 +1009,7 @@ class Projects:
         if project not in self.hubs:
             raise NotFound(project)
         last = self.versioned.get(project)
-        if last is not None and 0 <= self.clock() - last[0] < VERSION_EVERY:
+        if last is not None and 0 <= self.clock() - last[0] < self._version_every(last[1]):
             return last[1]
         self._still_let_in(project)
         held = self.kept.get((project, "report"))
@@ -1021,6 +1021,9 @@ class Projects:
             said = {"version": self._word(project, report), "reading": bool(report.get("reading")), "failed": bool(report.get("reading_failed"))}
         self.versioned[project] = (self.clock(), said)
         return said
+
+    def _version_every(self, last: dict) -> float:
+        return VERSION_EVERY
 
     def _word(self, project: str, report: dict) -> str:
         """The opaque word for a reading (`version`): the same reading, the same word; a newer one, another. Made from
@@ -3861,8 +3864,10 @@ def build(argv: list[str] | None = None, sharing: dict | None = None, proxied: b
     parser.add_argument("--github-news", metavar="WHERE", default=os.environ.get("FACTORY_GITHUB_NEWS", ""), help="with --projects store: dynamodb://TABLE, the table where "
                         "the function that takes GitHub's deliveries (factory/github_events.py) marks that something happened, so that an open page shows it sooner "
                         "(docs/SERVERLESS.md; default: GitHub is only asked)")
+    parser.add_argument("--copy", metavar="WHERE", default=os.environ.get("FACTORY_COPY", ""), help="with --projects store: dynamodb://TABLE, a table of its own for "
+                        "what GitHub last said of each project, so that a reading asks only what moved (docs/SERVERLESS.md; FACTORY_COPY)")
     parser.add_argument("--check-often", action="store_true", default=os.environ.get("FACTORY_CHECK_OFTEN", "") == "1", help="with --github-news: let an open page ask this server "
-                        "every few seconds whether its project has changed, in place of every half minute")
+                        "every second or few whether its project has changed, in place of every half minute")
     parser.add_argument("--roles", metavar="FUNCTION", default=os.environ.get("FACTORY_ROLES", ""), help="with --projects store: the account service's function that "
                         "says what role a person holds in an organisation, NAME-roles, for the page \"People and roles\" (default: there are no roles)")
     parser.add_argument("--not-served-link", metavar="URL", default=os.environ.get("FACTORY_NOT_SERVED_LINK", ""), help="with --projects store: the https address of a page "
@@ -3999,6 +4004,17 @@ def build(argv: list[str] | None = None, sharing: dict | None = None, proxied: b
     elif args.check_often:
         print("--check-often (or FACTORY_CHECK_OFTEN=1) goes with --github-news: without it there is nothing sooner to see. Nothing was started.", file=sys.stderr)
         return 2
+    copies = None
+    if args.copy:
+        if not by_records:
+            print("--copy (or FACTORY_COPY) goes with --projects store: a copy is kept under the number in a project's record. Nothing was started.", file=sys.stderr)
+            return 2
+        from . import copied                             # noqa: PLC0415  loaded only by a server that keeps copies
+        try:
+            copies = copied.Copies(shared_store.named(args.copy, os.environ, space=site.host))
+        except ValueError:
+            print("--copy (or FACTORY_COPY) takes dynamodb://TABLE, in the region AWS_REGION says. Nothing was started.", file=sys.stderr)
+            return 2
     asks_roles = None
     if args.roles:
         if not by_records:
@@ -4157,7 +4173,7 @@ def build(argv: list[str] | None = None, sharing: dict | None = None, proxied: b
         if table is not None:
             signins = shared.SignIns(args.sign_in, () if by_records else project if len(projects) == 1 else projects, table, locker, "https://" + site.host, deciding=args.decide,
                                      let_in=args.let_in, secret=secret, places=places, serving=serving, say=lambda text: print(f"The store: {text}", file=sys.stderr, flush=True),
-                                     **({"listed": True, "reaching": reaching} if by_records else {}), **({"news": told} if told is not None else {}), listing=listing, **(sharing or {}))
+                                     **({"listed": True, "reaching": reaching} if by_records else {}), **({"news": told} if told is not None else {}), **({"copies": copies} if copies is not None else {}), listing=listing, **(sharing or {}))
             signins.roles = asks_roles
             return handler(None, page, signins, site, shared.Callers(table), **({"door": intake.Door("", hosted=True)} if args.intake else {}), **how), signins
         if args.sign_in:

@@ -4,6 +4,8 @@
     python3 -m factory.served remove OWNER/REPO
     python3 -m factory.served show OWNER/REPO           (ends 0 for a record that is used, 3 for none that is)
 
+(`remove` also removes the floor's stored copy of the project, where --copy or FACTORY_COPY names its table.)
+
 (The floor's store and address are given as the floor is given them: --store or FACTORY_STORE, --hosted or
 FACTORY_HOSTED. Its AWS access is taken as a floor takes it, or else from the `aws` command line you are signed in
 to: `command_access`, below. docs/SERVERLESS.md, "Projects kept as records in the store".)
@@ -396,6 +398,8 @@ def main(argv: list[str] | None = None, environ=None, make=None, clock=time.time
     parser.add_argument("--store", metavar="WHERE", default=environ.get("FACTORY_STORE", ""), help="the floor's store: dynamodb://TABLE (default: FACTORY_STORE)")
     parser.add_argument("--hosted", metavar="ADDRESS", default=environ.get("FACTORY_HOSTED", ""), help="the floor's address, https://NAME, under which its "
                         "records are kept (default: FACTORY_HOSTED)")
+    parser.add_argument("--copy", metavar="WHERE", default=environ.get("FACTORY_COPY", ""), help="with remove: dynamodb://TABLE, the table of stored copies, so that the project's goes too "
+                        "(default: FACTORY_COPY). Without it the copy can no longer be reached, and lapses within 14 days")
     steps = parser.add_subparsers(dest="step", required=True)
     put = steps.add_parser("put", help="serve a project: write its record, in place of any there")
     put.add_argument("project", metavar="OWNER/REPO")
@@ -421,7 +425,9 @@ def main(argv: list[str] | None = None, environ=None, make=None, clock=time.time
         return 2
     access = None if make is not None else command_access(environ, run)
     try:
-        table = make(args.store, environ, space=site.host) if make is not None else stores.named(args.store, environ, space=site.host, access=access)
+        tables = [make(where, environ, space=site.host) if make is not None else stores.named(where, environ, space=site.host, access=access)
+                  for where in (args.store, *([args.copy] if args.copy and args.step == "remove" else []))]
+        table = tables[0]
     except ValueError as e:
         print(str(e), file=sys.stderr)
         return 2
@@ -446,13 +452,20 @@ def main(argv: list[str] | None = None, environ=None, make=None, clock=time.time
             print(f"Put. {said(Entry(args.project, args.repo, args.show, args.decide, until))} A floor started with FACTORY_PROJECTS=store reads it: docs/SERVERLESS.md says how soon each copy does.")
             return 0
         if args.step == "remove":
+            item = None
             try:
-                there = table.get(name) is not None
+                item = table.get(name)
+                there = item is not None
             except stores.Unreachable as e:
                 if not e.unusable:
                     raise
                 there = True                             # something is there that is not a record: removed all the same
-            table.delete(name)
+            table.delete(name)                           # first: from here on nobody is shown the project, or its copy
+            number = item.value.get("repo") if item is not None else None
+            if len(tables) > 1 and _number(number):
+                from . import copied                     # noqa: PLC0415  (as the store above)
+                copied.remove(tables[1], number)
+                print("Removed its stored copy.")
             print(f"Removed the record for {args.project}." if there else f"There was no record for {args.project}: nothing to remove.")
             return 0
         try:

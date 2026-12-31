@@ -3471,6 +3471,13 @@ const fromHere = (url, o) => url && linkOf(repos.set_up, "https://") && /^[A-Za-
 const connectLink = o => fromHere(linkOf(repos && repos.connect, "https://github.com/apps/"), o);
 // An installation's own settings page on GitHub, as the server passed it on: a person's or an organisation's, nothing else.
 const settingsPage = url => typeof url === "string" && /^https:\/\/github\.com\/(?:settings|organizations\/[A-Za-z0-9][A-Za-z0-9-]{0,38}\/settings)\/installations\/[1-9][0-9]{0,15}$/.test(url) ? url : null;
+// The way to that page: through the account service where there is one (its /to-github), because GitHub gives no `state`
+// back from an installation that is changed, so only the service can know that the trip began here. Without one, straight there.
+function settingsLink(url, o) {
+  const where = settingsPage(url), service = linkOf(repos && repos.set_up, "https://"), of = where && where.match(/^https:\/\/github\.com\/(?:organizations\/([^/]+)\/)?settings\/installations\/([0-9]+)$/);
+  if (!of || !service || !/^[A-Za-z0-9][A-Za-z0-9-]{0,38}$/.test(o || "") || (of[1] && !same(of[1], o))) return where;
+  return new URL(of[1] ? "to-github" : "to-github/own", service).href + "?account=" + o + "&installation=" + of[2];
+}
 // (0.145.1) The project picker's last entry: the way to add repositories not shown, as All projects has it (addMore).
 function projectFoot(o) { const more = addMore(o); return more && more.href ? {label: more.label, short: more.label === "Add repositories not shown here" ? "Add repositories" : "", href: more.href, newTab: more.newTab} : more && more.words && repos ? {words: more.words} : null; }
 // (0.145.1, the owner's word) The way to add repositories this floor does not see, for an organisation or the person's
@@ -3485,8 +3492,8 @@ function addMore(o) {
   }
   const seat = (repos.installations || []).find(i => i && typeof i.account === "string" && same(i.account, o));
   if (!seat || seat.selected !== true) return null;
-  const where = settingsPage(seat.settings);
-  return where ? {label: "Add repositories not shown here", href: fromHere(where, o), newTab: true} : {words: "Add repositories in the app's settings on GitHub."};
+  const where = settingsLink(seat.settings, o);
+  return where ? {label: "Add repositories not shown here", href: where, newTab: where === seat.settings} : {words: "Add repositories in the app's settings on GitHub."};
 }
 const setUpLink = id => { const a = linkOf(repos && repos.set_up, "https://"); return a && !/[?#]/.test(a) ? a + "?repository=" + encodeURIComponent(id) : null; };
 const projectChosen = () => !bare && !!project && same(ownerOf(project), orgNow());

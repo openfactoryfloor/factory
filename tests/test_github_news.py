@@ -418,7 +418,8 @@ class OnlyWhereItSays(unittest.TestCase):
             if isinstance(value, dict):
                 return {one for k, v in value.items() for one in names(v, f"{at}.{k}" if at else k)}
             return {one for v in value for one in names(v, at + "[]")} if isinstance(value, list) and any(isinstance(v, (dict, list)) for v in value) else {at}
-        self.assertEqual(set(held), {"fed/1", "watched/1"})
+        self.assertEqual(set(held), {"fed/1", "watched/1", "counted/7001"})
+        self.assertEqual(held["counted/7001"], {"taken": [[int(now // 60), feed.BLOCK]]})      # numbers and nothing else: how much of the installation's hour is taken
         rows = {row["kind"]: names({k: v for k, v in row.items() if k not in ("kind", "i")}) for row in held["fed/1"]["rows"]}
         dated = {"value." + name for name in ("number", "state", "title", "html_url", "created_at", "updated_at", "closed_at", "labels[].name", "user.login", "user.type", "user.id", "body")}
         self.assertEqual(rows, {

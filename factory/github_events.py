@@ -57,7 +57,7 @@ AND FOR THE FEED, which is off without them:
     FACTORY_GITHUB_FEED            dynamodb://TABLE: the feed's own table. While it is given, what is taken away goes from it
     FACTORY_FEED                   `shadow`: deliveries are kept there. `off`, or anything else: none is
     FACTORY_FEED_INSTALLATIONS     the installations whose deliveries are kept: numbers, as above
-    FACTORY_FEED_ACCOUNTS          the accounts whose repositories they are of: numbers. Both lists must hold a delivery's
+    FACTORY_FEED_ACCOUNTS          the accounts whose repositories they are of: numbers, and the floor has the same list. Both lists must hold a delivery's
 """
 from __future__ import annotations
 
@@ -101,10 +101,7 @@ class NotReady(Exception):
     """A setting is missing or cannot be used. The message is safe to show: it names the setting, never its value."""
 
 
-def listed(text) -> frozenset:
-    """The installations' numbers. Anything that is not such a list whole is no list: empty, and so everything is dropped."""
-    parts = [p.strip() for p in str(text or "").split(",")]
-    return frozenset(int(p) for p in parts) if all(NUMBER.fullmatch(p) for p in parts) else frozenset()
+listed = served.numbers           # the installations' numbers. Anything that is not such a list whole is no list: empty, and so everything is dropped
 
 
 def _number(found, key: str):

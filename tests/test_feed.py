@@ -67,7 +67,8 @@ class Floor(tc.Floor):
     def __init__(self, busy=None, installations=(INSTALLATION,), accounts=(ACCOUNT,), **more):
         super().__init__(busy or Busy(), **more)
         self.fed_ = store.Memory(self.clock)
-        self.room.copies.feed = feed.Feed(self.fed_, self.clock)
+        self.room.copies.feed = feed.Feed(self.fed_, self.clock, accounts)
+        self.busy.repo["owner"] = {"login": "example", "id": ACCOUNT}
         self.said, self.log = [], []
         self.room.say = self.said.append
         self.taking = feed.Taking(self.fed_, installations, accounts, self.log.append)
@@ -855,6 +856,39 @@ class AtTheDoor(unittest.TestCase):
             floor.reading(301)
             self.assertEqual(floor.table.get(tc.KEY).until, floor.clock() + days * 86_400, days)
 
+    def test_two_projects_on_one_floor_and_only_the_listed_accounts_is_kept_twelve_months(self):
+        """One server: its table of copies, its feed and its list are the same for both."""
+        mine, theirs = Floor(), Floor()
+        theirs.busy.repo.update({"id": 2, "owner": {"login": "stranger", "id": 9002}})
+        theirs.projects.entry_of = lambda: tc.ENTRY._replace(repo=2)
+        theirs.room.copies = mine.room.copies
+        for floor in (mine, theirs):
+            floor.reading()
+        lives = lambda n: mine.table.get(copied.key(n)).until - mine.clock()      # noqa: E731
+        self.assertEqual((lives(1), lives(2)), (365 * 86_400, 14 * 86_400))
+        self.assertEqual(sorted(mine.fed_.held), ["watched/1"])      # and the other has nothing in the feed's table, not even that somebody looked
+        with mock.patch.object(mine.room.copies.feed, "read", side_effect=AssertionError("read")):
+            theirs.reading(301)
+        self.assertEqual((lives(2), theirs.said), (14 * 86_400, []))
+
+    def test_an_account_that_leaves_the_list_goes_back_to_fourteen_days_and_its_feed_goes(self):
+        for leaves in ("the list", "the repository", "a word", "unsaid"):
+            floor = Floor()
+            floor.reading()
+            floor.comes(*change(floor.busy, 104))
+            self.assertEqual((floor.table.get(tc.KEY).until - floor.clock(), sorted(floor.fed_.held)), (365 * 86_400, ["fed/1", "watched/1"]))
+            if leaves == "the list":                     # (a setting changed: the next server's)
+                floor.room.copies.feed = feed.Feed(floor.fed_, floor.clock, (9002,))
+            else:                                        # moved to another account, or GitHub does not say whose it is in a number
+                floor.busy.repo["owner"] = {"the repository": {"id": 9002}, "a word": {"id": str(ACCOUNT)}, "unsaid": None}[leaves]
+                floor.projects.kept.pop((mb.SHOP, "access"))
+            floor.reading(301)
+            self.assertEqual(sorted(floor.fed_.held), [], leaves)
+            floor.reading(301)                           # (the first of the two found nothing changed, and wrote nothing)
+            self.assertEqual(floor.table.get(tc.KEY).until - floor.clock(), 14 * 86_400, leaves)
+            floor.comes(*change(floor.busy, 104, title="Later"))      # (even while the receiver still has the older list)
+            self.assertEqual(sorted(floor.fed_.held), [])
+
     def test_the_ceiling_ends_what_a_lost_message_left(self):
         """[R4] The message that it was taken away never came."""
         floor = Floor()
@@ -868,15 +902,15 @@ class AtTheDoor(unittest.TestCase):
 class Settings(unittest.TestCase):
     refused = tl.Settings.refused
     COPY = {"FACTORY_PROJECTS": "store", "GITHUB_REPOSITORY": None, "FACTORY_COPY": "dynamodb://factory-floor"}
-    ON = {"FACTORY_FEED": "shadow", "FACTORY_GITHUB_FEED": "dynamodb://factory-floor", "FACTORY_SIGN_UPS": "closed"}
+    ON = {"FACTORY_FEED": "shadow", "FACTORY_GITHUB_FEED": "dynamodb://factory-floor", "FACTORY_FEED_ACCOUNTS": "9001"}
 
     def test_what_cannot_be_is_refused_at_start(self):
         self.refused("off or shadow", **self.COPY, **{**self.ON, "FACTORY_FEED": "on"})
         self.refused("goes with --copy", **{**self.COPY, "FACTORY_COPY": ""}, **self.ON)
         self.refused("goes with --copy", **self.COPY, **{**self.ON, "FACTORY_GITHUB_FEED": ""})
         self.refused("takes dynamodb://TABLE", **self.COPY, **{**self.ON, "FACTORY_GITHUB_FEED": "feed"})
-        for said in ("", "open", "yes"):                 # [ruling 9]
-            self.refused("FACTORY_SIGN_UPS=closed", **self.COPY, **{**self.ON, "FACTORY_SIGN_UPS": said})
+        for said in ("", "all", "*", "9001,", "0", "9001 9002"):      # [ruling 9]
+            self.refused("goes with --feed-accounts", **self.COPY, **{**self.ON, "FACTORY_FEED_ACCOUNTS": said})
 
     def test_off_the_floor_does_not_read_it(self):
         """[S6]"""
@@ -885,6 +919,7 @@ class Settings(unittest.TestCase):
             floor.about(floor.sign_in()[2], tl.SHOP, "state")
             rooms = list(floor.copy.signins.rooms.values())
             self.assertTrue(rooms and all((room.copies.feed is not None) == wanted for room in rooms), more)
+            self.assertTrue(not wanted or all(room.copies.feed.accounts == {9001} for room in rooms))
 
     def test_with_none_a_reading_asks_the_table_nothing(self):
         floor = Floor()

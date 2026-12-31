@@ -2228,7 +2228,7 @@ class TheStoredCopy(unittest.TestCase):
     def test_how_long_is_what_the_floor_keeps_it_for(self):
         from factory import fields                       # noqa: PLC0415
         self.assertEqual((fields.ALONE, fields.DAYS), (14, 365))
-        self.assertIn("14 days, or twelve months where", tool.COPY_LASTS)
+        self.assertIn("14 days, or twelve months where its account was on the feed's list", tool.COPY_LASTS)
         cloud = self.cloud()
         run(cloud, "update", "shop", "--stored-copy", "on")
         self.assertIn(tool.COPY_LASTS, run(cloud, "delete", "shop")[1])
@@ -2258,7 +2258,7 @@ class TheFeed(unittest.TestCase):
     receiver last. The receiver's image and its two copies are for a person, by the commands printed."""
 
     TABLE, FUNCTION, LEAVE = "factory-floor-shop-feed", "deliveries", ["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:DeleteItem"]
-    ON = ("shop", "--feed", "shadow", "--receiver", "deliveries", "--feed-installations", "7001,7002", "--feed-accounts", "9001", "--sign-ups", "closed")
+    ON = ("shop", "--feed", "shadow", "--receiver", "deliveries", "--feed-installations", "7001,7002", "--feed-accounts", "9001")
     OFF = ("shop", "--feed", "off", "--receiver", "deliveries")
 
     def cloud(self, version=tool.FEED_SINCE, receiver=tool.FEED_SINCE, copies=2, copy=True, **more):
@@ -2278,7 +2278,7 @@ class TheFeed(unittest.TestCase):
         self.assertEqual((code, did(cloud)), (0, ["dynamodb create-table", "dynamodb update-time-to-live", "iam put-role-policy", "iam put-role-policy", "lambda update-function-configuration",
                                                   "lambda update-function-configuration"]), said)
         self.assertEqual([flag(one, "--function-name") for one in cloud.did[-2:]], [FN, self.FUNCTION])      # the floor, and then the receiver
-        self.assertEqual(env_of(cloud), {**before, "FACTORY_FEED": "shadow", "FACTORY_GITHUB_FEED": "dynamodb://" + self.TABLE, "FACTORY_SIGN_UPS": "closed"})
+        self.assertEqual(env_of(cloud), {**before, "FACTORY_FEED": "shadow", "FACTORY_GITHUB_FEED": "dynamodb://" + self.TABLE, "FACTORY_FEED_ACCOUNTS": "9001"})
         self.assertEqual(env_of(cloud, self.FUNCTION), {**theirs, "FACTORY_FEED": "shadow", "FACTORY_GITHUB_FEED": "dynamodb://" + self.TABLE, "FACTORY_FEED_INSTALLATIONS": "7001,7002", "FACTORY_FEED_ACCOUNTS": "9001"})
         for role in (FN + "-lambda", "deliveries-role"):
             self.assertEqual(cloud.roles[role]["inline"][tool.FEED_LEAVE]["Statement"], [{"Effect": "Allow", "Action": self.LEAVE, "Resource": f"arn:aws:dynamodb:{REGION}:{ACCOUNT}:table/{self.TABLE}"}])
@@ -2306,11 +2306,11 @@ class TheFeed(unittest.TestCase):
         on = self.ON
         swapped = lambda name, value: tuple(value if on[max(0, n - 1)] == name else one for n, one in enumerate(on))      # noqa: E731
         for cloud, argv, words in ((self.cloud(copies=None), on, "--reserved-concurrent-executions 2"), (self.cloud(copies=5), on, "held to 5 copies"), (self.cloud(receiver="0.155.0"), on, "aws lambda update-function-code --function-name deliveries"),
-                                   (self.cloud(version="0.155.0"), on, f"that came with {tool.FEED_SINCE}"), (self.cloud(copy=False), on, "keeps no stored copy"), (self.cloud(SOMETHING="x-value"), on, "(SOMETHING)"),
+                                   (self.cloud(version="0.155.0"), on, f"that came with {tool.FEED_SINCE}"), (self.cloud(version="0.159.0"), on, "takes no list of the feed's accounts"), (self.cloud(copy=False), on, "keeps no stored copy"), (self.cloud(SOMETHING="x-value"), on, "(SOMETHING)"),
                                    (self.cloud(FACTORY_HOSTED="https://other.example"), on, "is not the function"), (self.cloud(FACTORY_GITHUB_NEWS="dynamodb://other"), on, "is not the function"),
                                    (self.cloud(), swapped("--receiver", "nobody"), "There is no function nobody"), (self.cloud(), swapped("--receiver", FN), "is not the function"),
                                    (self.cloud(), on[:3], "goes with --receiver"), (self.cloud(), on[:5], "goes with --feed-installations"), (self.cloud(), swapped("--feed-accounts", "all"), "GitHub's numbers"),
-                                   (self.cloud(), swapped("--feed-installations", ""), "GitHub's numbers"), (self.cloud(), on[:-2], "--sign-ups closed"), (self.cloud(), (*self.OFF, "--sign-ups", "closed"), "without them"),
+                                   (self.cloud(), swapped("--feed-installations", ""), "GitHub's numbers"), (self.cloud(), on[:-2], "goes with --feed-installations"), (self.cloud(), (*on[:5], *on[7:]), "goes with --feed-installations"), (self.cloud(), (*self.OFF, "--feed-accounts", "9001"), "without them"),
                                    (self.cloud(), ("--all", *on[1:]), "never for --all")):
             code, said = run(cloud, "update", *argv)
             self.assertEqual((code, cloud.did), (2, []), (argv, said))
@@ -2318,6 +2318,26 @@ class TheFeed(unittest.TestCase):
             self.assertNotIn("x-value", said)
         self.assertNotIn(tool.FEED_LEAVE, tool.LEAVES)
         self.assertRaises(SystemExit, run, self.cloud(), "update", *swapped("--feed", "on"))
+
+    def test_the_lists_are_changed_and_a_floor_is_never_left_unable_to_start(self):
+        cloud = self.cloud(receiver="0.159.0")           # (the receiver has been list-bound since then)
+        cloud.images.add("0.159.0-lambda")
+        self.assertEqual(run(cloud, "update", *self.ON)[0], 0)
+        code, said = run(cloud, "update", *self.ON[:-1], "9002,9003")
+        self.assertEqual((code, env_of(cloud)["FACTORY_FEED_ACCOUNTS"], env_of(cloud, self.FUNCTION)["FACTORY_FEED_ACCOUNTS"]), (0, "9002,9003", "9002,9003"), said)
+        self.assertIn("the 2 accounts listed alone", said)
+        self.assertNotIn("9002", said)
+        since = len(cloud.did)
+        code, said = run(cloud, "update", "shop", "--version", "0.159.0")
+        self.assertEqual((code, did(cloud, since)), (2, []), said)
+        self.assertIn("takes no list of its accounts", said)
+        env_of(cloud).update({"FACTORY_SIGN_UPS": "closed"})      # as 0.159.0 left one
+        del env_of(cloud)["FACTORY_FEED_ACCOUNTS"]
+        code, said = run(cloud, "update", "shop", "--decide", "on")
+        self.assertEqual((code, did(cloud, since)), (2, []), said)
+        self.assertIn("has no list of its accounts", said)
+        self.assertEqual(run(cloud, "update", *self.ON)[0], 0)
+        self.assertEqual((env_of(cloud).get("FACTORY_SIGN_UPS"), env_of(cloud)["FACTORY_FEED_ACCOUNTS"]), (None, "9001"))
 
     def test_the_two_know_the_same_settings(self):
         text = (ROOT / "factory" / "github_events.py").read_text(encoding="utf-8")
@@ -2328,7 +2348,7 @@ class TheFeed(unittest.TestCase):
         run(cloud, "update", *self.ON)
         code, said = run(cloud, "update", "shop", "--projects", "list", "--repo", "example/shop")
         self.assertEqual(code, 0, said)
-        self.assertFalse({"FACTORY_FEED", "FACTORY_GITHUB_FEED", "FACTORY_SIGN_UPS", "FACTORY_COPY"} & set(env_of(cloud)))
+        self.assertFalse({"FACTORY_FEED", "FACTORY_GITHUB_FEED", "FACTORY_FEED_ACCOUNTS", "FACTORY_COPY"} & set(env_of(cloud)))
         self.assertNotIn(tool.FEED_LEAVE, cloud.roles[FN + "-lambda"]["inline"])
         for words in ("STILL KEEPS THEM", f"delete-table --table-name {self.TABLE}", "delete-table --table-name factory-floor-shop-copy", "twelve months"):
             self.assertIn(words, said)
@@ -2338,7 +2358,7 @@ class TheFeed(unittest.TestCase):
         self.assertEqual(code, 0, said)
         for words in (f"delete-table --table-name {self.TABLE}", "delete-table --table-name factory-floor-shop-copy", "twelve months"):
             self.assertIn(words, said)
-        self.assertNotIn("14 days, or", said)            # with the feed on, a copy has its twelve months
+        self.assertIn(tool.COPY_LASTS, said)
 
 
 class AskingForRoles(unittest.TestCase):

@@ -8,8 +8,8 @@ import re
 
 from . import cost, hoppers, merger, release, review_gate, sinks, status, watch
 
-ALONE = 14                       # days a stored copy is kept after it was last written, on a floor with no feed: nothing else removes one there
-DAYS = 365                       # THE CEILING where the feed is on (only a floor nobody can sign up to: app.build), for the feed and the stored copy: kept
+ALONE = 14                       # days a stored copy is kept after it was last written: nothing removes one by itself, and anybody's project may be on a floor
+DAYS = 365                       # THE CEILING for the feed, and for the stored copy of a project whose account is on the feed's list (feed.Feed.keeps), and no other: kept
                                  # while the factory is connected, and gone twelve months after somebody let in last looked, so that a
                                  # "disconnected" message that was lost leaves nothing for ever
 TITLE = 256

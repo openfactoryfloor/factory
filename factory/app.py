@@ -660,6 +660,7 @@ class Projects:
         # held beside the access answer, and the record's rules are applied to it every time the door asks
         # (`_still_let_in`), and its `decide` every time deciding is (`_decides`). None on the fixed list.
         self.entry_of, self.repository = entry_of, None
+        self.owner = None            # GitHub's number for the account the repository is in, said with `repository`
         self.pages = {}              # project: the Request page's way for this person (intake.Page), made when first used
         self.versioned = {}          # (0.145.0) project: (when, the last "has it changed?" answer), for VERSION_EVERY
 
@@ -1072,6 +1073,7 @@ class Projects:
             could = standing in ("admin", "write") and not archived
             if self.entry_of is not None:                # (a listed floor: what its record's rules are applied to, `_still_let_in`)
                 self.repository = (said.get("id") if isinstance(said, dict) else None, served.public(said))
+                self.owner = (said.get("owner") or {}).get("id") if isinstance(said, dict) and isinstance(said.get("owner"), dict) else None
             return {"project": project, "standing": standing, "archived": archived, "could_decide": could, "merge_kind": decide.merge_kind(said),
                     "deciding": self.deciding, "may": [LOOK, DECIDE] if could and self.deciding else [LOOK]}
         me = self.login() or {}      # asked outside the lock: a slow answer must not hold up drawing the building
@@ -4038,6 +4040,8 @@ def build(argv: list[str] | None = None, sharing: dict | None = None, proxied: b
                         "GitHub's deliveries say is kept (docs/SERVERLESS.md; FACTORY_GITHUB_FEED)")
     parser.add_argument("--feed", metavar="off|shadow", default=os.environ.get("FACTORY_FEED") or "off", help="with --copy: `shadow` compares what GitHub's deliveries say with "
                         "what GitHub answers, and writes the count of differences to the log. Nothing is shown from it (default: off; FACTORY_FEED)")
+    parser.add_argument("--feed-accounts", metavar="N,N", default=os.environ.get("FACTORY_FEED_ACCOUNTS", ""), help="with --feed: the GitHub accounts it is for, by number: the list the function that "
+                        "takes the deliveries keeps by. Only their projects have a feed, and a stored copy kept twelve months; every other has neither (FACTORY_FEED_ACCOUNTS)")
     parser.add_argument("--check-often", action="store_true", default=os.environ.get("FACTORY_CHECK_OFTEN", "") == "1", help="with --github-news: let an open page ask this server "
                         "every second or few whether its project has changed, in place of every half minute")
     parser.add_argument("--roles", metavar="FUNCTION", default=os.environ.get("FACTORY_ROLES", ""), help="with --projects store: the account service's function that "
@@ -4193,8 +4197,8 @@ def build(argv: list[str] | None = None, sharing: dict | None = None, proxied: b
         except ValueError:
             print("--copy (or FACTORY_COPY) takes dynamodb://TABLE, in the region AWS_REGION says. Nothing was started.", file=sys.stderr)
             return 2
-    # The feed (feed.py): only compared with GitHub so far (`shadow`), and only where nobody can sign up, as the receiver's
-    # lists are to hold the owner's own accounts. This server cannot see the account service: whoever runs it says so.
+    # The feed (feed.py): only compared with GitHub so far (`shadow`), and only for the accounts on the list the
+    # receiver keeps by. Anybody's project may be on the same floor: another account's has no feed, and its copy no longer life.
     if args.feed not in ("off", "shadow"):
         print("--feed (or FACTORY_FEED) is off or shadow. (`on`, showing what GitHub's deliveries say, is not there yet.) Nothing was started.", file=sys.stderr)
         return 2
@@ -4202,12 +4206,13 @@ def build(argv: list[str] | None = None, sharing: dict | None = None, proxied: b
         if copies is None or not args.github_feed:
             print("--feed (or FACTORY_FEED) goes with --copy and --github-feed (FACTORY_GITHUB_FEED): it is held against the stored copy. Nothing was started.", file=sys.stderr)
             return 2
-        if os.environ.get("FACTORY_SIGN_UPS") != "closed":
-            print("--feed (or FACTORY_FEED) is only for a floor that nobody can sign up to by themselves: say so with FACTORY_SIGN_UPS=closed. Nothing was started.", file=sys.stderr)
+        accounts = served.numbers(args.feed_accounts)
+        if not accounts:
+            print("--feed (or FACTORY_FEED) goes with --feed-accounts (FACTORY_FEED_ACCOUNTS): GitHub's numbers for the accounts it is for, with commas between. Nothing was started.", file=sys.stderr)
             return 2
         from . import feed                               # noqa: PLC0415  loaded only by a server that takes the feed
         try:
-            copies.feed = feed.Feed(shared_store.named(args.github_feed, os.environ, space=site.host))
+            copies.feed = feed.Feed(shared_store.named(args.github_feed, os.environ, space=site.host), accounts=accounts)
         except ValueError:
             print("--github-feed (or FACTORY_GITHUB_FEED) takes dynamodb://TABLE, in the region AWS_REGION says. Nothing was started.", file=sys.stderr)
             return 2

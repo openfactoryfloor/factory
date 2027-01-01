@@ -265,15 +265,16 @@ SLUG_RULE = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")      # the very pattern of f
 AUTO_SINCE = "0.103.0"                           # the first version that has it (an older one does not look at the setting, and shows the button)
 
 # THE BUILDER COMMITS A FLOOR TRUSTS (`--builder-commits`: docs/REQUESTS.md, "What the page needs of the project"). The
-# Request page sends only where a project's builder is pinned at one of them; a floor on Lambda has no copy of Open
-# Factory Floor of its own to ask, so without them it sends from no project at all. They are kept in the floor's own
+# Request page sends only where a project's builder is at a version it knows. From 0.160.34 the floor's image holds every
+# released one up to its own (aws_floor.image puts them there), so a floor needs none of these: they are an extra, for
+# a commit that is not on the main line, or an older floor. They are kept in the floor's own
 # table (0.160.28): there is a new one with nearly every release, and a function's settings may hold 4 KB in all. The
 # setting they were in before is taken away once they are in the table.
 COMMITS_ITEM, COMMITS_SINCE = "settings/builder-commits", "0.160.28"      # factory/intake.py's COMMITS_ITEM (a test keeps the two in step), and the first version that reads it
 BUILDERS = "FACTORY_BUILDER_COMMITS"
 COMMIT = re.compile(r"[0-9a-f]{40}")
 BUILDERS_WORDS = ("--builder-commits takes the full commit ids of the builder versions the floor's Request page may trust (v0.127.0 or later): each 40 characters of 0-9 and "
-                  "a-f, in small letters, separated by commas or spaces, such as 0123…(40 characters),4567…(40 characters). `--builder-commits none` has it trust none.")
+                  "a-f, in small letters, separated by commas or spaces, such as 0123…(40 characters),4567…(40 characters). `--builder-commits none` takes these away.")
 
 
 def builders_fit(given: str) -> str | None:
@@ -2638,7 +2639,7 @@ def main(argv: list[str] | None = None, aws: Aws | None = None) -> int:
     new.add_argument("--sign-in-auto", choices=("on", "off"), default="off", help="with --secret: `on` begins the one-click sign-in by itself when a person arrives with no "
                      "sign-in, in place of showing the button (default off). Needs version " + AUTO_SINCE + " or later (docs/APP.md)")
     new.add_argument("--builder-commits", metavar="COMMITS", help="the full commit ids of the builder versions (v0.127.0 or later) the floor's Request page may trust, "
-                     "separated by commas or spaces. Without it the page sends from no project (docs/REQUESTS.md)")
+                     "separated by commas or spaces, besides those its image holds. Not needed from 0.160.34 (docs/REQUESTS.md)")
     new.add_argument("--copies", type=int, default=COPIES, help=f"how many copies may run at once (default {COPIES})")
     new.add_argument("--memory", type=int, default=MEMORY, help=f"MB of memory for each copy (default {MEMORY})")
     new.add_argument("--timeout", type=int, default=TIMEOUT, help=f"seconds one run may take, a reading of GitHub among them (default {TIMEOUT})")
@@ -2670,7 +2671,7 @@ def main(argv: list[str] | None = None, aws: Aws | None = None) -> int:
     up.add_argument("--sign-in-auto", choices=("on", "off"), help="on a floor that signs people in with one click: `on` begins that sign-in by itself when a person arrives with "
                     "no sign-in; `off` shows the button again. Needs version " + AUTO_SINCE + " or later")
     up.add_argument("--builder-commits", metavar="COMMITS", help="the full commit ids of the builder versions (v0.127.0 or later) the floor's Request page may trust, "
-                    "separated by commas or spaces; or `none` to take the setting away. Left out, the floor keeps what it has")
+                    "separated by commas or spaces; or `none` to take these away. Not needed from 0.160.34: its image holds the released ones. Left out, the floor keeps what it has")
     slugs = up.add_mutually_exclusive_group()
     slugs.add_argument("--app-slug", metavar="SLUG", help="for floors named: the GitHub App's slug, for \"Connect another organisation\" (GitHub's own page to install it); "
                        "an empty value takes it away")
@@ -2790,7 +2791,7 @@ def main(argv: list[str] | None = None, aws: Aws | None = None) -> int:
         stored = args.projects == STORED
         builders = builders_fit(args.builder_commits) if args.builder_commits is not None else None
         if args.builder_commits is not None and builders is None:
-            raise Stop(BUILDERS_WORDS.replace(" `--builder-commits none` has it trust none.", "") + " Nothing was made.")
+            raise Stop(BUILDERS_WORDS.replace(" `--builder-commits none` takes these away.", "") + " Nothing was made.")
         if bool(args.repo) == stored:
             raise Stop("Give the projects the floor serves with --repo OWNER/REPO, or --projects store for a floor that serves the projects kept as records in its store "
                        "(added and removed while it runs): one of the two, not both. Nothing was made.")

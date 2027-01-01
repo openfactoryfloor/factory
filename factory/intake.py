@@ -1240,6 +1240,10 @@ COMMITS_ITEM, COMMITS_SECONDS = "settings/builder-commits", 300
 BUILDER_USES = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/\.github/workflows/builder(?:-with-pass|-with-identity)?\.yml@([0-9a-f]{40})")
 COMMIT = re.compile(r"[0-9a-f]{40}")
 CHECKOUT = pathlib.Path(__file__).resolve().parent.parent    # the floor's own copy of Open Factory Floor
+# (0.160.34) In a hosted floor's image: the commits of Open Factory Floor's main line up to the version the image holds,
+# newest first, one a line, as git told whoever built it. Each version released is one of them, so nobody has to tell
+# the floor about a new one. Nothing else makes this file: a checkout has none, and asks git.
+MAIN_LINE = pathlib.Path(__file__).resolve().parent / "main_line.txt"
 PAGE_ARCHIVED = "This project is archived on GitHub: it takes no requests."
 
 
@@ -1381,6 +1385,20 @@ class Page(Door):
             return None
         return set(said) if all(isinstance(c, str) and COMMIT.fullmatch(c) for c in said) else set()
 
+    @staticmethod
+    def main_line(path: pathlib.Path | None = None) -> dict[str, bool]:
+        """The main line in this floor's image (MAIN_LINE): each commit, and whether it is v0.127.0 (FIRST_SAFE) or later.
+        Empty, so that nothing is taken as new enough from it, where there is no such file, where anything in it is not
+        a full commit id, or where v0.127.0 is not in it."""
+        try:
+            line = (path or MAIN_LINE).read_text(encoding="utf-8").split()
+        except (OSError, ValueError):
+            return {}
+        if FIRST_SAFE not in line or not all(COMMIT.fullmatch(c) for c in line):
+            return {}
+        last = line.index(FIRST_SAFE)
+        return {c: at <= last for at, c in enumerate(line)}
+
     def _kept_commits(self) -> list | None:
         """The list in the floor's table, read at most every COMMITS_SECONDS; None where there is no table or no list. A
         table that cannot be read just now gives what it last gave."""
@@ -1413,12 +1431,16 @@ class Page(Door):
 
     def refusal(self, text: str | None) -> str:
         """"" where the builder this workflow file calls takes requests from the page safely; otherwise the one line the
-        page says. By its pinned commits only: each must be in the set the floor is told (FACTORY_BUILDER_COMMITS);
-        without one, each must have v0.127.0 in its history in this floor's own copy. Anything not known is no."""
+        page says. By its pinned commits only: each must be on the main line this floor's image holds, at v0.127.0 or
+        later, or in the set the floor is told besides (FACTORY_BUILDER_COMMITS); with neither, each must have v0.127.0
+        in its history in this floor's own copy. Anything not known is no."""
         pins = self.pinned(text)
         if not pins:
             return OUTDATED
-        trusted = self.trusted()
+        trusted, line = self.trusted(), self.main_line()
+        if line:                                         # (a commit it does not hold is newer than this floor, or no release of ours)
+            left = [p for p in pins if not line.get(p) and p not in (trusted or ())]
+            return "" if not left else OUTDATED if all(p in line for p in left) else OUTDATED_OR_UNKNOWN
         if trusted is not None:
             return "" if all(p in trusted for p in pins) else OUTDATED
         said = [self._in_own_copy(p) for p in pins]

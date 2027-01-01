@@ -1930,6 +1930,51 @@ class Images(unittest.TestCase):
         self.assertIn("factory/__init__.py", packed)
 
 
+class TheMainLineInTheImage(unittest.TestCase):
+    """0.160.34: `image` hands the build the commits of the main line, so a floor knows the builder's versions by itself."""
+
+    def build(self, line, shallow="false", code=0, file="hosting/Dockerfile"):
+        import os
+        os.environ["AWS_REGION"] = REGION
+        cloud, ran = Cloud(images=()), []
+
+        class Ran:
+            def __init__(self, out="", returncode=0):
+                self.stdout, self.returncode, self.stderr = out, returncode, ""
+
+        def local(argv, **kw):
+            ran.append(argv)
+            if argv[:2] == ["docker", "push"]:
+                cloud.images.add("1.2.3")
+            return {("git", "show"): Ran('__version__ = "1.2.3"\n'), ("git", "tag"): Ran("v1.2.3\n"), ("git", "archive"): Ran(b"TAR"),
+                    ("git", "rev-parse"): Ran(shallow + "\n" if "--is-shallow-repository" in argv else "/somewhere/factory\n"),
+                    ("git", "rev-list"): Ran(line, code)}.get(tuple(argv[:2]), Ran())
+        floor.image(floor.Aws(run=cloud, say=lambda text: None, sleep=lambda s: None), "1.2.3", run=local, file=file)
+        return next(argv for argv in ran if argv[:3] == ["docker", "buildx", "build"]), ran
+
+    def test_the_build_is_handed_it(self):
+        built, ran = self.build("a" * 40 + "\n" + "b" * 40 + "\n")
+        self.assertEqual(built[built.index("--build-arg") + 1], "MAIN_LINE=" + "a" * 40 + " " + "b" * 40)
+        self.assertIn(["git", "rev-list", "--first-parent", "HEAD"], ran)
+        self.assertEqual(built[-1], "-")
+
+    def test_a_checkout_without_the_whole_history_builds_nothing(self):
+        for given in ({"shallow": "true"}, {"code": 128}):
+            with self.assertRaises(floor.Stop) as stopped:
+                self.build("a" * 40, **given)
+            self.assertIn("git fetch --unshallow", str(stopped.exception))
+
+    def test_both_images_write_it_where_the_floor_reads_it(self):
+        from factory import intake
+        top = pathlib.Path(floor.__file__).resolve().parent.parent
+        self.assertEqual(intake.MAIN_LINE, top / "factory" / "main_line.txt")
+        self.assertFalse(intake.MAIN_LINE.exists())                                  # never kept in git: a checkout asks git itself
+        for name in ("Dockerfile", "lambda.Dockerfile"):
+            text = (top / "hosting" / name).read_text()
+            self.assertRegex(text, r"""(?m)^ARG MAIN_LINE=""\nRUN printf '%s\\n' \$MAIN_LINE > "?(\$\{LAMBDA_TASK_ROOT\}/)?factory/main_line\.txt"?$""")
+            self.assertLess(text.index("COPY factory "), text.index("RUN printf"))      # written over anything of that name
+
+
 class TheSecretGivenByMistake(unittest.TestCase):
     def test_something_shaped_like_a_secret_is_not_sent_to_aws_and_not_said_back(self):
         import os

@@ -331,7 +331,7 @@ def _labels(thing: dict) -> list[str]:
 
 
 JUST_NOW = "Something has just happened to that change on GitHub, so nothing was sent. Try again in a moment."
-FINDINGS_HOLD = 600              # seconds that findings the gate has said nothing of hold a merge up: anybody may write a comment of that shape
+FINDINGS_HOLD = 600              # seconds that findings from somebody the gate does not count hold a merge up: anybody may write a comment of that shape
 
 
 def _now() -> float:
@@ -339,17 +339,41 @@ def _now() -> float:
     return time.time()
 
 
-def _holds(comment: dict, said: str, now: float) -> bool:
-    """Do these findings hold a merge up, which the gate's word of this time (`said`) may not have taken in? By the later of when they were
-    written and edited. In the gate's very second: yes, as it cannot be told which was first. From ten minutes on: no, the gate has had its
-    time, and its word stands. Dated later than now, or not to be read as a time: yes."""
-    written = max(comment.get("created_at") or "", comment.get("updated_at") or "")
-    if written < said:
-        return False
+def _written(comment: dict) -> str:
+    return max(comment.get("created_at") or "", comment.get("updated_at") or "")
+
+
+def _young(comment: dict, now: float) -> bool:
+    """Was this written, or edited, less than FINDINGS_HOLD ago? Dated later than now, or not to be read as a time: yes."""
+    written = _written(comment)
     try:
         return now - datetime.datetime.fromisoformat(written.replace("Z", "+00:00")).timestamp() < FINDINGS_HOLD
     except (ValueError, TypeError):
         return True
+
+
+class _Answered:
+    """`gh`, for review_gate.trust_writers: an answer that does not say what somebody may do is no answer, and is never read as "may not"."""
+
+    def __init__(self, gh):
+        self.gh = gh
+
+    def get(self, path: str) -> dict:
+        answer = self.gh.get(path)
+        if not (isinstance(answer, dict) and isinstance(answer.get("permission"), str)):
+            raise ValueError("GitHub's answer does not say what that account may do")
+        return answer
+
+
+def _hold(gh, cfg: dict, findings: list[dict], now: float) -> bool:
+    """Do these findings, which the gate's last word may not have taken in, hold a merge up? For ten minutes, whoever wrote them. After
+    that, only if the gate would count one of them, by its own rule (review_gate.trust_writers): the owner's, a writer's (a person's
+    "Send back" is theirs), the automatic reviewer's (by its account: a floor has no key to check its proof with). Those hold until the
+    gate has spoken, however long its run takes. GitHub is asked only then, once for each account. When it cannot be, this raises, and nothing is sent."""
+    if any(_young(c, now) for c in findings):
+        return True
+    counted = review_gate.trust_writers(_Answered(gh), findings, (cfg.get("review") or {}).get("automatic"), lambda c: True)
+    return any(c.get("author_association") in (*review_gate.TRUSTED_ASSOCIATIONS, review_gate.AUTOMATIC) for c in counted)
 
 
 def newest_now(gh, cfg: dict, pr: dict, recorded: str | None = None) -> list[dict]:
@@ -357,7 +381,7 @@ def newest_now(gh, cfg: dict, pr: dict, recorded: str | None = None) -> list[dic
     (events.head_review_events). For a merge: one page each of its comments and that commit's statuses, and its tests.
     Refused, to be pressed again, while they do not go together: something came of it within this second; the review gate is
     working it out; or its records are no longer what the gate read when it said the version passed. (A record taken away, edited or
-    added makes the gate run again, which takes it seconds to a minute. Findings hold it up for FINDINGS_HOLD at most: `_holds`.)"""
+    added makes the gate run again, which takes it seconds to a minute. Findings it has not taken in hold the merge up: `_hold`.)"""
     from . import events
     now = _now()
     number, head, late = pr["number"], ((pr.get("head") or {}).get("sha") or "").lower(), []
@@ -367,8 +391,9 @@ def newest_now(gh, cfg: dict, pr: dict, recorded: str | None = None) -> list[dic
     code, about = events.decision(said.get("state") or "", said.get("description"))[1], events.shared_with(said.get("description"))[0]
     records = [(c, marker[1]) for c, marker in ((c, review_gate.parse_marker(c.get("body"))) for c in comments) if marker and marker[0] == head]
     gone = code in ("review.pass", "review.pass_unattended") and about in (None, number) and not any(verdict == review_gate.PASS for _, verdict in records)
-    since = said.get("state") == "success" and any(verdict == review_gate.FINDINGS and _holds(c, said.get("created_at") or "", now) for c, verdict in records)
-    if late or code == "review.judging" or gone or since:
+    # (In the gate's very second too: it cannot be told which was first.)
+    since = [c for c, verdict in records if verdict == review_gate.FINDINGS and _written(c) >= (said.get("created_at") or "")] if said.get("state") == "success" else []
+    if late or code == "review.judging" or gone or _hold(gh, cfg, since, now):
         raise Refused(JUST_NOW)
     return own
 

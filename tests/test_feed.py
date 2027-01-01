@@ -810,7 +810,7 @@ class AtTheDoor(unittest.TestCase):
         """[M7] So that a person can find it on the App's page. In no other line, and of no other shape."""
         floor = Receiver()
         floor.comes(*change(self.busy, 104))
-        self.assertRegex(floor.said[0], rf"^feed: change: kept \(1 rows, \d numbers\) {ev.guid(1)}$")
+        self.assertRegex(floor.said[0], rf"^feed: change: kept, begun afresh \(1 rows, \d numbers\) {ev.guid(1)}$")
         self.assertEqual(floor.said[1:], [github_events.KEPT])
         with mock.patch.object(floor.fed, "get", side_effect=store.Unreachable(SECRET)):
             floor.comes(*change(self.busy, 104))
@@ -827,6 +827,26 @@ class AtTheDoor(unittest.TestCase):
         self.assertEqual([feed.Taking.named(one) for one in (whole, whole.upper())], [" " + whole] * 2)
         for wrong in (None, 5, "", SECRET, whole[:-1], whole + "0", whole + "\n", " " + whole, whole.replace("-", ""), whole.replace("a", "g"), whole.replace("0", "\u0660"), f"{whole} {whole}", whole.replace("4567-89ab", "456789-ab")):
             self.assertEqual(feed.Taking.named(wrong), "", wrong)
+
+    def test_the_line_says_when_nothing_of_the_project_was_there_before(self):
+        """[M10] And then, and only then or past a share, the floor's line says that something may be missing."""
+        floor, key = Receiver(), feed.key(ev.NUMBER)
+        word = lambda: next(line for line in reversed(floor.said) if line.startswith("feed: ")).split(": ")[2].split(" (")[0]      # noqa: E731
+        missed = lambda: floor.fed.get(key).value["missed"]      # noqa: E731
+        steps = [("the first", lambda: None, feed.AFRESH), ("the next", lambda: None, feed.KEPT), ("the item is gone", lambda: floor.fed.delete(key), feed.AFRESH), ("the next again", lambda: None, feed.KEPT),
+                 ("another name", lambda: floor.fed.put(key, {**floor.fed.get(key).value, "of": ["example/other", False]}), feed.AFRESH),
+                 ("other people see it", lambda: floor.fed.put(key, {**floor.fed.get(key).value, "of": [ev.SHOP, True]}), feed.AFRESH), ("it cannot be read", lambda: floor.fed.put(key, {"of": 5}), feed.AFRESH)]
+        for name, happens, said in steps:
+            with self.subTest(name):
+                happens()
+                if said == feed.KEPT:                    # (as a reading leaves it, which has taken out what it compared)
+                    floor.fed.put(key, {**floor.fed.get(key).value, "missed": None})
+                self.assertEqual(floor.comes(*change(self.busy, 104)), 202)
+                self.assertEqual((word(), missed() is not None), (said, said == feed.AFRESH))
+                self.assertRegex(next(line for line in reversed(floor.said) if line.startswith("feed: ")), r" [0-9a-f-]{36}$")
+        with mock.patch.object(feed, "A_MINUTE", 1):     # past a share: that word, and no other, says why
+            floor.comes(*change(self.busy, 104))
+            self.assertEqual((word(), missed() is not None), (feed.MINUTE, True))
 
     def test_when_the_app_or_the_repository_is_taken_away_it_all_goes_at_once(self):
         """[R1] [R4] By the receiver itself, with the feed on or off."""
@@ -1826,6 +1846,26 @@ class AddedUp(unittest.TestCase):
         self.assertEqual((found["lines"], found["old"], found["not read"], found["told"]["change"]), (1, 1, 0, 2))
         self.assertIn("lines of before 0.160.0, left out: 1 ", count.words(found))
         self.assertEqual(count.total([old.replace("better 2.", "better 2; saw old 1.")])["not read"], 1)      # (none was ever written so)
+
+    def test_what_may_explain_a_missed_is_put_beside_it_and_explains_nothing_by_itself(self):
+        """[M10]"""
+        count, guid = self.script(), "0123abcd-4567-89ab-cdef-0123456789ab"
+        self.assertEqual(count.CAUSES, (feed.AFRESH, feed.MINUTE, feed.HOUR, feed.FULL))
+        floors = lambda at, missed, project=1: f"2026-03-10T08:{at} Feed of {project}, part: told 1 (request 1), rows 1, missed {missed}; same 0, asked 0, later 0, behind 0, untold 0, different 0; better 0."      # noqa: E731
+        afresh = lambda at: f"2026-03-10T08:{at} feed: request: kept, begun afresh (1 rows, 0 numbers) {guid}"      # noqa: E731
+        share = "2026-03-10T08:09:30 feed: suite: past the minute's share"
+        given = [floors("05:00", 0), floors("10:00", 1), floors("20:00", 1), floors("10:00", 1, 2), afresh("03:59"), afresh("04:01"), afresh("09:00"), share, afresh("10:01"), "2026-03-10T08:09:10 feed: request: kept (1 rows, 0 numbers) " + guid,
+                 "2026-03-10T08:09:11 feed: push: nobody has looked", afresh("09:12") + " " + SECRET, "2026-03-10T08:09:13 x " + afresh("09:13")[20:], "2026-13-40T08:09:14 " + afresh("09:14")[20:]]
+        early, late = [afresh("03:59"), afresh("04:01")], [afresh("09:00"), share]
+        self.assertEqual(count.missed(given), [("1", "2026-03-10T08:10:00", [early[1], *late]), ("1", "2026-03-10T08:20:00", [*late, afresh("10:01")]), ("2", "2026-03-10T08:10:00", [*early, *late])])      # (to each: what came since a minute before the one before it)
+        self.assertEqual(count.missed(given, since="2026-03-10T08:15"), [("1", "2026-03-10T08:20:00", [*late, afresh("10:01")])])
+        self.assertEqual(count.total(given)["not read"], 0)
+        said = self.counted("\n".join(given))
+        self.assertIn(f"  project 1: 2026-03-10T08:20:00\n    {late[0]}\n    {late[1]}\n    {afresh('10:01')}\n", said)
+        self.assertRegex(said, r" doubts=3 explained=0 ")      # it is a person who explains
+        self.assertNotIn(SECRET, said)
+        self.assertIn("  project 1: 2026-03-10T08:10:00: nothing", self.counted(floors("10:00", 1)))
+        self.assertNotIn("what may explain", self.counted(floors("10:00", 0)))
 
     def test_long_lines_are_read_at_once(self):
         count, began = self.script(), time.monotonic()

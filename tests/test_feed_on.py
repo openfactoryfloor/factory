@@ -596,7 +596,7 @@ class InSeconds(unittest.TestCase):
                                    "repository": {"id": seconds.SHOP_ID, "full_name": seconds.SHOP, "private": False, "visibility": "public", "owner": {"login": "x", "id": tf.ACCOUNT}, "default_branch": "main"}}, seconds.SHOP_ID, floor.wall[0])
         with mock.patch.object(shared.Projects, "_show_first", shown):
             took = floor.until(closes, lambda: not floor.shows(12), 12)
-        self.assertEqual(log, ["feed: request: kept (1 rows, 0 numbers)"])
+        self.assertEqual(log, ["feed: request: kept, begun afresh (1 rows, 0 numbers)"])
         self.assertEqual(len(first), 1)
         if seconds.SAY:
             sys.__stdout__.write(f"everybody's {first[0][0] - began:.1f} s after the change, with {first[0][1] - before} questions asked; and GitHub's own word {took:.1f} s after it\n")

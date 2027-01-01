@@ -3,6 +3,7 @@ spec: factory/0.1
 factory: openfactoryfloor
 building: openfactoryfloor/factory
 branch: main
+merge_by_itself: everything     # once reviewed and tested (docs/MERGING.md; .github/workflows/factory-merger.yml)
 
 intake:
   - station: testing

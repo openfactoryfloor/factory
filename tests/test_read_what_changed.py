@@ -9,7 +9,7 @@ import unittest
 from unittest import mock
 
 import made_up_busy as mb
-from factory import app, decide, events, kept
+from factory import app, decide, events, intake, kept, review_gate
 
 OPEN = list(range(100, 112))
 
@@ -397,20 +397,125 @@ class DecidedOnGitHubNotOnWhatIsKept(unittest.TestCase):
         self.assertEqual(floor.wire.wrote, [])                       # nothing was sent
 
     def test_merge_a_change_shown_as_passed_whose_record_was_withdrawn(self):
-        # GitHub is the lock for a merge: it is sent at the head shown, and GitHub refuses it when the project's rules
-        # are not met now (the review status no longer passes). GitHub's refusal is what the person is told.
+        # (0.160.9) Whether it still passes is asked of GitHub at the press, so nothing is sent: not every project has a rule
+        # of GitHub's that would refuse it.
         floor = self.floor()
         head = floor.busy.prs[105]["head"]["sha"]
         floor.busy.comments[105] = floor.busy.comments[105][1:]      # the record deleted, and the gate said so
         floor.busy.statuses[head].append({**floor.busy.statuses[head][-1], "id": 99, "created_at": mb.at(1), "state": "failure",
                                           "description": f"No independent review recorded for {head[:7]}"})
-        floor.wire.refuse[("PUT", "pulls/105/merge")] = 405
         self.assertEqual(self.shown(floor, 105)["stands"], "ready")  # the kept reading still says passed
+        with self.assertRaises(decide.Refused) as said:
+            self.press(floor, "merge", {"change": 105})
+        self.assertIn("has not passed everything it must", str(said.exception))
+        self.assertEqual(floor.wire.wrote, [])
+
+    def test_merge_what_githubs_own_rules_refuse(self):
+        # GitHub is still the lock: what passes is sent at the head shown, and when GitHub refuses it that is what the person is told.
+        floor = self.floor()
+        floor.wire.refuse[("PUT", "pulls/105/merge")] = 405
         with self.assertRaises(decide.Refused) as said:
             self.press(floor, "merge", {"change": 105})
         self.assertIn("GitHub refused", str(said.exception))
         self.assertEqual([w[:2] for w in floor.wire.wrote], [("PUT", "pulls/105/merge")])
-        self.assertEqual(floor.wire.wrote[0][2]["sha"], head)       # exactly the version shown, or nothing
+        self.assertEqual(floor.wire.wrote[0][2]["sha"], floor.busy.prs[105]["head"]["sha"])       # exactly the version shown, or nothing
+
+    def test_merge_a_change_that_is_not_as_the_page_showed_it(self):
+        """Another version, closed, onto another branch, or GitHub not answering: nothing is sent."""
+        for wrong in ({"head": {"sha": "d" * 40, "ref": "change-105"}}, {"state": "closed"}, {"base": {"ref": "elsewhere"}}, None):
+            floor = self.floor()
+            if wrong:
+                floor.busy.prs[105].update(wrong)
+            with self.assertRaises(decide.Refused), mock.patch.object(events, "head_review_events", side_effect=OSError("made up")) if wrong is None else contextlib.nullcontext():
+                self.press(floor, "merge", {"change": 105})
+            self.assertEqual(floor.wire.wrote, [], wrong)
+
+    def merged(self, change):
+        """(what was sent, what the person is told) of a merge of #105, after `change(the project, its version, its last status, its record)`."""
+        floor = self.floor()
+        head = floor.busy.prs[105]["head"]["sha"]
+        change(floor.busy, head, floor.busy.statuses[head], floor.busy.comments[105])
+        try:
+            self.press(floor, "merge", {"change": 105})
+            return [w[:2] for w in floor.wire.wrote], ""
+        except decide.Refused as e:
+            self.assertEqual(floor.wire.wrote, [])
+            return [], str(e)
+
+    def test_merge_another_version_that_has_itself_passed(self):
+        def pushed(busy, head, statuses, comments):
+            new = "d" * 40
+            busy.prs[105]["head"] = {"sha": new, "ref": "change-105"}
+            busy.checks[new] = busy.checks[head]
+            busy.statuses[new] = [{**statuses[-1], "id": 90, "created_at": mb.at(1), "description": f"Review record for {new[:7]} says pass"}]
+            comments.append({**comments[0], "id": 91, "created_at": mb.at(2), "updated_at": mb.at(2), "body": comments[0]["body"].replace(head, new)})
+        self.assertIn(decide.CHANGED, self.merged(pushed)[1])        # what the person looked at is what is merged, or nothing
+
+    def test_merge_what_clashes_since(self):
+        self.assertIn("clashes with what has been merged since", self.merged(lambda busy, *_: busy.prs[105].update(mergeable=False))[1])
+
+    def test_merge_while_something_is_happening_to_it(self):
+        """Within this second, or before the review gate has said again what it makes of the records: to be pressed again."""
+        soon = (app.datetime.datetime.now(app.datetime.timezone.utc) + app.datetime.timedelta(seconds=30)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        says = lambda verdict, **more: lambda busy, head, statuses, comments: comments.append({**comments[0], "id": 92, "created_at": mb.at(1), "updated_at": mb.at(1), "body": f"<!-- independent-review sha={head} verdict={verdict} -->", **more})      # noqa: E731
+
+        def edited(words, to, at=mb.at(1)):
+            return lambda busy, head, statuses, comments: comments[0].update(body=comments[0]["body"].replace(words, to), updated_at=at)
+        status = lambda **more: lambda busy, head, statuses, comments: statuses.append({**statuses[-1], "id": 99, "created_at": mb.at(1), **more})      # noqa: E731
+        for name, change in {
+                "a status of this second": status(created_at=soon, state="failure", description="Review of it has open findings"), "the gate is at work": status(state="pending", description=review_gate.JUDGING),
+                "its record deleted": lambda busy, head, statuses, comments: comments.pop(0), "its record edited into findings": edited("verdict=pass", "verdict=findings"),
+                "its record edited into none": edited("independent-review", "x"), "its record made another version's": edited("sha=cafe", "sha=beef"), "findings recorded since": says("findings"),
+                "an older record edited into findings": lambda *a: (says("pass", created_at=mb.at(97), updated_at=mb.at(97))(*a), edited("verdict=pass", "verdict=findings")(*a))}.items():
+            with self.subTest(name):
+                self.assertEqual(self.merged(change), ([], decide.JUST_NOW))
+        judged = lambda *a: (says("findings")(*a), status(created_at=mb.at(2), state="failure", description="Review of it has open findings")(*a))      # noqa: E731
+        self.assertIn("has not passed everything it must", self.merged(judged)[1])      # what the gate has said stands in its own words
+        sent = [("PUT", "pulls/105/merge")]
+        for name, change in {
+                "its record's words mended": edited("Looked at it", "Looked at it twice"), "passed once more": says("pass"), "findings of another version": says("findings", body=f"<!-- independent-review sha={'b' * 40} verdict=findings -->"),
+                "findings the gate has judged since": lambda *a: (says("findings", created_at=mb.at(99), updated_at=mb.at(99))(*a)),
+                "no review was needed, so there is no record": lambda busy, head, statuses, comments: (comments.pop(0), statuses[-1].update(description="No code changed: no independent review needed")),
+                "the record is of another change on the same commit": lambda busy, head, statuses, comments: (comments.pop(0), statuses[-1].update(description="#7 into main: " + statuses[-1]["description"]))}.items():
+            with self.subTest(name):
+                self.assertEqual(self.merged(change), (sent, ""))
+
+    def test_a_merge_asks_the_same_of_a_change_of_thirty_commits(self):
+        """Its newest version alone: four questions, and what every press asks besides."""
+        asked = {}
+        for commits in (1, 4, 30):
+            floor = Floor(mb.Busy(commits_each=commits), deciding=True)
+            floor.read()
+            floor.at[0] += 5
+            floor.wire.asked.clear()
+            self.press(floor, "merge", {"change": 105})
+            asked[commits] = kinds(floor.wire.asked)
+        about = {kind: n for kind, n in asked[30].items() if kind.startswith(("pulls", "issues", "commits"))}
+        self.assertEqual((asked[1], asked[4], sum(asked[30].values())), (asked[30], asked[30], 10))
+        self.assertEqual(sum(about.values()), 6, about)              # its change, comments, statuses and tests; then the merge, and what the note of it reads
+
+    def test_what_is_read_for_a_merge_says_of_the_newest_version_what_a_whole_reading_does(self):
+        floor = self.floor()
+        cfg, gh = floor.projects._config(mb.SHOP), kept.KeptHub(mb.SHOP, "t", kept.Store(), opener=floor.wire)
+        seen = set()
+        for n, pr in floor.busy.prs.items():
+            whole = app.status.as_open(pr, events.export(gh, cfg, [n], settle=1), mb.SHOP)
+            alone = app.status.as_open(pr, decide.newest_now(gh, cfg, pr), mb.SHOP)
+            self.assertEqual(*({k: one[k] for k in ("stands", "since", "tests", "labels", "draft")} for one in (whole, alone)), n)
+            seen.add(whole["stands"])
+        self.assertGreater(len(seen), 1)
+
+    def test_accept_on_the_request_page_reads_the_same(self):
+        """Its newest version alone, and refused while something is happening to it (intake.Page.fresh_change)."""
+        floor = Floor(mb.Busy(commits_each=30))
+        gh, page, pr = kept.KeptHub(mb.SHOP, "t", kept.Store(), opener=floor.wire), intake.Page(mb.SHOP), floor.busy.prs[105]
+        floor.wire.asked.clear()
+        self.assertEqual(page._change(gh, floor.projects, pr, True)["stands"], "ready")
+        self.assertEqual([p for p in floor.wire.asked if p.startswith(("pulls", "issues", "commits"))], [p for p in floor.wire.asked if "comments" in p or pr["head"]["sha"] in p])
+        floor.busy.comments[105].pop(0)
+        with self.assertRaisesRegex(intake.PageRefused, "Try again in a moment"):
+            page._change(gh, floor.projects, pr, True)
+        self.assertEqual(page._change(gh, floor.projects, pr)["stands"], "ready")      # (to send it back or to show it: as before)
 
     def test_send_back_a_change_that_has_a_newer_version_holds_only_the_version_shown(self):
         floor = self.floor()

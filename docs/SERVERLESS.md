@@ -1224,7 +1224,7 @@ aws logs tail /aws/lambda/factory-floor-NAME --since 7d --format short --filter-
 5. **Nothing is left over.** That one thing accounts for every `different` and `better` in the line.
 6. **There are few.** Three such lines in a proof at most, and never two of one project in a day.
 
-One that fails any of these is a fault until its cause is found. A line explained so does not start the counts again. **The receiver does not write a delivery's id in its log yet, so no line can be explained this way until it does.**
+One that fails any of these is a fault until its cause is found. A line explained so does not start the counts again.
 
 GitHub's list is under "Advanced" in the App's settings. A person reads it there, the same day, and presses nothing; no program reads it. **This is a stopgap, for the owner's own floor only.** Before the feed is `on` for anybody else's project, the line itself must tell a late delivery from a fault.
 

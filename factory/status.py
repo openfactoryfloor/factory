@@ -348,7 +348,7 @@ def gather(gh, cfg: dict, days: int = 7, now: datetime.datetime | None = None, c
 def rules_of(raw) -> str:
     """A factory file's fingerprint: the same for the same rules, in whatever order they are written. A key may be
     something other than words, and is made words first, as such keys cannot be put in order beside words: YAML 1.1
-    reads the key `on` (an extension's `on: intake`, as examples/factory.yml has it) as true."""
+    reads the key `on` (an extension's `on: intake`, as examples/factory.yml had it until 0.160.12) as true."""
     def worded(found):
         if isinstance(found, dict):
             return {k if isinstance(k, str) else str(k): worded(v) for k, v in found.items()}

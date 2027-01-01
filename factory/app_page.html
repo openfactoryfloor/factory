@@ -3898,7 +3898,7 @@ let roomKept = null;
 // (0.160.23) A project this page opens at is asked for whole, at once, in one answer; the list of projects comes behind it.
 function openAtOnce() {
   const wanted = setupNamed() ? "" : named() || recall();
-  // (0.160.35) Opened at its Requests: they are asked for beside it, not after it.
+  // (0.160.36) Opened at its Requests: they are asked for beside it, not after it.
   if (wanted && FLOOR.test(wanted) && hashParts().section === "requests") asksFirst = {of: wanted, got: api("projects/" + wanted + "/my-requests").catch(() => null)};
   return wanted && FLOOR.test(wanted) ? api("projects/" + wanted + "/open").then(r => r && r.me && r.access && r.access.project ? r : null, () => null) : null;      // (whatever is wrong is found, and said, the long way)
 }

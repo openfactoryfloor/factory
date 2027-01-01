@@ -1499,7 +1499,7 @@ class Page(Door):
     def listing(self, gh, projects, cfg, me: dict) -> dict:
         """What the page shows: whether requests can be sent from here, whether this person may send them, and their
         newest requests with where each stands (Door._status). Changes nothing. `cfg`: the factory file, or what reads it.
-        (0.160.35) GitHub is asked side by side: first what every list needs, then what the requests found need."""
+        (0.160.36) GitHub is asked side by side: first what every list needs, then what the requests found need."""
         with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
             return self._listing(gh, projects, cfg, me, pool)
 

@@ -847,6 +847,9 @@ class AtTheDoor(unittest.TestCase):
         with mock.patch.object(feed, "A_MINUTE", 1):     # past a share: that word, and no other, says why
             floor.comes(*change(self.busy, 104))
             self.assertEqual((word(), missed() is not None), (feed.MINUTE, True))
+            floor.fed.put(key, {**floor.fed.get(key).value, "of": ["example/other", False]})      # both at once: nothing of it is there, and its share is used up. The share's word says why this one is not kept
+            floor.comes(*change(self.busy, 104))
+            self.assertEqual((word(), missed() is not None, floor.fed.get(key).value["rows"]), (feed.MINUTE, True, []))
 
     def test_when_the_app_or_the_repository_is_taken_away_it_all_goes_at_once(self):
         """[R1] [R4] By the receiver itself, with the feed on or off."""
@@ -1502,7 +1505,7 @@ class Compared(unittest.TestCase):
             floor.table.put(tc.KEY, {**item.value, "answers": copied.pack({path: said for path, said in floor.held().items() if not path.startswith(lost)})})
         floor.reading()
         line = next(said for said in floor.said if said.startswith("Feed of 1"))
-        return re.search(r"; same (.*?) of rows, asked", line).group(1), line
+        return re.search(r"; same (.*?) of told rows, asked", line).group(1), line
 
     @staticmethod
     def moves(n, action="edited", **more):
@@ -1576,13 +1579,81 @@ class Compared(unittest.TestCase):
         for others in ((row(6, "Otherwise"), row(5, "New")), (row(5, "New"), row(6, "Otherwise", "2026-03-10T07:00:00Z")), (row(7), row(6), row(5, "New")), (row(5, "New"),)):      # another thing in the same list is another thing
             self.assertEqual(feed.right(held, first, {**first, path: said(*others)}), {"change": 1})
 
+    def test_nor_may_an_answer_say_otherwise_that_the_copy_did_not_hold_or_the_feed_did_not_change(self):
+        row = lambda n, title="New", **more: {"number": n, "title": title, "state": "open", "body": "as cut", **more}      # noqa: E731
+        said = lambda what: ["", json.dumps(what)]      # noqa: E731
+        path = "pulls?state=open"
+        held, first = {path: said([row(5, "T"), row(6)])}, {path: said([row(5), row(6)])}
+        for name, more, counts in (("its own answer, as shown", {"pulls/5": row(5, commits=3, mergeable=True)}, True), ("and otherwise", {"pulls/5": row(5, "T")}, False), ("another list", {"pulls?state=closed": [row(5, state="closed")]}, False),
+                                   ("a request's answer about it, cut another way", {"issues/5": row(5, body="marks")}, True), ("and otherwise", {"issues?state=open": [row(5, "T")]}, False),
+                                   ("a change's, and its words are others", {"pulls/5": row(5, body="other")}, False), ("a list without it", {"pulls?state=closed": []}, True), ("of another thing", {"pulls/6": row(6, "Otherwise")}, True),
+                                   ("no change or request", {"issues/5/comments": [row(5, "T")]}, True)):
+            with self.subTest(name, more=more):
+                self.assertEqual(feed.right(held, first, {**first, **{one: said(what) for one, what in more.items()}}), {"change": 1} if counts else {})
+        for what, counts in ((row(5, "T"), False), (row(5), True)):      # one the copy held, and the feed changed nothing in
+            self.assertEqual(feed.right({**held, "pulls/5": said(row(5))}, first, {**first, "pulls/5": said(what)}), {"change": 1} if counts else {})
+        real, own = copied.Copies.against, "pulls/104"      # (the copy holds no such answer, and it is made up here)
+        for title, counts in (("Another", "1 (change 1)"), ("Otherwise", "0")):      # and in a reading: only its own answer, which the copy had not
+            def against(one, seen, held, at, asked, whole, title=title):
+                return real(one, seen, {path: answer for path, answer in held.items() if path != own}, at, {**asked, own: said({**next(row for path in asked if path.startswith("pulls?state=open") for row in of(asked, path) if row["number"] == 104), "title": title})}, whole)
+            with mock.patch.object(copied.Copies, "against", against):
+                self.assertEqual(self.same(self.moves(104, title="Another"))[0], counts)
+
+    def test_the_one_that_falls_off_the_end_of_a_full_list_is_not_counted(self):
+        floor = Floor(Busy(merged=100))
+        closed = [one for one in floor.busy.prs.values() if one["state"] == "closed"]
+        for one in closed:
+            one.update({name: mb.at(700 + one["number"]) for name in ("updated_at", "merged_at", "closed_at")})
+        floor.reading()
+        floor.said.clear()
+        path = next(path for path in floor.held() if path.startswith("pulls?state=closed"))
+        before = {one["number"] for one in of(floor.held(), path)}
+        self.moves(106, "closed", state="closed", merged_at="now", closed_at="now")(floor)
+        floor.reading()
+        self.assertEqual((len(before), len(before - {one["number"] for one in of(floor.held(), path)})), (100, 1))
+        self.assertRegex(floor.said[0], r"; same 1 \(change 1\) of told rows, asked 0,")
+
+    def test_the_last_of_a_full_list_that_goes_off_its_end_is_untold_and_no_fault(self):
+        """[M11] Held back: a draft made ready and merged. So the list is as the copy had it, or as another row changed it."""
+        full = [one["number"] for one in Busy(merged=100).prs.values() if one["state"] == "closed"]
+        for name, merged, edited in (("nothing else in the list", 100, None), ("and another in it was edited", 100, full[40]), ("the list is not full", 90, None)):
+            with self.subTest(name):
+                floor = Floor(Busy(merged=merged))
+                for one in floor.busy.prs.values():
+                    if one["state"] == "closed":
+                        one.update({name: mb.at(700 + one["number"]) for name in ("updated_at", "merged_at", "closed_at")})
+                floor.busy.prs[104]["draft"] = True
+                floor.reading()
+                floor.said.clear()
+                for happens in [*([self.moves(edited, title="Edited")] if edited else []), self.moves(104, "ready_for_review", draft=False), self.moves(104, "closed", state="closed", merged_at="now", closed_at="now")]:
+                    happens(floor)
+                    floor.at[0] += 5
+                floor.reading()
+                self.assertRegex(floor.said[0], rf"; same {'1 .change 1.' if edited else 0} of told rows, asked .* untold {'1 .changes 1.' if merged == 100 else 0}, different 0; better 0")
+                self.assertIn(" doubts=1 ", self.script_proof(floor.said[0]))      # (the `missed` of the first there ever was)
+
+    def script_proof(self, line):
+        count = AddedUp.script(self)
+        return count.proof(count.total(["2026-03-10T08:00:00 " + line]))
+
+    def test_and_only_then(self):
+        path = "pulls?state=closed&sort=updated&direction=desc&per_page=3"
+        row = lambda n: {"number": n, "updated_at": f"2026-03-10T08:0{n}:00Z"}      # noqa: E731
+        rows_ = lambda *numbers: {n: row(n) for n in numbers}      # noqa: E731
+        was = rows_(5, 4, 3)
+        for name, given, fell in (("the last, as one came in", (was, was, rows_(6, 5, 4), path, {6}), {3}), ("two, as two came in", (was, was, rows_(7, 6, 5), path, {6, 7}), {3, 4}), ("nobody told of the one that came in", (was, was, rows_(6, 5, 4), path, {5}), set()),
+                                  ("it was not the last", (was, was, rows_(6, 5, 3), path, {6}), set()), ("more left than came in", (was, was, rows_(7, 6, 5), path, {7}), {3}), ("not full before", (rows_(5, 4), rows_(5, 4), rows_(6, 5), path, {6}), set()),
+                                  ("not full after", (was, was, rows_(6, 5), path, {6}), set()), ("the feed had put it in itself", (was, rows_(6, 5, 4), rows_(6, 5, 2), path, {6}), set()), ("it had been there, and the feed lost it", (was, rows_(5, 4, 2), was, path, {3}), set()),
+                                  ("one page of several", (was, was, rows_(6, 5, 4), path + "&page=1", {6}), set()), ("no list", (was, was, rows_(6, 5, 4), "pulls/5", {6}), set())):
+            self.assertEqual(feed.fell_off(*given), fell, name)
+
     def test_with_no_copy_yet_nothing_is_said_to_have_been_quiet_or_sent_back(self):
         floor = Floor()
         floor.room.copies.feed.look(1, ACCOUNT, mb.SHOP)
         for _ in range(2):
             floor.comes(*request(floor.busy, 11, updated_at=floor.when()))
         floor.reading()
-        self.assertRegex(floor.said[-1], r"^Feed of 1, whole: told 2 \(request 2\), rows 2, missed 1; same 0 of rows, .* better 0\.$")
+        self.assertRegex(floor.said[-1], r"^Feed of 1, whole: told 2 \(request 2\), rows 2, missed 1; same 0 of told rows, .* better 0\.$")
 
     def test_a_feed_made_anew_says_that_something_was_missed_until_a_reading_has_taken_it_out(self):
         """One is made anew after a delete as well (`leave`: a second look that failed), and what was deleted is not known."""
@@ -1938,14 +2009,32 @@ class AddedUp(unittest.TestCase):
         self.assertIsNone(count.followed(count.total([self.GOOD, none]))[0][1])      # nor is one that told of nothing
 
     def test_the_same_of_a_line_that_counted_answers_is_left_out_and_all_else_of_it_counts(self):
-        count, new = self.script(), self.GOOD.replace("same 2 (changes 1, requests 1)", "same 2 (change 1, request 1) of rows").replace("08:00:01", "08:00:02")
+        count, new = self.script(), self.GOOD.replace("same 2 (changes 1, requests 1)", "same 2 (change 1, request 1) of told rows").replace("08:00:01", "08:00:02")
         found = count.total([self.GOOD, new])
         self.assertEqual((found["lines"], found["told"]["change"], found["by"]["same"]["all"], found["by"]["different"]["all"], found["same before"]), (2, 4, 2, 10, 1))
         self.assertIn(" same=2 samework=2 ", count.proof(found))
-        self.assertIn("lines of before 0.160.14 whose `same` is left out: 1 ", count.words(found))
-        self.assertEqual(count.OF_ROWS, feed.OF_ROWS)
-        for bad in (new.replace(" of rows", " of  rows"), new.replace(" of rows", " of rows of rows"), self.GOOD.replace("asked 0", "asked 0 of rows"), new.replace(" behind 0,", "")):
+        self.assertIn("lines of before 0.160.16 whose `same` is left out: 1 ", count.words(found))
+        self.assertEqual((count.OF_ROWS, count.COUNT), (feed.OF_ROWS, feed.COUNT))
+        between = new.replace(" of told rows", " of rows")      # of 0.160.14 and 0.160.15: a merge could count twice
+        self.assertEqual([count.total([between])[name] for name in ("lines", "same before", "not read")] + [count.total([between])["by"]["same"]["all"]], [1, 1, 0, 0])
+        self.assertEqual(count.total([between.replace(" behind 0,", "")])["not read"], 1)
+        for bad in (new.replace(" of told rows", " of told  rows"), new.replace(" of told rows", " of told rows of rows"), self.GOOD.replace("asked 0", "asked 0 of told rows"), new.replace(" behind 0,", "")):
             self.assertEqual(count.total([bad])["not read"], 1, bad)
+
+    def test_steps_made_on_purpose_are_counted_apart(self):
+        """[M11] By the window written down beforehand, and the project."""
+        count = self.script()
+        line = lambda at, project, same, missed=0: f"2026-03-10T{at}:00 Feed of {project}, part: told 1 (change 1), rows 1, missed {missed}; same {same} (change {same}) of told rows, asked 0, later 0, behind 0, untold 0, different 0; better 0."      # noqa: E731
+        given = [line("08:00", 1, 1), line("09:00", 1, 2, 1), line("09:30", 2, 4, 1), line("10:00", 1, 8), "2026-03-10T09:10:00 Feed of 2: could not be compared (KeyError).", "2026-03-10T09:20:00 Feed of x"]
+        window = {"since": "2026-03-10T09:00", "until": "2026-03-10T10:00"}
+        said = lambda **more: [count.total(given, **more)[name] for name in ("lines", "failed", "not read")] + [count.total(given, **more)["by"]["same"]["all"]]      # noqa: E731
+        self.assertEqual([said(), said(**window), said(**window, project="2"), said(**window, project="1"), said(project="1")], [[4, 1, 1, 15], [2, 1, 1, 6], [1, 1, 1, 4], [1, 0, 1, 2], [3, 0, 1, 11]])
+        self.assertEqual([one[0] for one in count.missed(given, only="2")], ["2"])
+        told = self.counted("\n".join(given), "--since", window["since"], "--until", window["until"], "--project", "2")
+        self.assertIn(" same=4 samework=4 ", told)
+        self.assertNotIn("project 1:", told)
+        for wrong in ("x", "0", "1 2"):
+            self.assertEqual(subprocess.run([sys.executable, str(ROOT / "hosting" / "feed_count.py"), "--project", wrong], input="", capture_output=True, text=True, timeout=60).returncode, 2, wrong)
 
     def test_a_line_of_before_is_left_out_and_said(self):
         count, old = self.script(), self.GOOD.replace(" behind 0,", "")

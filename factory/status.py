@@ -716,6 +716,12 @@ def waiting(gh, cfg: dict, now: datetime.datetime, since: str, open_changes: lis
     return found
 
 
+def releasing(now_: dict | None, when: str, now: datetime.datetime, url: str | None = None) -> dict:
+    """Where a line stands while a release of it is going: `now_` is where it stood before."""
+    return {"what": "releasing", "when": when, "ago": age(when, now), "carries": (now_ or {}).get("carries") or [] if (now_ or {}).get("what") in ("held", "failed", "stopped") else [],
+            "why": None, "url": url}
+
+
 def release_lines(gh, cfg: dict, since: str, stamp: str, now: datetime.datetime, keep: list | None = None, batch: bool = True) -> list[dict] | None:
     """For each line that names its release workflow: where it stands now, and what happened in the window. None
     when the releases could not be read (the rest of the report does not depend on them); [] when no line names one."""
@@ -726,7 +732,8 @@ def release_lines(gh, cfg: dict, since: str, stamp: str, now: datetime.datetime,
     if not named:
         return []
     try:
-        found = events.export_releases(gh, cfg, recorded=stamp, settle=1)
+        going: dict = {}
+        found = events.export_releases(gh, cfg, recorded=stamp, settle=1, going=going)
     except (urllib.error.URLError, TimeoutError, ValueError, KeyError, TypeError, AttributeError):
         return None
     if keep is not None:
@@ -735,6 +742,7 @@ def release_lines(gh, cfg: dict, since: str, stamp: str, now: datetime.datetime,
     # of their runs, not of their times: a run that was let go and then watched ends after a later run was held,
     # and the later run is where the line stands.
     out: dict[str, dict] = {i: {"line": i, "now": None, "last_released": None, "released": 0, "held": 0, "undone": 0, "failed": 0, "stopped": 0, "recent": [], "before_last": None, "stopped_by": []} for i in named}
+    newest: dict = {}
     for e in sorted(found, key=lambda e: ((e.get("data") or {}).get("run") or 0, e["time"])):
         what = RELEASE_WORDS.get(e["type"])
         if what == "failed" and (e.get("reason") or {}).get("code") == "release.before-gate":
@@ -763,12 +771,19 @@ def release_lines(gh, cfg: dict, since: str, stamp: str, now: datetime.datetime,
         elif what == "undone" and (line["last_released"] or {}).get("shipment") == e.get("shipment"):
             # Undone by a watch in a workflow of its own, after the release had finished: it is no longer what is live.
             line["last_released"] = line["before_last"]
-        if not (what == "stopped" and (line["now"] or {}).get("what") == "held"):
+        if what == "stopped" and (line["now"] or {}).get("what") == "held":
+            line["now"] = {**line["now"], "tried": {k: item[k] for k in ("when", "ago", "url")}}      # (0.160.26) and a run since has failed
+        else:
+            newest[e["line"]] = (e.get("data") or {}).get("run") or 0
             line["now"] = item       # the newest run's news is where the line stands; but a run stopped before the gate
                                      # released nothing, so a release still held for a person is still where it stands
         if e["time"] >= since:
             line[what] += 1
             line["recent"].append(item)
+    for line_id, run in going.items():               # (0.160.26) a release started by hand, after all that, and not finished
+        if line_id in out and run["run_number"] > newest.get(line_id, 0):
+            when, link = run.get("run_started_at") or run.get("created_at"), run.get("html_url")
+            out[line_id]["now"] = releasing(out[line_id]["now"], when if events.is_time(when) else stamp, now, link if str(link or "").startswith("https://") else None)
     # What is stopping each line now: the open issues that carry a went-wrong mark for it. The events say what
     # happened; only the issues say that nothing more goes out unattended until a person has closed one.
     try:
@@ -1109,6 +1124,10 @@ def render(report: dict) -> str:
             lines.append("  Whether an open issue is stopping this line could not be read.")
         if now_ and now_["what"] == "held":
             lines.append(f"  WAITING FOR A PERSON for {now_['ago']}: the release of {numbers(now_['carries'])} was held by the gate.")
+            if now_.get("tried"):
+                lines.append(f"  RELEASE FAILED {now_['tried']['ago']} ago, before the gate: nothing was released.")
+        elif now_ and now_["what"] == "releasing":
+            lines.append(f"  RELEASING NOW: started {now_['ago']} ago ({numbers(now_['carries'])}).")
         elif now_ and now_["what"] == "undone":
             lines.append(f"  UNDONE {now_['ago']} ago ({numbers(now_['carries'])}): {now_['why']}. The branch still holds that change.")
         elif now_ and now_["what"] == "stopped":

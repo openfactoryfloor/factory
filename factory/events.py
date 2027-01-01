@@ -316,7 +316,7 @@ def failed_at(jobs: list) -> str | None:
     return names[0] if len(names) == 1 and JOB_NAME.fullmatch(names[0]) and names[0] not in (release.GATE_JOB, "watch") else None
 
 
-def release_events(out: Writer, gh, line: dict, branch: str, limit: int, requests_of=None) -> None:
+def release_events(out: Writer, gh, line: dict, branch: str, limit: int, requests_of=None, going: dict | None = None) -> None:
     """One line's releases, from GitHub's account of the runs of its release workflow: for each run in which the
     factory's gate decided, whether it held, and if it let the release go, how the run ended. Read as the gate
     itself reads them (release.py), by the names of the reusable workflow's jobs."""
@@ -324,6 +324,12 @@ def release_events(out: Writer, gh, line: dict, branch: str, limit: int, request
     runs = [r for r in (listed.get("workflow_runs") if isinstance(listed, dict) else None) or []
             if isinstance(r, dict) and r.get("status") == "completed" and r.get("head_branch") == branch and r.get("event") in ("push", "workflow_dispatch")
             and type(r.get("id")) is int and type(r.get("run_number")) is int and isinstance(r.get("head_sha"), str) and release_gate.SHA.fullmatch(r["head_sha"])]
+    if going is not None:
+        # Only one started by hand: a merge's run may yet stop at the gate, and which it will do is not known from the list.
+        by_hand = [r for r in (listed.get("workflow_runs") if isinstance(listed, dict) else None) or [] if isinstance(r, dict) and r.get("status") in release.UNFINISHED
+                   and r.get("head_branch") == branch and r.get("event") == "workflow_dispatch" and type(r.get("run_number")) is int]
+        if by_hand:
+            going[line["id"]] = max(by_hand, key=lambda r: r["run_number"])
     last, apart = None, watches_apart(gh, line, branch, limit) if line.get("watch") else {}
 
     def watch_news(run, shipment, where, ended, when, link, broke=None):
@@ -434,10 +440,11 @@ def release_events(out: Writer, gh, line: dict, branch: str, limit: int, request
             watch_news(run, shipment, where, watch_ended(gh, jobs, line["id"]), run.get("updated_at"), link, failed_at(jobs))
 
 
-def export_releases(gh, cfg: dict, limit: int = 20, recorded: str | None = None, settle: int = SETTLE_SECONDS, requests: bool = False) -> list[dict]:
+def export_releases(gh, cfg: dict, limit: int = 20, recorded: str | None = None, settle: int = SETTLE_SECONDS, requests: bool = False, going: dict | None = None) -> list[dict]:
     """The release events of every line whose entry in the factory file names its `workflow`, from each one's
     `limit` most recent runs, in order of time. Lines that name none, and a `lines` section the release gate
-    cannot read, give nothing."""
+    cannot read, give nothing. `going`, where given, is filled in from the same lists: {line: its newest run started
+    by hand that has not finished}."""
     now = datetime.datetime.strptime(recorded, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.timezone.utc) if recorded \
         else datetime.datetime.now(datetime.timezone.utc)
     recorded = now.strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -454,7 +461,7 @@ def export_releases(gh, cfg: dict, limit: int = 20, recorded: str | None = None,
     known: dict = {}
     requests_of = (lambda n: known.setdefault(n, closed_requests(gh, n))) if requests else None      # noqa: E731
     for line in lines:
-        release_events(out, gh, line, branch, max(1, min(limit, MAX_RELEASE_RUNS)), requests_of)
+        release_events(out, gh, line, branch, max(1, min(limit, MAX_RELEASE_RUNS)), requests_of, going)
     unique: dict = {}
     for e in out.events:
         if is_time(e["time"]) and e["time"][:19] + "Z" <= settled_until:

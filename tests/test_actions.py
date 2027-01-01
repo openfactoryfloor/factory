@@ -246,7 +246,7 @@ class BesideTheFloor(unittest.TestCase):
         """Every file of factory/ with a function named `handler` that takes a request from AWS's front (one by another name
         is not seen here). A new one is to be listed, and reached by a test."""
         found = {path.name for path in (ROOT / "factory").glob("*.py") if re.search(r"^def handler\(event", path.read_text(encoding="utf-8"), re.M)}
-        self.assertEqual(found, {"on_lambda.py", "github_events.py"})
+        self.assertEqual(found, {"on_lambda.py", "github_events.py", "reader.py"})
 
 
 class Hosted(unittest.TestCase):

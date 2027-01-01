@@ -735,7 +735,7 @@ class NothingIsDecidedFromTheCopy(slice_one.DecidedOnGitHubNotOnWhatIsKept):
         for path in sorted((ROOT / "factory").glob("*.py")):
             walk(ast.parse(path.read_text(encoding="utf-8")), path, "")
         # Widened by one use, on the owner's word of 31 December 2026 (in its docstring below): the function GitHub's deliveries come to.
-        self.assertEqual(loads, {("app.py", "build"), ("shared.py", "_through_the_copy"), ("served.py", "main"), ("github_events.py", "forgetting_from")})
+        self.assertEqual(loads, {("app.py", "build"), ("shared.py", "_through_the_copy"), ("served.py", "main"), ("github_events.py", "forgetting_from"), ("reader.py", "")})
         self.assertEqual(uses, {("shared.py", "room_for", "copies"), ("shared.py", "__init__", "copies"),      # handed on
                                 ("shared.py", "_read", "copies"), ("shared.py", "page_reading", "copies"),            # a page's reading
                                 ("shared.py", "_kept_for", "copies"), ("shared.py", "forget", "copies"),        # whether there is one

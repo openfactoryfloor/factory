@@ -1186,19 +1186,19 @@ function openChange(c) {
   const note = () => shot.told ? {pictures: shot.told} : shot.none ? {pictures: "none"} : {}, noted = back => back && back.pictures_noted === false ? NOT_NOTED : "";
   // A change that has passed everything and waits for a person can be merged from here, when deciding is allowed.
   const tested = (shape.front_door || []).some(st => st.kind === "checks"), waits = c.stands === "ready" && !c.draft && !c.clashes && (!tested || c.tests === "passed"),
-    atMerge = !c.draft && (c.stands === "ready" || c.stands === "person");      // come as far as a person's decision
-  const d = drawer(c.title || "Change #" + c.number, [["Change", "#" + c.number + (c.draft ? " (a draft)" : "")], ["Where it stands now", c.clashes ? "Doesn't fit: bring it up to date" : c.stands ? standLabel(c.stands) : c.ended ? "Accepted" : null],
+    atMerge = !c.draft && !c.merging && (c.stands === "ready" || c.stands === "person");      // come as far as a person's decision
+  const d = drawer(c.title || "Change #" + c.number, [["Change", "#" + c.number + (c.draft ? " (a draft)" : "")], ["Where it stands now", c.merging ? "Merging now" : c.merge_failed && waits ? "Merge failed: GitHub still has it open" : c.clashes ? "Doesn't fit: bring it up to date" : c.stands ? standLabel(c.stands) : c.ended ? "Accepted" : null],
     ["Merging", c.merges_by_itself === true ? "By itself, once its checks pass" : c.merges_by_itself === "person" ? "A person merges it" : c.merges_by_itself === "not_yet" ? "Not set to merge by itself yet" : null], ["For", c.waited],
     ["Tests", c.tests === "failed" ? "Failed: " + (c.tests_failed || []).join(", ") : c.tests === "passed" ? "Passed" : c.stands && (shape.front_door || []).some(st => st.kind === "checks") ? "Not reported yet for this version" : null],
     ["Sent back", c.sent_back ? plural(c.sent_back, "time") + (c.by ? ", last by " + c.by : "") : null], ["The review says", c.in_short, true],
     ["Author", c.author ? "@" + c.author : null], ["Built by the builder", c.item ? "For request #" + c.item : null]], c.url,
-    waits && !mayDecide() && !cannotWrite() ? {items: [], note: "Merge it on GitHub."} : null,
+    waits && !c.merging && !mayDecide() && !cannotWrite() ? {items: [], note: "Merge it on GitHub."} : null,
     !mayDecide() || !atMerge ? null : [
       ...(waits ? [{label: "Merge this change", yes: "Yes, merge",
       confirm: ["Change #" + c.number + (c.title ? " “" + short(c.title, 80) + "”" : "") + (c.author ? ", by @" + c.author : "") + " is merged into “" + (shape.branch || "the main branch") + "” on GitHub, as " + asWho() + ({squash: ", squashed into one commit", rebase: ", rebased onto the branch"}[access && access.merge_kind] || "") + ".",
         "Only the version shown: if it has changed, GitHub refuses."], also: tell,
       run: async () => { const back = await send("projects/" + project + "/merge", {change: c.number, ...note()});
-        watchFor("the merge of #" + c.number, st => !(st.open || []).some(x => x.number === c.number));
+        watchFor("the merge of #" + c.number, st => { const x = (st.open || []).find(y => y.number === c.number); return !x || (x.merging ? false : "Merge failed: #" + c.number + " is still open."); }, () => showMerging(c.number));
         return "Merged." + noted(back); }}] : []),
       // A person at the merge point may also say no: send it back to be altered, or reject it outright.
       ...(shape.front_door.some(st => st.kind === "review") && !c.review_skipped ? [{label: "Send back…", plain: true, yes: "Yes, send it back", reason: "What needs changing?",
@@ -1246,6 +1246,12 @@ function openStuck(i) {
 function showReleasing(id, back) {
   if (!state || !back) return;
   const fresh = {...state, lines: (state.lines || []).map(l => l.line !== id ? l : {...l, now: {what: "releasing", when: back.when, ago: "a moment", carries: back.carries || [], why: null, url: null}})};
+  if (playing || at != null) state = fresh; else takeUp(fresh, past);
+}
+// (0.160.27) Just merged: shown as going at once, until GitHub's next reading has it among the accepted.
+function showMerging(number) {
+  if (!state) return;
+  const fresh = {...state, open: (state.open || []).map(c => c.number !== number ? c : {...c, merging: true, merge_failed: undefined})};
   if (playing || at != null) state = fresh; else takeUp(fresh, past);
 }
 function openGate(line, st) {
@@ -1803,7 +1809,7 @@ function liveLayout() {
     if (binned.has(c.number)) continue;                    // stuck: the factory counts it as in the bin, and it is drawn there
     const failing = c.tests === "failed", unreported = tested && c.tests == null;        // the factory runs tests, and this change's have not reported
     const clashes = c.stands === "ready" && !c.draft && c.clashes === true;      // passed, but GitHub cannot merge it: it waits to be reworked
-    const place = failing || clashes || c.stands === "sent_back" ? "back" : c.stands === "person" || c.stands === "error" ? "hold:review" : unreported ? "in:tests" : c.stands === "ready" && !c.draft ? "ready" : c.tests == null && c.stands === "quiet" ? "in:tests" : "in:review";
+    const place = c.merging ? "in:merge" : failing || clashes || c.stands === "sent_back" ? "back" : c.stands === "person" || c.stands === "error" ? "hold:review" : unreported ? "in:tests" : c.stands === "ready" && !c.draft ? "ready" : c.tests == null && c.stands === "quiet" ? "in:tests" : "in:review";
     out.push({id: "c" + c.number, n: c.number, where: place, tone: failing || clashes || c.stands === "sent_back" || c.stands === "error" ? "stop" : c.stands === "person" ? "wait" : c.stands === "ready" && !unreported ? "go" : "", draft: !!c.draft, data: c, open: () => openChange(c)});
   }
   out.push(...rawCrates(false));
@@ -2620,6 +2626,7 @@ function trPlace(where, plan) {
   if (where === "back") return queue("loop", "back");
   if (where === "hold:review") return main("review") ? queue("review", "person") : main("tests") ? queue("tests", "person") : queue("merge", "person", 1);
   if (where === "ready") return queue("merge", "person");
+  if (where === "in:merge") return queue("merge", "");      // merging now: nobody is asked
   if (where === "bin") return plan.bin.show ? {kind: "end", end: "bin"} : null;
   if (where === "out") return {kind: "end", end: "none"};
   if (where.startsWith("hopper:")) return null;              // a request: counted on its hopper, not drawn as a change
@@ -3969,7 +3976,8 @@ function nextStep() {
 // server read GitHub again by itself: a reading, a rest, another, until what was decided shows or the time is up.
 // A reading costs little (GitHub is asked only what changed), and this stops by itself.
 let watching = null, waitingFloor = null, saidNewer = null;
-function watchFor(what, shows) {
+function watchFor(what, shows, atOnce) {
+  if (atOnce) atOnce();
   watching = {what, shows, until: Date.now() + 12 * 60 * 1000};
   clearTimeout(newer); newer = setTimeout(watchOn, 20000);        // GitHub needs a moment before there is anything to see
   notice("Watching GitHub for " + what + " to come through…");
@@ -4429,6 +4437,7 @@ const tested = () => ((shape && shape.front_door) || []).some(st => st.kind === 
 // Where an open change stands, as a coloured pill, and the one action that fits. Each action opens today's window.
 const yourReview = c => canWrite() && c.author !== access.login;      // nobody reviews their own
 function changeStands(c) {
+  if (c.merging) return ["go", "Merging now", "See"];
   if (c.draft) return ["idle", "A draft", "See"];
   if (c.clashes) return ["stop", "Doesn't fit: bring it up to date", "See"];
   if (c.tests === "failed") return ["stop", "Sent back: tests fail", "See"];
@@ -4438,6 +4447,7 @@ function changeStands(c) {
   // (v0.139.0) Where it stands is the report's own word. A missing test result is said as that, never as "being
   // tested": the reading cannot tell checks that are running from checks that never reported on this version.
   if (c.stands === "ready" && tested() && c.tests !== "passed") return ["idle", "Passed review; no test result", "See"];
+  if (c.stands === "ready" && c.merge_failed) return ["stop", "Merge failed", "Merge"];
   if (c.stands === "ready") return c.merges_by_itself === true ? ["go", "Merging by itself", "See"] : ["go", "Ready to merge", "Merge"];
   return ["idle", "Waiting for review", "See"];
 }
@@ -4484,6 +4494,7 @@ function drawFloorBits() {
   } else c.append(add(el("div", "s-rows"), ...rows.map((r, k) => add(el("div", "s-row"), add(el("div", "t", r.words), el("small", null, r.small)),
     add(el("div", "pills"), ...r.pills.map(([tone, words]) => pill(tone, words))), smallButton(r.button, k === 0, () => goSection(r.go))))));
   for (const l of (state && state.lines) || []) if (l.now && l.now.what === "releasing") c.append(add(el("p", "note"), el("span", "spin"), el("span", null, " Releasing “" + l.line + "” now")));
+  for (const x of (state && state.open) || []) if (x.merging) c.append(add(el("p", "note"), el("span", "spin"), el("span", null, " Merging #" + x.number + " now")));
   box.append(c);
 }
 function sectionFloor() { drawFloorBits(); }
@@ -4508,7 +4519,7 @@ function sectionChanges() {
   const open = openChanges(), c = card(null);
   if (!open.length) c.append(el("p", "note", "No open changes."));
   else c.append(tableOf(["Change", "Who", "Where it stands", ""], open.map(x => { const [tone, words, act] = changeStands(x);
-    return [add(el("div"), el("b", null, x.title || "Change #" + x.number), el("div", "note", "#" + x.number)), whoMade(x), pill(tone, words), smallButton(act, act === "Merge", () => openChange(x))]; })));
+    return [add(el("div"), el("b", null, x.title || "Change #" + x.number), el("div", "note", "#" + x.number)), whoMade(x), x.merging ? add(el("span"), el("span", "spin"), pill(tone, words)) : pill(tone, words), smallButton(act, act === "Merge", () => openChange(x))]; })));
   put(c);
 }
 const RELEASE_SAID = {released: ["go", "Released"], undone: ["stop", "Undone after release"], failed: ["stop", "Failed part-way"], held: ["wait", "Held for a person"], stopped: ["idle", "Stopped before the gate"]};
@@ -4575,6 +4586,7 @@ function sectionSettings() {
   const go = access && access.by_hand === true && access.standing === "admin" && !access.archived ? setUpLink(project) : null;
   if (go) { const a = add(el("a", "s-go"), icon("check"), el("span", null, "Finish setup")); a.href = go; a.rel = "noopener"; head.append(a); }
   put(head);
+  if (go) put(el("p", "note", "Adds this project to your factory's list and switches on its merger."));
   if (!shape) return;
   const merging = card("What may merge by itself");
   for (const [id, [title, words]] of Object.entries(MERGE_SAID)) merging.append(add(el("div", "s-opt" + (shape.merge_by_itself === id ? " on" : "")), shape.merge_by_itself === id ? icon("check", "This project") : el("span", "ico"), add(el("div"), el("b", null, title), el("div", "note", words))));

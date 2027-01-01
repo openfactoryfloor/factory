@@ -145,7 +145,7 @@ def kind_of(e: BaseException) -> str:
 
 def placed(e: BaseException) -> str:
     """`kind_of`, and for a failure known only by its class, where in the factory's own code it came from: "TypeError,
-    at status.py:361", the last of this package's files it passed through. Those are this repository's names and
+    at status.py:LINE", the last of this package's files it passed through. Those are this repository's names and
     numbers, never a project's; the exception's words are still never given, for the reason `kind_of` gives."""
     sort, e = kind_of(e), e.__cause__ if isinstance(e, app.CannotAnswer) and e.__cause__ is not None else e
     if sort != type(e).__name__:

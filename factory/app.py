@@ -2343,6 +2343,7 @@ class Floors:
         try:
             said = membership(self.token, login, self.way())
         except urllib.error.HTTPError as e:
+            e.close()                                    # (a refusal is an answer, and holds its connection until it is closed)
             if e.code in (403, 404):                     # not theirs, or an organisation the floor's GitHub App is not on
                 return "organisation", None, me, False
             raise CannotAnswer("GitHub could not be read just now. Try again in a moment.") from e

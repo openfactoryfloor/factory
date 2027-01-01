@@ -9,6 +9,7 @@ puts today's work on it. docs/APP.md. The app talks to the API below and to noth
 
     GET /api/v1/me                                   who is asking, and what they may do
     GET /api/v1/projects                             the projects this server answers for
+    GET /api/v1/projects/OWNER/REPO/open             all a page needs to show a project, in one answer (opening)
     GET /api/v1/projects/OWNER/REPO/describe         what the factory is (describe.py)
     GET /api/v1/projects/OWNER/REPO/state            what it is doing now (status.py)
     GET /api/v1/projects/OWNER/REPO/history          what happened lately, as steps a picture can replay

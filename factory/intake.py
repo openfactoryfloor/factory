@@ -1433,12 +1433,13 @@ class Page(Door):
         """"" where the builder this workflow file calls takes requests from the page safely; otherwise the one line the
         page says. By its pinned commits only: each must be on the main line this floor's image holds, at v0.127.0 or
         later, or in the set the floor is told besides (FACTORY_BUILDER_COMMITS); with neither, each must have v0.127.0
-        in its history in this floor's own copy. Anything not known is no."""
+        in its history in this floor's own copy. Told an empty set (the operator's off switch, or a mistake), the floor
+        trusts nothing, its image's line included. Anything not known is no."""
         pins = self.pinned(text)
         if not pins:
             return OUTDATED
         trusted, line = self.trusted(), self.main_line()
-        if line:                                         # (a commit it does not hold is newer than this floor, or no release of ours)
+        if line and trusted != set():                     # (a commit it does not hold is newer than this floor, or no release of ours)
             left = [p for p in pins if not line.get(p) and p not in (trusted or ())]
             return "" if not left else OUTDATED if all(p in line for p in left) else OUTDATED_OR_UNKNOWN
         if trusted is not None:

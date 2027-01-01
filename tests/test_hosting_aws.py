@@ -1964,11 +1964,15 @@ class TheMainLineInTheImage(unittest.TestCase):
                 self.build("a" * 40, **given)
             self.assertIn("git fetch --unshallow", str(stopped.exception))
 
+    def test_the_repository_holds_no_file_of_that_name(self):
+        """Only building an image makes it: one kept here would be trusted by every checkout, and never be up to date."""
+        top = pathlib.Path(floor.__file__).resolve().parent.parent
+        self.assertEqual([one for where in ("factory", "hosting", "starter") for one in (top / where).rglob("main_line.txt")], [])
+
     def test_both_images_write_it_where_the_floor_reads_it(self):
         from factory import intake
         top = pathlib.Path(floor.__file__).resolve().parent.parent
         self.assertEqual(intake.MAIN_LINE, top / "factory" / "main_line.txt")
-        self.assertFalse(intake.MAIN_LINE.exists())                                  # never kept in git: a checkout asks git itself
         for name in ("Dockerfile", "lambda.Dockerfile"):
             text = (top / "hosting" / name).read_text()
             self.assertRegex(text, r"""(?m)^ARG MAIN_LINE=""\nRUN printf '%s\\n' \$MAIN_LINE > "?(\$\{LAMBDA_TASK_ROOT\}/)?factory/main_line\.txt"?$""")

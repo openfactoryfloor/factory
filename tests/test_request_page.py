@@ -419,8 +419,19 @@ class OldBuilders(unittest.TestCase):
             self.assertEqual(said(a, b), intake.OUTDATED_OR_UNKNOWN)
         told = self.page({intake.BUILDER_COMMITS: newer})                                            # the odd case: told of it besides
         self.assertEqual([told.refusal(JOBS.format(sha=c, ref=c)) for c in (newer, SAFE, OLD)], ["", "", intake.OUTDATED])
-        wrong = self.page({intake.BUILDER_COMMITS: newer + ",main"})                                 # a mistake there adds nothing, and takes nothing away
-        self.assertEqual([wrong.refusal(JOBS.format(sha=c, ref=c)) for c in (newer, SAFE)], [intake.OUTDATED_OR_UNKNOWN, ""])
+
+    def test_told_an_empty_list_a_hosted_floor_trusts_nothing_its_image_included(self):
+        from factory import store
+        self.image_of(SAFE, intake.FIRST_SAFE)
+        table = store.Memory()
+        said = lambda: intake.Page(PROJECT, clock=lambda: NOW, environ={}, store=table).refusal(WORKFLOW)      # noqa: E731
+        self.assertEqual(said(), "")                                                                  # told nothing at all: the image's line
+        for off in ([], [SAFE, "main"], SAFE):                                                        # `--builder-commits none`, or a mistake
+            table.put(intake.COMMITS_ITEM, {"commits": off})
+            self.assertEqual(said(), intake.OUTDATED, off)
+        table.put(intake.COMMITS_ITEM, {"commits": [OLD]})                                            # told of any: the image's line again, and that one
+        self.assertEqual(said(), "")
+        self.assertEqual(self.page({intake.BUILDER_COMMITS: "main"}).refusal(WORKFLOW), intake.OUTDATED)
 
     def test_a_main_line_that_cannot_be_right_is_no_main_line(self):
         for line in ((), (SAFE,), (SAFE, "main", intake.FIRST_SAFE), (SAFE[:12], intake.FIRST_SAFE)):

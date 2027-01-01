@@ -1303,7 +1303,9 @@ class Projects:
             raise CannotAnswer(str(e)) from None
         except (urllib.error.URLError, OSError, ValueError) as e:
             raise CannotAnswer("GitHub could not be read just now. Try again in a moment.") from e
-        if self.talk_engine is not None and listed.get("ready"):
+        if listed.get("ready") and self.talk_engine is None and self.ai_keys is not None:
+            listed.update(self._may_talk_over(gh))
+        if (self.talk_engine is not None or listed.get("talk")) and listed.get("ready"):
             # The conversation is on here: the page offers it, and each request that has one says so (one store read each).
             listed["talk"] = True
             talks = self._talks(project)
@@ -1320,7 +1322,7 @@ class Projects:
         from . import intake
         page, gh, cfg, me = self._asking(project)
         talk = asked.get("talk") is True
-        if talk and self.talk_engine is None:
+        if talk and not self._talks_here():
             raise decide.Refused(intake.NOT_ON)
         if talk:
             # Before anything is opened: the day's count, which also proves the store can be written. Refused: nothing is
@@ -1363,7 +1365,35 @@ class Projects:
 
     # ── the conversation before building (intake.Talks, intake.Engine) ─────────────────────────────────────────
     talk_engine = None               # THE SEAM: an intake.Engine, or None (the conversation is off: nothing changes for anybody)
+    talk_later = None                # how a reply is left for another run to write, on a floor whose copies share a store, or None
     talk_store = None                # the store the copies of this floor share (shared.SignIns hands its table over), or None
+
+    def _talks_here(self) -> bool:
+        return self.talk_engine is not None or self.ai_keys is not None
+
+    def _may_talk_over(self, gh) -> dict:
+        """{"talk": True} where a key resolves for this person on this project; else {"talk_needs": "key" (there is none) or "working" (the
+        ones there are have stopped)}. It costs nobody the list: where it cannot be told, nothing is said."""
+        from . import ai_keys
+        if self.ai_keys.given:
+            return {"talk": True}
+        try:
+            said = gh.get("")
+            owners = self._owners(said, self.login() or {}) if isinstance(said, dict) else []
+            held = [one for one in (self.ai_keys.look(*owner) for owner in owners) if one]
+        except (urllib.error.URLError, OSError, ValueError, ai_keys.KeyRefused):
+            return {}
+        now = self.ai_keys.clock()
+        if any(not one["stopped"] or now - one["stopped"]["at"] >= ai_keys.RESTS for one in held):
+            return {"talk": True}
+        return {"talk_needs": "working" if held else "key"}
+
+    @staticmethod
+    def _owners(said: dict, me: dict) -> list:
+        """Whose AI keys count here, the nearest first: [[level, GitHub's number]]."""
+        owner = said.get("owner") if isinstance(said.get("owner"), dict) else {}
+        return [[level, number] for level, number in (("project", said.get("id")), ("organisation", owner.get("id") if owner.get("type") == "Organization" else None), ("person", me.get("id")))
+                if type(number) is int]
 
     def _talks(self, project: str):
         """The conversations, in the store the copies of this floor share (a hosted floor's table), else, on a floor that
@@ -1387,11 +1417,22 @@ class Projects:
         from . import intake
         turns = value["turns"]
         history = [{"who": t["who"], "text": t["text"]} for t in turns[:-1]]
-        self.talk_engine.begin(self._talks(project).reply_for(number, len(turns) - 1, history))
+        reply = self._talks(project).reply_for(number, len(turns) - 1, history)
+        if self.talk_engine is not None:
+            return self.talk_engine.begin(reply)
+        from . import talker                             # the floor itself, with a key people put in (ai_keys.py)
+        try:
+            said = {} if self.ai_keys.given else self.hubs[project].get("")
+            owners = self._owners(said, self.login() or {}) if isinstance(said, dict) else []
+        except (urllib.error.URLError, OSError, ValueError):
+            owners = []
+        if self.talk_later is not None:                  # (a copy whose work is done by whichever copy has the chance: shared.SignIns)
+            return self.talk_later(project, number, len(turns) - 1, owners)
+        threading.Thread(target=talker.write, args=(reply, self.ai_keys, owners), daemon=True).start()
 
     def _talking(self, project: str, number: int) -> tuple:
         from . import intake
-        if self.talk_engine is None:
+        if not self._talks_here():
             raise decide.Refused(intake.NOT_ON)
         page, gh, cfg, me = self._asking(project)
         talks = self._talks(project)
@@ -1437,11 +1478,8 @@ class Projects:
         if self.ai_keys.given:
             return {"here": False, "given": self.ai_keys.given}
         from . import ai_keys
-        owner, found = said.get("owner") if isinstance(said.get("owner"), dict) else {}, {}
         try:
-            for level, number in (("project", said.get("id")), ("organisation", owner.get("id") if owner.get("type") == "Organization" else None), ("person", me["id"])):
-                if number is not None:
-                    found[level] = self.ai_keys.look(level, number)
+            found = {level: self.ai_keys.look(level, number) for level, number in self._owners(said, me)}
         except ai_keys.KeyRefused as e:
             raise CannotAnswer(str(e)) from None
         there = [level for level in ai_keys.LEVELS if found.get(level)]
@@ -4476,6 +4514,10 @@ def build(argv: list[str] | None = None, sharing: dict | None = None, proxied: b
                 raise ValueError("--ai-keys (or FACTORY_AI_KEYS) goes with --store, and not with FACTORY_AI_KEY or FACTORY_AI_KEY_FILE: people's keys are kept in that table.")
             if args.ai_keys:
                 people_keys = ai_keys.Keys(table, kms.key(args.ai_keys, os.environ, "--ai-keys"), "https://" + site.host)
+            from . import talker                         # noqa: PLC0415
+            people_keys.model = os.environ.get("FACTORY_AI_MODEL") or talker.MODEL
+            if not talker.MODELS.fullmatch(people_keys.model):
+                raise ValueError(f"FACTORY_AI_MODEL takes the name of one of Anthropic's models, such as {talker.MODEL}.")
         except ValueError as e:
             print(f"{e} Nothing was started.", file=sys.stderr)
             return 2

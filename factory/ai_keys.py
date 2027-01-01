@@ -32,6 +32,7 @@ LEVELS = ("project", "organisation", "person")           # the nearest first
 KINDS = {"anthropic": re.compile(r"sk-ant-(?!oat|ort|admin|sid)[A-Za-z0-9_-]{20,250}")}      # {kind: what one looks like}. Another provider, or a subscription's, is one more here
 REFUSED, CREDIT = "refused", "credit"                    # why one stopped: invalid, revoked or not allowed; or out of credit, or over its limit
 LIKE_A_KEY = re.compile(r"sk-[A-Za-z0-9_*.-]{4,}|[A-Za-z0-9_+/=-]{32,}")
+RESTS = 600                                              # seconds a key that stopped is left alone; then it is tried again, and working clears its mark
 WORDS = 300                                              # characters of a provider's own words that are kept and shown
 
 NOT_A_KEY = "That is not an Anthropic API key. One begins sk-ant-api."
@@ -64,7 +65,7 @@ def shown(held: dict | None) -> dict | None:
 
 class Keys:
     """The keys of one floor. `store`: the floor's table; `locker`: kms.Key; `server`: the floor's own address."""
-    given = None
+    given, model = None, ""                              # `model`: which the engine asks for (talker.py), set as the floor starts
 
     def __init__(self, store, locker, server: str, clock=time.time):
         self.store, self.locker, self.server, self.clock = store, locker, server, clock
@@ -98,6 +99,19 @@ class Keys:
     def look(self, level: str, owner: int) -> dict | None:
         held = self._held(level, owner)
         return shown(held[1]) if held else None
+
+    def opened(self, level: str, owner: int) -> tuple | None:
+        """(the item's version, the key itself), for the one call about to be made; None where there is none worth trying. KeyRefused where it
+        cannot be told now."""
+        held = self._held(level, owner)
+        if held is None or (held[1].get("stopped") and self.clock() - held[1]["stopped"]["at"] < RESTS):
+            return None
+        try:
+            return held[0], self.locker.unlock(held[1]["locked"], self._words(level, owner, held[1]["kind"])).decode("ascii")
+        except kms.Refused:
+            return None                                  # not what this floor locked for this owner: never used
+        except (kms.Unreachable, ValueError):
+            raise KeyRefused(NOT_READ) from None
 
     def put(self, level: str, owner: int, key, me: dict) -> dict:
         """Lock it and keep it, in place of any there was."""
@@ -136,11 +150,19 @@ class Keys:
 class Given:
     """The one key a floor without AWS is given as it starts. Nothing is kept, set or removed here."""
 
+    model = ""
+
     def __init__(self, key: str):
         kind = kind_of(key)
         if kind is None:
             raise ValueError("does not hold an Anthropic API key (one begins sk-ant-api)")
         self._key, self.given = key, {"kind": kind, "last4": key[-4:]}
+
+    def opened(self, *_) -> tuple:
+        return "", self._key
+
+    def mark(self, *_) -> None:
+        """Nothing is kept here, so nothing is marked: what went wrong is said where the key was used."""
 
     def __repr__(self) -> str:
         return "<ai key>"

@@ -931,6 +931,15 @@ function notReady(got) {
   const go = el("a", "s-go", "Switch on requests"); go.href = at; go.rel = "noopener";
   return [el("p", null, got.why), go];
 }
+// What went wrong with the AI, where it was being used: ours in plain words, then the service's own.
+const whyOf = why => why ? add(el("p", "warn"), icon("warn", "Warning"), " " + why.said + (why.status ? " (" + why.status + ")" : ""), why.words ? el("q", "theirs", why.words) : null) : null;
+// EVERY PART THAT NEEDS AN AI KEY says so in its own place with this one line, where none works for this person here: `needs` is the server's
+// word ("key": there is none; "working": what there is has stopped). The link goes to the project's own for its admin, else to the person's.
+function needsKey(needs) {
+  const a = el("a", null, needs === "key" ? "Add a key" : "Replace it"); a.href = address("settings");
+  a.addEventListener("click", e => { e.preventDefault(); if (!access || access.standing !== "admin") return openMyKey(); goSection("settings"); const at = document.querySelector("#keys input, #keys button"); if (at) at.focus(); });
+  return add(el("p", "warn"), icon("key"), needs === "key" ? " You need to add an AI key to talk a request through first. " : " The AI key here has stopped working. ", a);
+}
 let asksAgain = null;
 // (0.160.30) What is still to come in a section: grey rows, in the one loading style (`.sk`), until the answer takes their place.
 function waitRows(n) {
@@ -947,7 +956,7 @@ function showAsk() {
   what.id = "ask-what"; what.rows = 8; what.maxLength = 40000;
   const tl = el("label", null, "Title"), wl = el("label", null, "What should it do?"); tl.htmlFor = title.id; wl.htmlFor = what.id;
   go.type = "button"; said.setAttribute("role", "status");
-  add(form, tl, title, wl, what, go, said);
+  const need = el("div"); add(form, need, tl, title, wl, what, go, said);      // (need: where an AI key is missing, over the ordinary Send)
   form.hidden = true;
   top.append(waitRows(4)); list.append(waitRows(6));
   let timer = null, sending = false, last = null, talking = null;
@@ -969,6 +978,7 @@ function showAsk() {
     if (!got.ready) { add(top, ...notReady(got)); form.hidden = true; return; }
     add(top, aiKeyNext());
     form.hidden = !got.may || !!talking;
+    need.replaceChildren(); if (got.may && got.talk_needs) need.append(needsKey(got.talk_needs));
     if (!got.may) top.append(el("p", null, got.why || "You need write access to send requests."));
     else top.append(el("p", "quiet", (got.today || 0) + " of " + got.per_day + " requests used in the last day"));
     list.append(el("div", "k", "Your requests"));
@@ -1106,8 +1116,8 @@ function showAsk() {
     const draw = () => {
       log.replaceChildren();
       for (const turn of t.turns) {
-        const said = turn.text || (turn.sealed ? (turn.cut ? "(The factory stopped while answering. Say something to ask again.)" : "") : "The factory is reading it…");
-        add(log, add(el("p", turn.who === "person" ? null : "theirs"), el("span", "st", turn.who === "person" ? (turn.by ? "@" + turn.by + ": " : "You: ") : "The factory: "), document.createTextNode(said)));
+        const said = turn.text || (turn.sealed ? (turn.cut && !turn.why ? "(The factory stopped while answering. Say something to ask again.)" : "") : "The factory is reading it…");
+        add(log, add(el("p", turn.who === "person" ? null : "theirs"), el("span", "st", turn.who === "person" ? (turn.by ? "@" + turn.by + ": " : "You: ") : "The factory: "), document.createTextNode(said)), whyOf(turn.why));
       }
       offer.replaceChildren();
       const v = t.versions[t.versions.length - 1], answering = t.turns.length && !t.turns[t.turns.length - 1].sealed;
@@ -1134,10 +1144,11 @@ function showAsk() {
       try {
         const got = await api("projects/" + project + "/my-requests/" + number + "/talk?turn=" + at + "&at=" + from);
         for (const turn of got.turns) {
-          if (turn.i < t.turns.length) { const mine = t.turns[turn.i]; mine.text = mine.text.slice(0, turn.from) + turn.text; mine.sealed = turn.sealed; mine.cut = turn.cut; }
-          else t.turns.push({who: turn.who, text: turn.text, sealed: turn.sealed, cut: turn.cut, by: turn.by});
+          if (turn.i < t.turns.length) { const mine = t.turns[turn.i]; mine.text = mine.text.slice(0, turn.from) + turn.text; mine.sealed = turn.sealed; mine.cut = turn.cut; mine.why = turn.why; }
+          else t.turns.push({who: turn.who, text: turn.text, sealed: turn.sealed, cut: turn.cut, why: turn.why, by: turn.by});
         }
         t.versions = got.versions || []; t.state = got.state; draw();
+        if (!t.told && t.turns.some(turn => turn.why)) { t.told = true; askKeys(true); }      // (the key may have been marked: the banner and the menu say so)
       } catch (e) { note.textContent = String(e.message || e); }
       if (t.state !== "agreed") t.timer = setTimeout(poll, t.turns.length && !t.turns[t.turns.length - 1].sealed ? 1000 : 3000);
     };

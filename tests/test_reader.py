@@ -336,6 +336,16 @@ class WhatItForgets(unittest.TestCase):
         run.wire.instead = lambda req: review_gate.HTTPError(req.full_url, 401, "No", {}, io.BytesIO(b""))
         self.assertEqual((run.again(60), run.items()), ("no pass", []))
 
+    def test_taken_away_as_github_says_all_that_is_kept_goes_and_nobody_elses(self):
+        """What hears from GitHub deletes by `wipe`: every name the reader and the floor keep a project under, in requests AWS takes."""
+        run, sizes, real = Run(at=(0,)), [], store.Memory.wipe
+        for name in (f"copy/{NUMBER}", AGAIN, f"copy/{NUMBER + 99}", f"reader/copy/{NUMBER + 99}"):
+            run.table.put(name, {"x": 1})
+        run.table.wipe = lambda names: sizes.append(len(names)) or real(run.table, names)
+        copied.wipe(run.table, [NUMBER, *range(NUMBER + 1, NUMBER + 12)])      # (five names of each)
+        self.assertEqual(run.items(), [f"copy/{NUMBER + 99}", f"reader/copy/{NUMBER + 99}"])
+        self.assertEqual((sum(sizes), max(sizes) <= store.WIPED), (60, True))
+
     def test_taken_off_by_hand_all_of_it_goes(self):
         run = Run(at=(0,))
         run.table.put(f"copy/{NUMBER}", {"x": 1})
@@ -344,8 +354,9 @@ class WhatItForgets(unittest.TestCase):
 
     def test_taken_off_while_a_reading_is_made_nothing_is_left(self):
         run, real = Run(at=(0,)), reader.status.gather
-        with mock.patch.object(reader.status, "gather", lambda *a, **k: (copied.remove(run.table, NUMBER), real(*a, **k))[1]):
-            self.assertEqual((run.again(60), run.lines[-1], run.items()), ("stopped", f"Reader {NUMBER}: stopped, not kept.", []))
+        for taken in (lambda: copied.remove(run.table, NUMBER), lambda: copied.wipe(run.table, [NUMBER])):      # by hand, and as GitHub says
+            with mock.patch.object(reader.status, "gather", lambda *a, **k: (taken(), real(*a, **k))[1]):
+                self.assertEqual((run.again(60), run.lines[-1], run.items()), ("stopped", f"Reader {NUMBER}: stopped, not kept.", []))
 
     def test_a_reading_under_way_when_its_turn_is_taken_from_it_leaves_nothing(self):
         for at in (1, 2):                                # before it is written, and while it is
@@ -912,7 +923,7 @@ class TheLog(unittest.TestCase):
         self.assertEqual({one.attr for one in ast.walk(tree) if isinstance(one, ast.Attribute) and isinstance(one.value, ast.Name) and one.value.id == "copied"}, {"Readings", "Reading", "due", "stores"})
         self.assertEqual(SOURCE.count("copied.stores"), SOURCE.count("copied.stores.StoreError"))
         way = next(one for one in ast.walk(ast.parse((ROOT / "factory" / "copied.py").read_text(encoding="utf-8"))) if isinstance(one, ast.ClassDef) and one.name == "Readings")
-        self.assertEqual({one.func.attr for one in ast.walk(way) if isinstance(one, ast.Call) and isinstance(one.func, ast.Attribute) and ast.unparse(one.func.value) == "self.store"}, {"get", "put", "delete", "lease", "leased", "release"})
+        self.assertEqual({one.func.attr for one in ast.walk(way) if isinstance(one, ast.Call) and isinstance(one.func, ast.Attribute) and ast.unparse(one.func.value) == "self.store"}, {"get", "put", "delete", "wipe", "lease", "leased", "release"})
         run, asked = Run(at=()), []
         for name in ("put", "delete", "lease", "wipe"):
             setattr(run.table, name, lambda key, *a, real=getattr(run.table, name), name=name, **k: asked.append((name, key)) or real(key, *a, **k))

@@ -398,6 +398,11 @@ def key(number: int) -> str:
     return f"copy/{number}"
 
 
+def readers(number: int) -> list[str]:
+    """The names of all the reader keeps of a project (`Readings`): its turn first, so that a reading under way when they are deleted keeps nothing either (`keep`)."""
+    return [f"reader/{kind}/{number}" for kind in ("turn", "reading", "copy", "again")]
+
+
 # ── what the reader keeps (reader.py) ─────────────────────────────────────────────────────────────────────────────
 # THE PARTS OF A READING THAT ARE KEPT, and of each change in one. docs/READER.md has the same list, with who sees each on GitHub.
 PARTS = ("repository", "as_of", "days", "rules", "note", "open", "accepted", "closed", "open_cut_short", "closed_cut_short", "review_station", "unattended", "lines", "hoppers", "lessons",
@@ -485,12 +490,12 @@ class Readings:
         return False
 
     def forget(self, number: int, floors_too: bool = False) -> None:
-        """Delete what the reader kept; its turn first, so that a reading under way keeps nothing either (`keep`). `floors_too`: the floor's own copy
-        as well, when GitHub has said that the App is gone from the project, by the request that can do no more than that (`wipe`)."""
-        for kind in ("turn", "reading", "copy", "again"):
-            self.store.delete(f"reader/{kind}/{number}")
+        """Delete what the reader kept. `floors_too`: the floor's own copy
+        as well, when GitHub has said that the App is gone from the project, by the request that can do no more than that (store.wipe)."""
+        for name in readers(number):
+            self.store.delete(name)
         if floors_too:
-            wipe(self.store, [number])
+            self.store.wipe([key(number)])
 
 
 class Copies:
@@ -554,9 +559,10 @@ class Copies:
 
 
 def wipe(store, numbers: list) -> None:
-    """Delete these repositories' copies, some at a time, by a request that can neither look at one nor be told of it (store.wipe):
+    """Delete these repositories' copies, and what the reader kept of them, some at a time, by a request that can neither look at one nor be told of it (store.wipe):
     for what may do no more than that. Every one is tried; it raises when any could not be."""
-    parts = [[key(n) for n in numbers[i:i + stores.WIPED]] for i in range(0, len(numbers), stores.WIPED)]
+    names = [name for n in numbers for name in (key(n), *readers(n))]
+    parts = [names[i:i + stores.WIPED] for i in range(0, len(names), stores.WIPED)]
     with concurrent.futures.ThreadPoolExecutor(8) as several:
         for one in [several.submit(store.wipe, part) for part in parts]:
             one.result()                                 # (leaving the block waits for the rest)

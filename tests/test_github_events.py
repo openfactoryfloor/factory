@@ -389,7 +389,8 @@ class OnLambda(unittest.TestCase):
             self.assertEqual(self.send("installation_repositories", what, n=20, copy=copy)["statusCode"], 202)
             self.assertEqual(self.send("installation_repositories", {**what, "installation": {"id": THEIRS}, "repositories_removed": repos((SHOP, 103))}, n=21, copy=copy)["statusCode"], 202)      # nor an installation that is not on the list
         self.assertEqual([(target, body) for target, _, body, _ in self.copies.asked],
-                         [("BatchWriteItem", {"RequestItems": {"factory-copy": [{"DeleteRequest": {"Key": {"name": {"S": f"{HOST}|copy/{n}"}}}} for n in (NUMBER, 102)]}})])
+                         [("BatchWriteItem", {"RequestItems": {"factory-copy": [{"DeleteRequest": {"Key": {"name": {"S": f"{HOST}|{kind}/{n}"}}}} for n in (NUMBER, 102)
+                                                                                 for kind in ("copy", "reader/turn", "reader/reading", "reader/copy", "reader/again")]}})])      # (the reader's, on the owner's word of 1 January 2027)
         self.assertEqual(sorted(self.copies.items), [f"{HOST}|copy/103", *(f"other.example.com|copy/{n}" for n in (NUMBER, 102, 103))])
         self.assertIn(f"github-events: {ge.FORGOTTEN} (2 repositories)", self.out.getvalue().splitlines())
         self.assertGreater(slept.mock_calls[0].args[0], ge.news.REMEMBERED)      # past what a floor remembers of the marks
@@ -418,7 +419,7 @@ class OnLambda(unittest.TestCase):
         self.copies.before = lambda *a: order.append(sum("|moved/" in name for name in self.inbox.items))
         with mock.patch.dict(os.environ, {"FACTORY_COPY": "dynamodb://factory-copy"}), mock.patch.object(ge.time, "sleep") as slept:
             self.assertEqual(self.send("installation", event(repository=None, action="deleted", repositories=repos(*many)), copy=ge.Copy())["statusCode"], 202)
-        self.assertEqual((self.copies.items, len(order), min(order), len(slept.mock_calls)), ({}, 25, 601 - ge.REPOSITORIES, 1))      # (the first hundred were looked for, and are not served)
+        self.assertEqual((self.copies.items, len(order), min(order), len(slept.mock_calls)), ({}, 121, 601 - ge.REPOSITORIES, 1))      # (five names of each of 601, 25 in a request; the first hundred were looked for, and are not served)
         self.assertIn(f"{HOST}|moved/{NUMBER}", self.inbox.items)
         self.assertNotIn(f"{HOST}|moved/10000", self.inbox.items)
 

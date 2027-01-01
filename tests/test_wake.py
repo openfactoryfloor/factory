@@ -91,7 +91,7 @@ class ThePage(unittest.TestCase):
 
     def test_it_opens_from_the_reading_and_github_is_asked_nothing_about_the_project(self):
         self.keeps()
-        with mock.patch.object(self.floor.projects, "_for_the_history"):
+        with mock.patch.object(self.floor.projects, "_for_the_history", return_value=False):
             self.assertEqual(self.floor.shown(), (TITLE, False))
             version = self.floor.projects.version(mb.SHOP)
         self.assertTrue(version["version"])
@@ -100,7 +100,7 @@ class ThePage(unittest.TestCase):
 
     def test_a_newer_one_moves_the_page(self):
         self.keeps()
-        with mock.patch.object(self.floor.projects, "_for_the_history"):
+        with mock.patch.object(self.floor.projects, "_for_the_history", return_value=False):
             first = self.floor.projects.version(mb.SHOP)["version"]
             self.floor.at[0] += 30
             self.keeps(title="Newer")
@@ -154,13 +154,13 @@ class ThePage(unittest.TestCase):
     def test_something_came_since_the_reader_is_started_once_and_the_page_says_so(self):
         self.keeps()
         self.floor.told(changes=[1])
-        self.floor.at[0] += 5                            # (past what a floor remembers of the marks)
+        self.floor.at[0] += 6                            # (past what a floor remembers of the marks, and shared.COPIED_SECONDS)
         for _ in range(5):
             self.assertEqual(self.floor.shown(), (TITLE, True))
             self.floor.at[0] += 3
         self.assertEqual(self.floor.starts, [1])
         self.keeps(title="Newer")
-        with mock.patch.object(self.floor.projects, "_for_the_history"):
+        with mock.patch.object(self.floor.projects, "_for_the_history", return_value=False):
             self.assertEqual(self.floor.shown(), ("Newer", False))
 
     def test_nothing_checked_for_a_quarter_of_an_hour_it_opens_at_once_and_the_reader_is_started(self):

@@ -2182,9 +2182,10 @@ class Projects(app.Projects):
         if found is None:
             return None
         report, at, start = found
-        now, came, held = room.clock(), self._marks()[0], self.kept.get((project, "report"))
+        now, held = room.clock(), self.kept.get((project, "report"))
         usable = report is not None and at >= (said.get("decided") or 0) and all(later_of(report, one) is report for one in (said.get("newest"), held and held[1]))
-        if usable and now - at < READER_QUIET and (came is None or at >= came + SETTLE):
+        good = self._kept_for(project, report)           # (less than KEPT_SECONDS: something came since it)
+        if usable and now - at < (good if good < app.KEPT_SECONDS else READER_QUIET):
             return {**report, "reading": True} if self._for_the_history(said, held) else report
         of, first, last = room.started
         if of != at:

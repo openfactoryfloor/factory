@@ -74,7 +74,7 @@ class Hub:
 
 
 def as_shown(path):
-    """(0.160.7) What GitHub says now of change 12, at the version `report` shows, which has passed (decide.change_now, tested on
+    """(0.160.9) What GitHub says now of change 12, at the version `report` shows, which has passed (decide.change_now, tested on
     a made-up project in tests/test_read_what_changed.py). Nothing for what is not there."""
     when, bot = "2026-01-04T00:00:00Z", {"login": "github-actions[bot]", "type": "Bot", "id": 41898282}
     record = {"id": 1, "created_at": when, "updated_at": when, "user": {"login": "carol", "type": "User", "id": 9}, "author_association": "COLLABORATOR",

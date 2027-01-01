@@ -505,7 +505,7 @@ class Merging(unittest.TestCase):
                 self.refused(words)
 
     def test_or_when_github_cannot_be_asked(self):
-        with mock.patch.object(shared.decide.review_gate, "CONTEXT", None), mock.patch("factory.events.export", side_effect=OSError("x")):
+        with mock.patch.object(shared.decide.review_gate, "CONTEXT", None), mock.patch("factory.events.head_review_events", side_effect=OSError("x")):
             self.refused("GitHub could not be asked how that change stands")
 
     def test_or_when_something_came_of_it_within_the_second(self):

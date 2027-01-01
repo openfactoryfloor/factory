@@ -110,6 +110,7 @@ COST_DAYS = 7                    # how far back the app's cost report looks
 COST_WAIT = 20                   # how long an ask waits for a report being worked out before it says "still working": shorter than any proxy waits
 LOOK = "look"                    # what anybody may do
 ASKED_SECONDS = 900              # how long the same thing is not asked of GitHub a second time from here
+WRITE_OFF = "Write access is switched off for this project on this floor."      # (0.160.29) said wherever the floor, not GitHub, keeps a project read only
 DECIDE = "decide"                # merge what has passed, release what is held, give a go-ahead: only when the app was started to allow it,
                                  # and only for someone GitHub lets write to the project (decide.py)
 ACT = re.compile(r"/api/v1/projects/(?P<project>[^/]+/[^/]+)/(?P<what>release|go-ahead|merge|send-back|bin|unbin)")
@@ -1115,11 +1116,11 @@ class Projects:
         if project not in self.hubs:
             raise NotFound(project)
         if not self._decides():                          # (a listed project whose record says no is refused in the very words a floor that only looks is)
-            raise decide.Refused("This app was started to look only. Start it with --decide to decide from it.")
+            raise decide.Refused(WRITE_OFF + ("" if self.room is not None else " Start the app with --decide to switch it on."))      # (the second to somebody running it for themselves)
         allowed = self.access(project)
         if DECIDE not in allowed["may"]:
-            raise decide.Refused("This project is archived on GitHub: nobody can change it, so there is nothing to decide from here." if allowed.get("archived") and allowed.get("standing") in ("admin", "write")
-                                 else "GitHub does not let your account change this project, so there is nothing to decide from here.")
+            raise decide.Refused("This project is archived on GitHub: nobody can change it." if allowed.get("archived") and allowed.get("standing") in ("admin", "write")
+                                 else "You have read only access to this project on GitHub.")
         # The reading and the factory file are taken before the one-at-a-time lock, not inside it: a reading can
         # take a minute, and inside the lock one person's slow reading would hold up everybody else's decisions.
         # It is still the reading it would have been. If anybody's decision had its turn between this reading
@@ -1277,7 +1278,7 @@ class Projects:
         if project not in self.hubs:
             raise NotFound(project)
         if not self._decides():
-            raise decide.Refused("This floor was started to look only, so requests are not sent from it.")
+            raise decide.Refused(WRITE_OFF)
         me = self.login() or {}
         if type(me.get("id")) is not int or not isinstance(me.get("login"), str):
             raise CannotAnswer("Who you are on GitHub could not be told just now. Try again in a moment.")
@@ -1289,7 +1290,7 @@ class Projects:
         if project not in self.hubs:
             raise NotFound(project)
         if not self._decides():
-            return {"ready": False, "why": "This floor was started to look only, so requests are not sent from it.", "requests": []}
+            return {"ready": False, "why": WRITE_OFF, "requests": []}
         page, gh, cfg, me = self._asking(project)
         try:
             listed = page.listing(gh, self, cfg, me)

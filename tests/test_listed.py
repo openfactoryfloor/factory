@@ -42,7 +42,7 @@ def kept_as(name, number=None):
     return f"{name.lower()}#{number or REPOS[name.lower()][0]}"
 
 
-LOOK_ONLY = {"error": "This app was started to look only. Start it with --decide to decide from it."}
+LOOK_ONLY = {"error": "Write access is switched off for this project on this floor."}
 
 
 def named(project):

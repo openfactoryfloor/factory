@@ -297,7 +297,7 @@ class Missing(unittest.TestCase):
             with self.subTest(missing):
                 hopper, _, why = intake.Page.setup(config.parse(text))
                 self.assertIsNone(hopper)
-                self.assertIn(missing, why)
+                self.assertEqual(why, "Requests aren't switched on for this project yet.")      # (0.160.29) plain words; docs/REQUESTS.md names the parts
         self.assertEqual(intake.Page.setup(config.parse(ASKED))[2], "")
 
     def test_no_builder_workflow(self):
@@ -305,8 +305,8 @@ class Missing(unittest.TestCase):
         with mock.patch("urllib.request.urlopen", Writing(shop)):
             gh, page = review_gate.GitHub(PROJECT, "t"), intake.Page(PROJECT, clock=lambda: NOW)
             said = page.listing(gh, Floor(), config.parse(ASKED), ME)
-            self.assertEqual((said["ready"], said["requests"]), (False, []))
-            self.assertIn(".github/workflows/factory-builder.yml", said["why"])
+            self.assertEqual((said["ready"], said["requests"], said["off"]), (False, [], True))
+            self.assertEqual(said["why"], "Requests aren't switched on for this project yet.")
             with self.assertRaises(intake.PageRefused):
                 page.send(gh, Floor(), config.parse(ASKED), ME, "A title", "")
         self.assertEqual(shop.wrote, [])
@@ -388,7 +388,7 @@ class OldBuilders(unittest.TestCase):
         self.assertEqual(page.refusal(JOBS.format(sha=OLD, ref=OLD)), intake.OUTDATED)              # known, and older: the project's builder
         unknown = JOBS.format(sha="c" * 40, ref="c" * 40)                                             # a commit this copy has never seen
         self.assertEqual(page.refusal(unknown), intake.OUTDATED_OR_UNKNOWN)
-        self.assertIn("or this floor does not know that builder version yet: update the floor", intake.OUTDATED_OR_UNKNOWN)
+        self.assertIn("or this floor, needs updating", intake.OUTDATED_OR_UNKNOWN)
         self.assertEqual(self.page({}, lambda *a, **k: (_ for _ in ()).throw(OSError("no git"))).refusal(WORKFLOW), intake.OUTDATED_OR_UNKNOWN)
         self.assertEqual(self.page({intake.BUILDER_COMMITS: OLD}).refusal(unknown), intake.OUTDATED)     # told a set: never "update the floor"
         self.assertEqual(page.new_enough(WORKFLOW), True)

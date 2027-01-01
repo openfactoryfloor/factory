@@ -323,6 +323,7 @@ const THEMES = [{"name": "classic", "label": "Classic", "drawing": "factory"}, {
   body.no-project :is(#who, #reading-line, #where-asof) { display: none !important; }
   .s-card .s-where { display: block; margin-top: 4px; font: 400 12px var(--mono); color: var(--soft); overflow-wrap: anywhere; }
   .s-more { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; } .s-more a.s-go { margin-top: 0; }
+  #panel .win .ask-top a.s-go { display: inline-block; background: var(--accent); color: var(--card); border-radius: 6px; padding: 6px 14px; font-weight: 600; text-decoration: none; margin-top: 8px; }
   .s-card a.s-go { display: inline-block; background: var(--accent); color: var(--card); border-radius: 6px; padding: 6px 14px; font-weight: 600; text-decoration: none; margin-top: 8px; }
   .s-card a.s-add { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; border: 1px solid var(--rule); border-radius: 6px; padding: 4px 10px; font-size: 13px; font-weight: 600; color: var(--ink); text-decoration: none; background: var(--card); }
   .s-card a.s-add.s-go { display: inline-flex; background: var(--accent); color: var(--card); padding: 6px 14px; font-size: inherit; } .s-card a.s-add:hover { border-color: var(--accent); } .s-card a.s-add:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
@@ -536,7 +537,7 @@ const THEMES = [{"name": "classic", "label": "Classic", "drawing": "factory"}, {
 <p id="next" class="next" hidden></p>
 <section id="signin" hidden>
   <h2>Sign in to see your factory</h2>
-  <p>Anything you decide here is done on GitHub as you.</p>
+  <p>Anything you do here is done on GitHub as you.</p>
   <p id="signin-who" hidden></p>
   <p id="signin-kept" hidden></p>
   <p id="signin-ended" hidden>Your sign-in has ended.</p>
@@ -910,6 +911,22 @@ const ASKED_WORDS = {"asked": "Asked", "being built": "Being built", "stuck": "S
 const STAGE_WORDS = {"checking": "Being checked", "revising": "Being revised", "ready": "Ready to merge", "person": "Needs a person", "conflicts": "Doesn't fit"};
 // The colour of a request's stage (v0.138.0): green ready, amber waiting on somebody, red stuck, grey done with.
 const askTone = r => r.stage === "ready" ? "go" : r.stage === "conflicts" || r.status === "stuck" ? "stop" : r.stage === "person" ? "wait" : "idle";
+// (0.160.29) Requests not switched on here. An admin gets the one press "Add factory" and "Finish setup" are (the account
+// service adds what is missing); back from it, the ring, until the parts are there, for twelve minutes at most.
+const justSetUp = () => !!(justAdded && addedTo && same(addedTo, project)), openedAt = Date.now();
+const switchingOn = got => !!(got && got.off && justSetUp() && Date.now() - openedAt < 720000);
+const aiKeyNext = () => { const at = justSetUp() && justAdded === "key" ? setUpLink(project) : null; if (!at) return null; const a = el("a", null, "add your AI's key"); a.href = at; a.rel = "noopener"; return add(el("p"), document.createTextNode("Next step: "), a); };
+function notReady(got) {
+  if (switchingOn(got)) {
+    const see = el("a", null, "See the change"); see.href = "https://github.com/" + project + "/pulls"; see.target = "_blank"; see.rel = "noopener noreferrer";
+    return [add(el("p"), el("span", "spin"), document.createTextNode(" Switching on… "), see), aiKeyNext()];
+  }
+  const at = got.off && access && access.standing === "admin" && !access.archived ? setUpLink(project) : null;
+  if (!at) return [el("p", null, got.why || "Requests cannot be sent from here yet.")];
+  const go = el("a", "s-go", "Switch on requests"); go.href = at; go.rel = "noopener";
+  return [el("p", null, got.why), go];
+}
+let asksAgain = null;
 function showAsk() {
   const d = drawer("Request a change", []), top = el("div", "ask-top"), form = el("div", "act"), chat = el("div", "talk"), list = el("div");
   d.append(top, form, chat, list);
@@ -925,7 +942,7 @@ function showAsk() {
   // What was sent from this window, from each send's own answer: shown at once, until a reading of the list has it
   // (GitHub's list of issues can take a moment to show a new one), for ten minutes at most.
   let sentHere = [];
-  const later = () => { clearTimeout(timer); timer = setTimeout(() => { if (!d.isConnected) return; if (document.hidden) later(); else read(); }, 120000); };
+  const later = (ms = 120000) => { clearTimeout(timer); timer = setTimeout(() => { if (!d.isConnected) return; if (document.hidden) later(ms); else read(); }, ms); };
   const moving = got => !!(got && got.ready && (got.requests || []).some(r => r.status === "asked" || r.status === "being built"));
   const withSent = got => {
     if (!got || !got.ready) return got;
@@ -937,7 +954,8 @@ function showAsk() {
     last = shown;
     const got = withSent(shown);
     top.replaceChildren(); list.replaceChildren();
-    if (!got.ready) { top.append(el("p", null, got.why || "Requests cannot be sent from here yet.")); form.hidden = true; return; }
+    if (!got.ready) { add(top, ...notReady(got)); form.hidden = true; return; }
+    add(top, aiKeyNext());
     form.hidden = !got.may || !!talking;
     if (!got.may) top.append(el("p", null, got.why || "You need write access to send requests."));
     else top.append(el("p", "quiet", (got.today || 0) + " of " + got.per_day + " requests used in the last day"));
@@ -1038,8 +1056,9 @@ function showAsk() {
     try { got = await api("projects/" + project + "/my-requests"); }
     catch (e) { if (e.signIn) return askToSignIn(); if (d.isConnected) { top.replaceChildren(el("p", "warn", String(e.message || e))); later(); } return; }
     if (!d.isConnected) return;
-    fill(got); if (moving(withSent(got))) later(); else clearTimeout(timer);
+    fill(got); if (switchingOn(got)) later(15000); else if (moving(withSent(got))) later(); else clearTimeout(timer);
   };
+  asksAgain = () => { if (d.isConnected && last && !last.ready) fill(last); };      // (who is looking, or the account service's address, came after the list)
   go.addEventListener("click", async () => {
     if (sending) return;                                       // one press is one request
     if (!title.value.trim()) { said.textContent = "Give it a title."; title.focus(); return; }
@@ -3742,7 +3761,7 @@ function askRepositories() {
   if (!(me && me.sign_in && me.signed_in)) return null;
   reposAsked = api(afresh ? "repositories?back=1" : "repositories").then(r => { repos = r && Array.isArray(r.repositories) ? r : null; reposWhy = ""; if (backAt) lookedAgain = Date.now(); },
     e => { repos = null; reposWhy = e.gone || e.signIn ? "" : String(e.message || e); })
-    .then(() => { drawProjectPicker(); if (justAdded) nextStep(); if (section === "home" || section === "setup" || (section === "settings" && access && access.by_hand)) drawSection(); else if (section === "people" && hasRoles(orgNow())) { drawSection(); askRole(); } });
+    .then(() => { drawProjectPicker(); if (justAdded) nextStep(); if (asksAgain) asksAgain(); if (section === "home" || section === "setup" || (section === "settings" && access && access.by_hand)) drawSection(); else if (section === "people" && hasRoles(orgNow())) { drawSection(); askRole(); } });
   return reposAsked;
 }
 function noFloor() {
@@ -3943,8 +3962,10 @@ async function whoIsLooking(said) {
     const login = access.login ? "@" + access.login : "";
     document.getElementById("login").textContent = login;
     document.getElementById("badge").textContent = access.login ? access.login.replace(/[^A-Za-z0-9]/g, "").slice(0, 2).toUpperCase() : "";
-    who.textContent = access.standing === "none" ? "No access" : access.archived ? "Archived" : access.standing === "read" ? "Read only" : canWrite() && !mayDecide() ? "Look-only" : "";      // (Look-only: this floor's own setting, not GitHub's)
+    who.textContent = access.standing === "none" ? "No access" : access.archived ? "Archived" : access.standing === "read" ? "Read only" : canWrite() && !mayDecide() ? "Read only" : "";
+    who.title = canWrite() && !mayDecide() ? "Write access is switched off for this project on this floor" : "";      // (0.160.29) this floor's own setting, not GitHub's
     if (document.body.classList.contains("ready")) freshSection();      // what is said to somebody who can review
+    if (asksAgain) asksAgain();
   } catch (e) { access = {}; }
   nextStep();
 }
@@ -4333,7 +4354,7 @@ function drawAgents(d, list, made) {
   const name = el("input"), label = el("label", null, "Name"), go = el("button", "go", "Connect an agent"); name.type = "text"; name.maxLength = 30; name.id = "agents-name"; name.placeholder = "Claude"; name.autocomplete = "off"; label.htmlFor = name.id;
   pressed(go, async () => { await send("agents/start", {label: name.value.trim() || name.placeholder, all: true}); location.assign("/signin/agent"); }, said);
   const rows = list.agents.map(a => { const off = pressed(el("button", null, "Turn off"), async () => { await send("agents/off", {id: a.id}); await openAgents(); }, said); off.setAttribute("aria-label", "Turn off " + a.label);
-    return add(el("div", "one"), add(el("div", "line"), add(el("span"), el("b", null, a.label), el("span", "soft", " Looks only. " + (a.used ? "Last used " + a.used + "." : "Not used yet."))), off), whereItLooks(a, said)); });
+    return add(el("div", "one"), add(el("div", "line"), add(el("span"), el("b", null, a.label), el("span", "soft", " Read only. " + (a.used ? "Last used " + a.used + "." : "Not used yet."))), off), whereItLooks(a, said)); });
   d.replaceChildren(title, el("p", null, "An agent such as Claude or Codex can look at what you see here. It can change nothing. What it reads goes to whoever makes it."), ...rows, label, name,
     el("p", "soft", "It goes on when you sign out, for up to six months."), go, said, close);
 }

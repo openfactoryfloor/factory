@@ -178,6 +178,43 @@ def proof(found: dict) -> str:
     return " ".join([f"fold={FOLD}", f"lines={found['lines']}", f"whole={found['whole']}", f"hours={hours}", f"same={same['all']}", f"samework={sum(same[place] for place in WORK)}", f"better={found['better']}", "late=0", f"betterlines={sum(bool(one[3]) for one in found['each'])}", f"sameday={same_day(found)}", f"doubts={doubts}", "explained=0", *(f"{kind}={found['told'][kind]}" for kind in KINDS)])
 
 
+# THE RECEIVER'S LINES, when its log is given too: those that say why a `missed` was written (feed.leave), and no others.
+CAUSES = ("kept, begun afresh", "past the minute's share", "past the hour's share", "full")
+CAUSE = re.compile(r"([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(?:\.[0-9]{1,6})?(?:Z|\+00:00)? (?:[0-9]{4}/[0-9]{2}/[0-9]{2}/[A-Za-z0-9_.$\[\]-]{1,200} )?"
+                   rf"(feed: (?:{'|'.join(KINDS)}): (?:{'|'.join(CAUSES)})(?: \([0-9]{{1,4}} rows, [0-9]{{1,4}} numbers\))?(?: [0-9a-f]{{8}}(?:-[0-9a-f]{{4}}){{3}}-[0-9a-f]{{12}})?)")
+BEFORE_IT = datetime.timedelta(seconds=60)      # a reading takes what had come when it began, and writes its line when it is done
+
+
+def missed(lines, since: str = "", until: str = "") -> list[tuple]:
+    """[(project, when, [the receiver's lines that may be its cause])] for every line of the floor with `missed`: those of the causes since
+    a minute before that project's line before it. The receiver names no project, so it is a person who says which of them it was."""
+    found, causes = set(), set()
+    for line in (line.rstrip("\r\n") for line in lines):
+        said, cause = dated(line), CAUSE.fullmatch(line)
+        one = read(said[1]) if said[0] else None
+        try:
+            if one is not None and not one["old"]:
+                found.add((one["project"], datetime.datetime.fromisoformat(said[0]), one["missed"]))
+            elif cause:
+                causes.add((datetime.datetime.fromisoformat(cause.group(1)), cause.group(2)))
+        except ValueError:                               # a day there is not
+            continue
+    out = []
+    for project, when, was in sorted(found, key=lambda one: (int(one[0]), one[1])):
+        if was and not (since and when.isoformat() < since or until and when.isoformat() >= until):
+            last = max((other for of, other, _ in found if of == project and other < when), default=None)
+            out.append((project, when.isoformat(), [f"{at.isoformat()} {words_}" for at, words_ in sorted(causes) if at <= when and (last is None or at >= last - BEFORE_IT)]))
+    return out
+
+
+def why(found: list[tuple]) -> str:
+    out = ["what may explain each `missed`, from the receiver's log where it was given (it names no project: find the delivery by its id in the App's list before you write it down):"]
+    for project, when, causes in found:
+        out.append(f"  project {project}: {when}" + ("" if causes else ": nothing"))
+        out += [f"    {cause}" for cause in causes]
+    return "\n".join(out)
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description="Add up the floor's \"Feed of\" log lines. Read only; it asks nobody anything.")
     parser.add_argument("file", nargs="?", help="log lines; left out, what is piped in")
@@ -191,10 +228,13 @@ def main(argv=None) -> int:
         sys.stdin.reconfigure(errors="replace")
     if args.file:
         with open(args.file, encoding="utf-8", errors="replace") as lines:
-            found = total(lines, args.since, args.until)
+            given = list(lines)
     else:
-        found = total(sys.stdin, args.since, args.until)
+        given = list(sys.stdin)
+    found, gaps = total(given, args.since, args.until), missed(given, args.since, args.until)
     print(words(found))
+    if gaps:
+        print(why(gaps))
     print("\nFor FACTORY_FEED_PROOF, once somebody has read a cause for each of the `doubts` and written how many after `explained` (and after `late`, how much of `better` was proved to be a late delivery):\n" + proof(found))
     return 0
 

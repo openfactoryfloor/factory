@@ -1191,7 +1191,7 @@ The last makes the table, gives the floor's role and the function's leave to get
 
 **Turning it off:** `update NAME --feed off --receiver FUNCTION`. The table is left, with what is in it: the tool prints the command that deletes it. Once it is deleted, take `FACTORY_GITHUB_FEED` off the function (and `FACTORY_COPY`, once the table of stored copies is), or a delivery that takes something away is answered 503.
 
-**The receiver's log**, from 0.160.8: `feed: change: kept (1 rows, 1 numbers) 0123abcd-…` ends with GitHub's id for the delivery, all 36 characters of it. So does `could not be kept`, the line of one that GitHub shows as failed. GitHub's list of the App's deliveries has the same id. It is a random number: it opens nothing and names nobody.
+**The receiver's log**, from 0.160.8: `feed: change: kept (1 rows, 1 numbers) 0123abcd-…` ends with GitHub's id for the delivery, all 36 characters of it. So does `could not be kept`, the line of one that GitHub shows as failed. GitHub's list of the App's deliveries has the same id. It is a random number: it opens nothing and names nobody. From 0.160.15 `kept, begun afresh` stands in place of `kept` where nothing of that project was there before: the first delivery ever, or the first since it was removed, renamed, or made public or private. The floor's next line for it says `missed 1`.
 
 **The line in the floor's log**, found with the filter `"Feed of"`. It holds fixed words and numbers, the project by GitHub's number for it:
 
@@ -1217,6 +1217,15 @@ aws logs tail /aws/lambda/factory-floor-NAME --since 7d --format short --filter-
 ```
 
 `--since` and `--until` (`2026-01-31T09:00`) count part of it: deliveries made on purpose are then told apart from ordinary work by when they were made. A line is counted only when it is exactly the date and what the floor writes, and once however often it is given. Any other that holds the words `Feed of` is among those that "could not be read". Lines written before 0.160.0 are left out, and it says how many: they were compared in a way that found less.
+
+**What explains a `missed`.** Give the script the receiver's log as well, and under each line with `missed` it lists the receiver's lines that may be why: `kept, begun afresh`, `past the minute's share`, `past the hour's share`, `full`.
+
+```
+{ aws logs tail /aws/lambda/factory-floor-NAME --since 7d --format short --filter-pattern '"Feed of"'
+  aws logs tail /aws/lambda/FUNCTION --since 7d --format short --filter-pattern '"feed: "'; } | python3 hosting/feed_count.py
+```
+
+They name no project, so the script explains nothing by itself. `kept, begun afresh` ends with the delivery's id: the App's list of deliveries says which repository it was for. The others have none.
 
 **When a delivery was only late.** A change closed on GitHub whose delivery has not come yet can read `different` and `better`, if another delivery has just changed the same list. A fault of the feed reads the same. The script lists each such line with the project's next line that told of a delivery. **A clean next line proves nothing by itself**: it is as clean after a fault, because each reading takes out what it has compared. Such a line is explained only when all of this is written down:
 

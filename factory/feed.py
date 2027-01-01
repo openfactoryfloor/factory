@@ -97,8 +97,8 @@ NAME = re.compile(r"[a-z0-9_.-]{1,100}/[a-z0-9_.-]{1,100}")
 MERGES = re.compile(r"\(#[1-9][0-9]{0,8}\)")
 CLOSES = re.compile(r"closes #[0-9]{1,9}")
 
-KEPT, NOT_LISTED, UNWATCHED, MINUTE, HOUR, INSTALLATION, FULL, CLASHED, DOWN, REMOVED = WORDS = (
-    "kept", "not on its lists", "nobody has looked", "past the minute's share", "past the hour's share", "past the installation's share", "full",
+KEPT, AFRESH, NOT_LISTED, UNWATCHED, MINUTE, HOUR, INSTALLATION, FULL, CLASHED, DOWN, REMOVED = WORDS = (      # (AFRESH: kept, and nothing of this project was there before, so what came earlier is not known: `missed`)
+    "kept", "kept, begun afresh", "not on its lists", "nobody has looked", "past the minute's share", "past the hour's share", "past the installation's share", "full",
     "another was writing it", "could not be kept", "removed")
 
 
@@ -366,7 +366,7 @@ def leave(store, number: int, said: Said, now: float) -> str:
             if not still:
                 store.delete(key(number))
                 return UNWATCHED
-            return why or KEPT
+            return why or (AFRESH if base is NOTHING else KEPT)
     return CLASHED
 
 
@@ -453,8 +453,8 @@ class Taking:
                     word = INSTALLATION
             except stores.StoreError:
                 word = DOWN
-        self.say(f"feed: {kind}: {word}" + (f" ({len(said.rows)} rows, {sum(map(len, said.needs.values()))} numbers){self.named(delivery)}" if word == KEPT else ""))
-        return word == KEPT
+        self.say(f"feed: {kind}: {word}" + (f" ({len(said.rows)} rows, {sum(map(len, said.needs.values()))} numbers){self.named(delivery)}" if word in (KEPT, AFRESH) else ""))
+        return word in (KEPT, AFRESH)
 
     def drop(self, numbers, copies=None) -> None:
         """The App, or these repositories, were taken away: nothing of them is kept here any longer. It may raise, and

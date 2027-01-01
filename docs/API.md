@@ -21,6 +21,8 @@ And two about the server itself:
 | Which projects do you answer for? | `GET /api/v1/projects` |
 | What may I do on this project? | `GET /api/v1/projects/OWNER/REPO/access` |
 
+And one that opens a project: `GET /api/v1/projects/OWNER/REPO/open` gives `me`, `describe`, `access`, `state` and `history` in one answer, each as its own address gives it. `state` and `history` are `null` while there is no reading yet.
+
 ## Describe
 
 The factory's shape. `version` is 1; a reader should check it before drawing anything.

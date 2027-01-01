@@ -1609,6 +1609,8 @@ class Projects:
         self._hand_over(project, number, value)
         return talks.view(value, len(value["turns"]) - 2, 0)
 
+    by_agent = False                 # True on an agent's floors (agents.Looking): the person's words on their request are the person's to send
+
     def work_read(self, project: str, number: int, answer: bool) -> dict:
         """What was said of one of the person's requests once it was sent: {"said": [...]}, oldest first (intake.Page.story, with the factory's
         answers). `answer`: the newest answer alone, which asks GitHub nothing."""
@@ -1636,6 +1638,8 @@ class Projects:
     def work_say(self, project: str, number: int, text) -> dict:
         """The person's words on their own request, as them; and, where an AI key works for them here, an answer begun. {"said", "answering"}."""
         from . import intake
+        if self.by_agent:                                # (whatever an agent may come to be let do)
+            raise decide.Refused(WORDS_ARE_THEIRS)
         page, gh, cfg, me = self._asking(project)
         try:
             issue = page.add_words(gh, me, number, text)
@@ -2943,6 +2947,7 @@ def ask(projects: Projects, path: str, headers, body: bytes) -> tuple[int, dict]
         return 409, {"error": str(e)}
 
 
+WORDS_ARE_THEIRS = "Only the person can add words to their request while it is built."
 _LOCAL_TALKS = None                 # a floor with no shared store keeps its conversations in this process (intake.Talks)
 _LOCAL_TALKS_LOCK = threading.Lock()
 

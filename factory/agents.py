@@ -301,6 +301,8 @@ class Looking(shared.Projects):
     """One project's floor for an agent: the person's own, but for readings. It hands out the newest there is, people's
     or agents', and when that is old asks for one of the agents' own."""
 
+    by_agent = True
+
     NAME = "agents.reading.json"
 
     def _place(self):

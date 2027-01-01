@@ -4,7 +4,7 @@ import json
 import unittest
 from unittest import mock
 
-from factory import actions, app, builder, decide, hoppers, intake, shared, store
+from factory import actions, agents, app, builder, decide, hoppers, intake, shared, store
 import test_conversation as talking
 import test_talker as talked
 from test_ai_keys import KEY
@@ -141,6 +141,16 @@ class Answered(Base):
             self.assertEqual(shared.SignIns._write_replies(copies, PROJECT), 1)
         self.assertEqual(service.asked[0][2]["system"], talked.talker.WORK)
         self.assertEqual(self.thread(floor)[-1]["text"], "It should not be.")
+
+
+class AnAgent(Base):
+    def test_it_never_adds_words_even_on_a_floor_where_it_might_ask(self):
+        self.assertTrue(agents.Looking.by_agent)
+        floor = self.floor(talking.Answering())          # (one that decides, as for a person: everything else is allowed)
+        floor.by_agent = True
+        self.assertEqual(self.said(floor, text="Change it."), (409, {"error": app.WORDS_ARE_THEIRS}))
+        self.assertEqual(self.shop.wrote, [])
+        self.assertIsNone(intake.Answers(floor._talks(PROJECT).store, PROJECT).read(31))
 
 
 class NoNewAddress(unittest.TestCase):

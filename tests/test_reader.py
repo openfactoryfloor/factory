@@ -342,6 +342,11 @@ class WhatItForgets(unittest.TestCase):
         copied.remove(run.table, NUMBER)
         self.assertEqual(run.items(), [])
 
+    def test_taken_off_while_a_reading_is_made_nothing_is_left(self):
+        run, real = Run(at=(0,)), reader.status.gather
+        with mock.patch.object(reader.status, "gather", lambda *a, **k: (copied.remove(run.table, NUMBER), real(*a, **k))[1]):
+            self.assertEqual((run.again(60), run.lines[-1], run.items()), ("stopped", f"Reader {NUMBER}: stopped, not kept.", []))
+
     def test_a_reading_under_way_when_its_turn_is_taken_from_it_leaves_nothing(self):
         for at in (1, 2):                                # before it is written, and while it is
             run, left, real = Run(at=()), [at], store.Memory.leased
@@ -909,16 +914,17 @@ class TheLog(unittest.TestCase):
         way = next(one for one in ast.walk(ast.parse((ROOT / "factory" / "copied.py").read_text(encoding="utf-8"))) if isinstance(one, ast.ClassDef) and one.name == "Readings")
         self.assertEqual({one.func.attr for one in ast.walk(way) if isinstance(one, ast.Call) and isinstance(one.func, ast.Attribute) and ast.unparse(one.func.value) == "self.store"}, {"get", "put", "delete", "lease", "leased", "release"})
         run, asked = Run(at=()), []
-        for name in ("put", "delete", "lease"):
+        for name in ("put", "delete", "lease", "wipe"):
             setattr(run.table, name, lambda key, *a, real=getattr(run.table, name), name=name, **k: asked.append((name, key)) or real(key, *a, **k))
         run.again()
         run.readings.take_turn(NUMBER, "a", 60)
         run.readings.take_turn(NUMBER, "b", 60)
         run.readings.asked_again(NUMBER)
         run.readings.forget(NUMBER, floors_too=True)
-        self.assertEqual({key for name, key in asked if name != "delete"}, {READING, COPY, TURN, AGAIN})
-        self.assertEqual({key for name, key in asked if name == "delete"}, {READING, COPY, AGAIN, f"copy/{NUMBER}"})
-        self.assertEqual(set(run.table.held), {TURN})
+        self.assertEqual({key for name, key in asked if name not in ("delete", "wipe")}, {READING, COPY, TURN, AGAIN})
+        self.assertEqual({key for name, key in asked if name == "delete"}, {READING, COPY, TURN, AGAIN, f"copy/{NUMBER}"})      # (the last by the wipe below, as the store in memory does it)
+        self.assertEqual([key for name, key in asked if name == "wipe"], [[f"copy/{NUMBER}"]])
+        self.assertEqual(set(run.table.held), set())
 
 
 class WhereThePassGoes(unittest.TestCase):
@@ -967,9 +973,11 @@ class ThePage(unittest.TestCase):
         self.assertEqual(json.dumps(policies).count("*"), 3)       # the log's own streams, and the projects' numbers
         own, floors = policies["keep-its-readings"]["Statement"]
         self.assertEqual((own["Action"], own["Condition"]["ForAllValues:StringLike"]), (["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:DeleteItem"], {"dynamodb:LeadingKeys": ["HOST|reader/*"]}))
-        self.assertEqual((floors["Action"], floors["Condition"]["ForAllValues:StringLike"]), ("dynamodb:DeleteItem", {"dynamodb:LeadingKeys": ["HOST|copy/*"]}))
-        for one in (own, floors):
-            self.assertEqual((one["Resource"], one["Condition"]["Null"]), ("arn:aws:dynamodb:REGION:ACCOUNT:table/factory-floor-NAME-copy", {"dynamodb:LeadingKeys": "false"}))
+        self.assertEqual((floors["Action"], floors["Condition"]["ForAllValues:StringLike"]), ("dynamodb:BatchWriteItem", {"dynamodb:LeadingKeys": ["HOST|copy/*"]}))
+        self.assertEqual({k: v for k, v in floors["Condition"].items() if k not in ("ForAllValues:StringLike", "Null")},
+                         {"ForAllValues:StringEquals": {"dynamodb:Attributes": ["name"]}, "StringEqualsIfExists": {"dynamodb:ReturnConsumedCapacity": "NONE"}})
+        for one, more in ((own, {}), (floors, {"dynamodb:Attributes": "false"})):
+            self.assertEqual((one["Resource"], one["Condition"]["Null"]), ("arn:aws:dynamodb:REGION:ACCOUNT:table/factory-floor-NAME-copy", {"dynamodb:LeadingKeys": "false", **more}))
         self.assertEqual(self.given("trust")["Statement"], [{"Effect": "Allow", "Principal": {"Service": "lambda.amazonaws.com"}, "Action": "sts:AssumeRole"}])
         self.assertEqual(self.given("environment"), {"Variables": settings.environment("OFFICE", "NAME", "HOST")})
 

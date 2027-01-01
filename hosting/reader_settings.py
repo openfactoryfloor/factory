@@ -31,10 +31,14 @@ def policies(account: str, region: str, name: str, office: str, host: str) -> di
 
     def named(begins: str) -> dict:                      # (`Null`: ForAllValues alone would also hold for a request that names no item)
         return {"ForAllValues:StringLike": {"dynamodb:LeadingKeys": [f"{host}|{begins}*"]}, "Null": {"dynamodb:LeadingKeys": "false"}}
+    forgets = named("copy/")                             # and by the one request that deletes and is told nothing of what was there, as the receiver's (aws_serverless.forget_leave)
+    forgets["ForAllValues:StringEquals"] = {"dynamodb:Attributes": ["name"]}
+    forgets["Null"]["dynamodb:Attributes"] = "false"
+    forgets["StringEqualsIfExists"] = {"dynamodb:ReturnConsumedCapacity": "NONE"}
     return {ASK: {"Version": "2012-10-17", "Statement": [{"Sid": "AskTheReadOffice", "Effect": "Allow", "Action": "lambda:InvokeFunction",
                                                           "Resource": f"arn:aws:lambda:{region}:{account}:function:{office}"}]},
             KEEP: {"Version": "2012-10-17", "Statement": [{"Sid": "ItsOwn", "Effect": "Allow", "Action": ["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:DeleteItem"],
                                                            "Resource": table, "Condition": named("reader/")},
-                                                          {"Sid": "ForgetTheFloorsCopy", "Effect": "Allow", "Action": "dynamodb:DeleteItem", "Resource": table, "Condition": named("copy/")}]},
+                                                          {"Sid": "ForgetTheFloorsCopy", "Effect": "Allow", "Action": "dynamodb:BatchWriteItem", "Resource": table, "Condition": forgets}]},
             OWN_LOG: {"Version": "2012-10-17", "Statement": [{"Sid": "OwnLog", "Effect": "Allow", "Action": ["logs:CreateLogStream", "logs:PutLogEvents"],
                                                               "Resource": f"arn:aws:logs:{region}:{account}:log-group:/aws/lambda/{function_name(name)}:*"}]}}

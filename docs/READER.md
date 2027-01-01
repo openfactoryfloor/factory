@@ -69,7 +69,7 @@ Put the real values in before running anything. None is secret.
 ```json keep-its-readings
 {"Version": "2012-10-17", "Statement": [
   {"Sid": "ItsOwn", "Effect": "Allow", "Action": ["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:DeleteItem"], "Resource": "arn:aws:dynamodb:REGION:ACCOUNT:table/factory-floor-NAME-copy", "Condition": {"ForAllValues:StringLike": {"dynamodb:LeadingKeys": ["HOST|reader/*"]}, "Null": {"dynamodb:LeadingKeys": "false"}}},
-  {"Sid": "ForgetTheFloorsCopy", "Effect": "Allow", "Action": "dynamodb:DeleteItem", "Resource": "arn:aws:dynamodb:REGION:ACCOUNT:table/factory-floor-NAME-copy", "Condition": {"ForAllValues:StringLike": {"dynamodb:LeadingKeys": ["HOST|copy/*"]}, "Null": {"dynamodb:LeadingKeys": "false"}}}]}
+  {"Sid": "ForgetTheFloorsCopy", "Effect": "Allow", "Action": "dynamodb:BatchWriteItem", "Resource": "arn:aws:dynamodb:REGION:ACCOUNT:table/factory-floor-NAME-copy", "Condition": {"ForAllValues:StringLike": {"dynamodb:LeadingKeys": ["HOST|copy/*"]}, "ForAllValues:StringEquals": {"dynamodb:Attributes": ["name"]}, "Null": {"dynamodb:LeadingKeys": "false", "dynamodb:Attributes": "false"}, "StringEqualsIfExists": {"dynamodb:ReturnConsumedCapacity": "NONE"}}}]}
 ```
 
 `write-own-log.json`:

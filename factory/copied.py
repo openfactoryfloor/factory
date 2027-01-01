@@ -485,9 +485,12 @@ class Readings:
         return False
 
     def forget(self, number: int, floors_too: bool = False) -> None:
-        """Delete what the reader kept. `floors_too`: the floor's own copy as well, when GitHub has said that the App is gone from the project."""
-        for name in (f"reader/reading/{number}", f"reader/copy/{number}", f"reader/again/{number}", *((key(number),) if floors_too else ())):
-            self.store.delete(name)
+        """Delete what the reader kept; its turn first, so that a reading under way keeps nothing either (`keep`). `floors_too`: the floor's own copy
+        as well, when GitHub has said that the App is gone from the project, by the request that can do no more than that (`wipe`)."""
+        for kind in ("turn", "reading", "copy", "again"):
+            self.store.delete(f"reader/{kind}/{number}")
+        if floors_too:
+            wipe(self.store, [number])
 
 
 class Copies:

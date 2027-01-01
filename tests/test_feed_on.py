@@ -486,6 +486,37 @@ class Merging(unittest.TestCase):
         for path in (f"pulls/{self.READY} ", f"commits/{sha}/statuses", f"commits/{sha}/check-runs", f"issues/{self.READY}/comments"):
             self.assertIn(path.strip(), asked)
 
+    def questions(self, sha):
+        """What GitHub is asked about the change itself, for a merge."""
+        return [f"pulls/{self.READY}", f"issues/{self.READY}/comments", f"commits/{sha}/statuses", f"commits/{sha}/check-runs"]
+
+    def test_github_is_asked_once_and_not_once_for_the_feed_and_again_for_the_floor(self):
+        sha, before = self.floor.busy.prs[self.READY]["head"]["sha"], []
+        real = mb.GitHub.__call__
+
+        def call(wire, req, timeout=None):
+            if req.get_method() == "PUT":
+                before.extend(path.split("?")[0] for path in wire.asked)
+            return real(wire, req, timeout)
+        with mock.patch.object(mb.GitHub, "__call__", call):
+            self.press()
+        again = f"commits/{sha}/statuses"                # (for the tests as well, which may be reported so: "not modified", and not charged)
+        self.assertEqual(sorted(path for path in before if path.startswith(("pulls", "issues", "commits"))), sorted([*self.questions(sha), again]))
+
+    def test_and_refused_when_any_one_of_the_four_is_not_answered(self):
+        real = mb.GitHub.__call__
+        for broken in self.questions(self.floor.busy.prs[self.READY]["head"]["sha"]):
+            tried = []
+
+            def call(wire, req, timeout=None, broken=broken, tried=tried):
+                if req.full_url.split("?")[0].endswith("/" + broken):
+                    tried.append(broken)
+                    raise OSError("made up")
+                return real(wire, req, timeout)
+            with self.subTest(broken), mock.patch.object(mb.GitHub, "__call__", call):
+                self.refused("GitHub could not be asked how that change stands")
+                self.assertTrue(tried)
+
     def test_a_change_the_page_shows_ready_whose_tests_have_failed_since(self):
         MoreThanAMinutesShare.fails(self, self.floor)
         self.refused("tests have not reported as passed")

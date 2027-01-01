@@ -2337,13 +2337,6 @@ class Projects(app.Projects):
         if held and not mine[1]:
             self.kept[(project, "report")] = (float("-inf"), held[1])
 
-    def _decide(self, project: str, what: str, asked: dict, report: dict, cfg: dict, gh) -> dict:
-        """As app.Projects._decide. A page drawn from what deliveries say (`fed`) decides no merge: the change is read from
-        GitHub here and now, at the version the page showed, and that alone is judged (decide.merge)."""
-        if what == "merge" and report.get("fed") and not (report.get("reading") or report.get("reading_failed")):      # (with those it is refused as it is)
-            report = {**report, "open": [decide.change_now(gh, cfg, report, asked.get("change"))]}
-        return super()._decide(project, what, asked, report, cfg, gh)
-
     def act(self, project: str, what: str, asked: dict) -> dict:
         """As app.Projects.act, with what was asked already and whose turn it is known to every copy."""
         marks = self.room.asked

@@ -365,8 +365,10 @@ class DecidedOnGitHubNotOnWhatIsKept(unittest.TestCase):
         floor.at[0] += 5                                             # the kept reading is young: it is what the page shows
         return floor
 
-    def press(self, floor, what, asked):
-        return floor.projects.act(mb.SHOP, what, asked)
+    def press(self, floor, what, asked, now=0.0):
+        """`now`: how long after the made-up project's own time it is pressed."""
+        with mock.patch.object(decide, "_now", lambda: mb.NOW.timestamp() + now):
+            return floor.projects.act(mb.SHOP, what, asked)
 
     def seen(self, floor, request=10):
         """What the page sends of what it showed: the request's own time as shown with it (a go-ahead), the held release
@@ -430,13 +432,13 @@ class DecidedOnGitHubNotOnWhatIsKept(unittest.TestCase):
                 self.press(floor, "merge", {"change": 105})
             self.assertEqual(floor.wire.wrote, [], wrong)
 
-    def merged(self, change):
+    def merged(self, change, now=0.0):
         """(what was sent, what the person is told) of a merge of #105, after `change(the project, its version, its last status, its record)`."""
         floor = self.floor()
         head = floor.busy.prs[105]["head"]["sha"]
         change(floor.busy, head, floor.busy.statuses[head], floor.busy.comments[105])
         try:
-            self.press(floor, "merge", {"change": 105})
+            self.press(floor, "merge", {"change": 105}, now)
             return [w[:2] for w in floor.wire.wrote], ""
         except decide.Refused as e:
             self.assertEqual(floor.wire.wrote, [])
@@ -479,6 +481,103 @@ class DecidedOnGitHubNotOnWhatIsKept(unittest.TestCase):
                 "the record is of another change on the same commit": lambda busy, head, statuses, comments: (comments.pop(0), statuses[-1].update(description="#7 into main: " + statuses[-1]["description"]))}.items():
             with self.subTest(name):
                 self.assertEqual(self.merged(change), (sent, ""))
+
+    STRANGER = {"user": {"login": "mallory", "type": "User", "id": 66}, "author_association": "NONE"}
+
+    def says(self, written, edited=None, judged=None, by=None, **more):
+        """Findings recorded on #105, by a stranger where not said; then the gate's "pass" once more, where `judged` says when."""
+        def change(busy, head, statuses, comments):
+            busy.may.setdefault("mallory", {"permission": "read"})
+            comments.append({**comments[0], "id": 92, "created_at": mb.at(written), "updated_at": mb.at(written if edited is None else edited),
+                             "body": f"<!-- independent-review sha={head} verdict=findings -->", **(self.STRANGER if by is None else by), **more})
+            if judged is not None:
+                statuses.append({**statuses[-1], "id": 99, "created_at": mb.at(judged)})
+        return change
+
+    HELD, SENT = ([], decide.JUST_NOW), ([("PUT", "pulls/105/merge")], "")
+
+    def test_a_strangers_findings_hold_a_merge_up_for_ten_minutes(self):
+        """Anybody may write a comment of that shape, and a run of the gate may be missed: a stranger cannot stop a change for good so."""
+        says, held, sent, second = self.says, self.HELD, self.SENT, 1 / 60
+        for name, change, now, right in (
+                ("just short of ten minutes", says(0), 599.9, held), ("ten minutes", says(0), 600, sent), ("long after", says(0), 86_400, sent),
+                ("in the gate's own second", says(1, judged=1), 0, held), ("in it, ten minutes on", says(1, judged=1), 540, sent), ("in it, just short of them", says(1, judged=1), 539, held),
+                ("a second before the gate's word", says(1 + second, judged=1), 0, sent), ("a second after it", says(1, judged=1 + second), 0, held),
+                ("old, and edited since", says(60, edited=1), 0, held), ("old, and edited ten minutes ago", says(60, edited=10), 0, sent),
+                ("by a clock behind GitHub's", says(0), -3600, held), ("with no time that can be read", says(1, updated_at="x"), 86_400, held),
+                ("with no word of an edit", says(1, updated_at=None), 0, held), ("two, one of them young", lambda *a: (says(30)(*a), says(1)(*a)), 0, held)):
+            with self.subTest(name):
+                self.assertEqual(self.merged(change, now), right)
+        for name, change in (("its record deleted", lambda busy, head, statuses, comments: comments.pop(0)), ("its record edited into findings", lambda busy, head, statuses, comments: comments[0].update(body=comments[0]["body"].replace("verdict=pass", "verdict=findings"), updated_at=mb.at(1))),
+                             ("the gate is at work", lambda busy, head, statuses, comments: statuses.append({**statuses[-1], "id": 99, "created_at": mb.at(1), "state": "pending", "description": review_gate.JUDGING}))):
+            with self.subTest(name):                     # none of these ends by itself
+                self.assertEqual(self.merged(change, 86_400), held)
+        judged = lambda *a: (says(60)(*a), a[2].append({**a[2][-1], "id": 99, "created_at": mb.at(59), "state": "failure", "description": "Review of it has open findings"}))      # noqa: E731
+        self.assertIn("has not passed everything it must", self.merged(judged, 86_400)[1])      # the gate's word, however old
+        self.assertLess(abs(decide._now() - app.datetime.datetime.now(app.datetime.timezone.utc).timestamp()), 60)      # the time of day, as GitHub's times are: not a clock from when the floor began
+
+    def test_findings_the_gate_would_count_hold_a_merge_up_until_it_has_spoken(self):
+        """By the gate's own rule for whose records count: its run may be waiting, or lost, for longer than ten minutes."""
+        says, held, sent = self.says, self.HELD, self.SENT
+        who = lambda login, kind="User", association="NONE": {"user": {"login": login, "type": kind, "id": 70}, "author_association": association}      # noqa: E731
+
+        def may(change, **answers):
+            return lambda busy, *a: (change(busy, *a), busy.may.update(answers))
+        rules = mb.RULES.replace("    standard: docs", "    automatic: {account: 'github-actions[bot]', passes: [code]}\n    standard: docs")
+        for name, change, right in (
+                ("the reviewer", says(0, by={}), held), ("the owner, who is not looked up", may(says(0, by=who("olga", association="OWNER")), olga=None), held),
+                ("a writer GitHub calls a contributor", says(0, by=who("wes", association="CONTRIBUTOR")), held),
+                ("somebody with an admin's rights", may(says(0, by=who("ada")), ada={"permission": "admin"}), held),
+                ("a member who can only read", may(says(0, by=who("rita", association="MEMBER")), rita={"permission": "read"}), sent),
+                ("somebody who may do nothing here", may(says(0, by=who("ned")), ned={"permission": "none"}), sent),
+                ("a stranger, and a writer before them", lambda *a: (says(1, by={})(*a), says(0)(*a)), held),
+                ("a stranger, and a writer after them", lambda *a: (says(1)(*a), says(0, by={})(*a)), held),
+                ("the automatic reviewer", may(says(0, by=who(mb.BOT, "Bot")), **{"github-actions%5Bbot%5D": None}), held),
+                ("a person with a name like its", may(says(0, by=who("github-actions")), **{"github-actions": {"permission": "read"}}), sent),
+                ("an account GitHub no longer knows", may(says(0, by=who("gone")), gone=None), sent), ("no account at all", says(0, by={"user": None, "author_association": "NONE"}), sent)):
+            for now in (600, 86_400 * 30):
+                with self.subTest(name, now=now), mock.patch.object(mb, "RULES", rules):
+                    self.assertEqual(self.merged(change, now), right)
+        for answer in ({}, {"permission": None}, [], "write"):
+            with self.subTest("an answer that does not say", answer=answer):
+                self.assertEqual(self.merged(may(says(0), mallory=answer), 600), ([], self.NOT_ASKED))
+
+    NOT_ASKED = "GitHub could not be asked how that change stands just now, so nothing was sent. Try again in a moment."
+
+    def test_and_nothing_is_sent_when_github_cannot_be_asked_who_may_write(self):
+        real = mb.GitHub.__call__
+        for wrong in (403, 429, OSError("made up")):
+            def call(wire, req, timeout=None, wrong=wrong):
+                if "/collaborators/mallory/" in req.full_url:
+                    raise wrong if isinstance(wrong, OSError) else app.urllib.error.HTTPError(req.full_url, wrong, "No", {}, io.BytesIO(b""))
+                return real(wire, req, timeout)
+            with self.subTest(wrong), mock.patch.object(mb.GitHub, "__call__", call):
+                self.assertEqual(self.merged(self.says(0), 600), ([], self.NOT_ASKED))
+
+    def test_a_send_back_from_the_floor_holds_whatever_becomes_of_the_gates_run(self):
+        floor = self.floor()
+        self.press(floor, "send-back", {"change": 105, "reason": "Please round the total."})
+        body = floor.wire.wrote.pop()[2]["body"]
+        floor.busy.comments[105].append({"id": 93, "created_at": mb.at(0), "updated_at": mb.at(0), "user": {"login": "bob", "type": "User", "id": 8}, "author_association": "CONTRIBUTOR", "html_url": "", "body": body})
+        with self.assertRaisesRegex(decide.Refused, "Something has just happened"):
+            self.press(floor, "merge", {"change": 105}, 86_400)
+        self.assertEqual(floor.wire.wrote, [])
+
+    def test_who_may_write_is_asked_only_when_findings_might_lapse_and_once_for_each_account(self):
+        says = self.says
+        for name, change, now, asked in (("no findings", lambda *a: None, 600, 0), ("young", says(0), 0, 0), ("the gate has read them", says(5, judged=1), 86_400, 0),
+                                         ("a stranger's", says(0), 600, 1), ("three of a stranger's", lambda *a: [says(k)(*a) for k in (0, 1, 2)], 600, 1),
+                                         ("the pass is gone as well", lambda busy, head, statuses, comments: (comments.pop(0), comments.append({**comments[0], "body": "words"}), says(0)(busy, head, statuses, comments)), 600, 0)):
+            with self.subTest(name):
+                floor = self.floor()
+                head = floor.busy.prs[105]["head"]["sha"]
+                change(floor.busy, head, floor.busy.statuses[head], floor.busy.comments[105])
+                floor.wire.asked.clear()
+                try:
+                    self.press(floor, "merge", {"change": 105}, now)
+                except decide.Refused:
+                    pass
+                self.assertEqual(len([p for p in floor.wire.asked if p.startswith("collaborators/mallory/")]), asked)
 
     def test_a_merge_asks_the_same_of_a_change_of_thirty_commits(self):
         """Its newest version alone: four questions, and what every press asks besides."""

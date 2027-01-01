@@ -60,6 +60,7 @@ class Busy:
 
     def __init__(self, open_changes: int = 12, commits_each: int = 4, merged: int = 6):
         self.prs, self.commits, self.comments, self.statuses, self.checks = {}, {}, {}, {}, {}
+        self.may = {}                                    # {login: GitHub's whole answer to what they may do here}: a writer, where not said
         self.pushed = at(300)                            # when anything was last pushed to the repository, on any branch
         self.repo = {"id": 1, "full_name": SHOP, "default_branch": "main", "archived": False, "permissions": {"admin": False, "push": True, "pull": True},
                      "allow_merge_commit": True}
@@ -188,7 +189,7 @@ class Busy:
             return []
         m = re.fullmatch(r"collaborators/([^/]+)/permission", bare)
         if m:
-            return {"permission": "write"}
+            return self.may.get(m.group(1), {"permission": "write"})
         m = re.fullmatch(r"issues/(\d+)", bare)
         if m:
             return self.issues.get(int(m.group(1))) or self.prs.get(int(m.group(1)))

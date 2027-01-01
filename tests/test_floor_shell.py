@@ -740,7 +740,7 @@ console.log(JSON.stringify({under: links(els.panel), projects: links(els["projec
         self.assertEqual([one[1] for one in out["under"]], [new])
 
     def test_back_from_an_add_the_mark_is_taken_off_and_the_list_is_asked_for_afresh(self):
-        for need in ('api(afresh ? "repositories?back=1"', "location.pathname + location.hash", "add your AI's key"):
+        for need in ('api(afresh ? "repositories?back=1"', "location.pathname + location.hash", "add your AI's key", "if (justAdded) nextStep();"):      # (the key's link needs the listing, which comes after the floor)
             self.assertIn(need, PAGE)
 
     def test_back_from_github_the_mark_is_taken_off_and_the_list_is_asked_for_afresh(self):

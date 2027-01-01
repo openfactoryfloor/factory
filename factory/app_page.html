@@ -3720,7 +3720,7 @@ function askRepositories() {
   if (!(me && me.sign_in && me.signed_in)) return null;
   reposAsked = api(afresh ? "repositories?back=1" : "repositories").then(r => { repos = r && Array.isArray(r.repositories) ? r : null; reposWhy = ""; if (backAt) lookedAgain = Date.now(); },
     e => { repos = null; reposWhy = e.gone || e.signIn ? "" : String(e.message || e); })
-    .then(() => { drawProjectPicker(); if (section === "home" || section === "setup") drawSection(); else if (section === "people" && hasRoles(orgNow())) { drawSection(); askRole(); } });
+    .then(() => { drawProjectPicker(); if (justAdded) nextStep(); if (section === "home" || section === "setup") drawSection(); else if (section === "people" && hasRoles(orgNow())) { drawSection(); askRole(); } });
   return reposAsked;
 }
 function noFloor() {

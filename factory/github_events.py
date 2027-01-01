@@ -238,7 +238,7 @@ class Door:
             news.done(self.store, delivery.lower(), now)      # last: a delivery cut short before here is taken whole when it is sent again
         except (stores.StoreError, served.Unavailable):
             return NOT_KEPT + (self.feeding.named(delivery) if self.feeding is not None and self.feeding.wants(event) else ""), 503
-        self.wake(ids if not only else ())               # (last: whatever becomes of it, the delivery was kept)
+        self.wake([n for n in ids if not only and n not in gone and n not in hidden])      # (last: whatever becomes of it, the delivery was kept. Never for what this very delivery took away)
         self.tidy(self.feeding, now)
         return KEPT, 202
 

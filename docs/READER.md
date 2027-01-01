@@ -38,7 +38,7 @@ Of a reading, these and nothing else (`PARTS` and `OF_A_CHANGE` in `factory/copi
 | Each change, in `open`, `accepted` and `closed` | `number`, `title`, `url`, `draft`, `labels`, `opened`, `updated`, `head`, `author`, `events`, `review_skipped`, `sent_back`, `item`, `requester`, `commit_authors`, `builder_pushed`, `lessons_alone`, `tests`, `tests_failed`, `test_failures`, `versions`, `last`, `stands`, `since`, `waited`, `by`, `in_short`, `passed_alone`, `clashes`, `merges_by_itself`, `ended`, `took`, `minutes` |
 | Releases, requests and the rest | `lines`, `hoppers`, `lessons`, `sending`: numbers, titles, names, times, states and links. Never the words of a description, a comment or a file |
 
-Beside it, GitHub's own answers cut to the fields of [the stored copy](SERVERLESS.md#the-stored-copy), so that the next reading asks only what moved. With both go the project's number, its name and whether it is private.
+Beside it, GitHub's own answers cut to the fields of [the stored copy](SERVERLESS.md#the-stored-copy), so that the next reading asks only what moved. With both go the project's number, its name and whether it is public.
 
 ## Making it by hand
 
@@ -191,7 +191,11 @@ aws lambda add-permission --function-name factory-floor-NAME-reader --statement-
 aws lambda get-policy --function-name factory-floor-NAME-reader
 ```
 
-**2. Tell both its name.** Add `FACTORY_READER`, `factory-floor-NAME-reader`, to the settings of the floor's function and of `RECEIVER`, in the Lambda console, and change no other. Until it is switched on, nothing is different.
+**2. Tell both its name.** Until it is switched on, nothing is different. `--reader off` takes it away again.
+
+```sh
+python3 hosting/aws_serverless.py update NAME --reader factory-floor-NAME-reader --receiver RECEIVER
+```
 
 ### The switch
 
@@ -259,7 +263,7 @@ Every line begins `Reader NUMBER:`. They hold numbers and fixed words, and never
 
 ## Taking it all away
 
-Switch it off, take `FACTORY_READER` off both functions, then this, then the office.
+Switch it off, `update NAME --reader off --receiver RECEIVER`, then this, then the office.
 
 ```sh
 aws lambda delete-function --function-name factory-floor-NAME-reader

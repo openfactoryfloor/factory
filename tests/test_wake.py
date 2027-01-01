@@ -18,7 +18,8 @@ import made_up_busy as mb  # noqa: E402
 import test_copied as tc  # noqa: E402
 import test_github_events as te  # noqa: E402
 import test_listed as tl  # noqa: E402
-from factory import app, copied, news, shared, store, wake  # noqa: E402
+import test_reader as tr  # noqa: E402
+from factory import app, copied, news, reader, shared, store, wake  # noqa: E402
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 READER = "factory-floor-example-reader"
@@ -76,7 +77,6 @@ TITLE = "From the reader"
 class ThePage(unittest.TestCase):
     def setUp(self):
         self.floor = Floor()
-        self.private = None
 
     def keeps(self, **more):
         self.floor.projects._still_let_in(mb.SHOP)
@@ -133,8 +133,8 @@ class ThePage(unittest.TestCase):
 
     def test_one_of_another_number_name_or_audience_is_not_used(self):
         self.floor.projects._still_let_in(mb.SHOP)
-        private = self.floor.projects.repository[1] is True
-        for number, of in ((2, (mb.SHOP, private)), (1, ("example/before", private)), (1, (mb.SHOP, not private))):
+        public = self.floor.projects.repository[1] is True
+        for number, of in ((2, (mb.SHOP, public)), (1, ("example/before", public)), (1, (mb.SHOP, not public))):
             self.floor.keeps(number=number, of=of)
             self.own()
             self.assertEqual(set(self.floor.starts), {1})      # (the number GitHub gave at the door)
@@ -235,6 +235,31 @@ class ThePage(unittest.TestCase):
         self.assertEqual((kicks.call_count, self.floor.room.look()["jobs"]), (0, {}))
 
 
+class TheReaderAndTheFloor(unittest.TestCase):
+    """The two halves together: what the real reader keeps is what the floor's own door opens."""
+
+    def test_of_a_public_project_and_a_private_one_and_when_that_changes(self):
+        for private in (False, True):
+            floor, wire = Floor(), tr.Wire()
+            wire.number = 1
+
+            def sees(private, where=(floor, wire)):      # what GitHub says to the person at the door, and to the reader
+                where[0].busy.repo["private"] = where[1].private = private
+                where[0].projects.kept.pop((mb.SHOP, "access"), None)
+                where[0].at[0] += 20
+            read = reader.Reader(tr.passes(), floor.readings, lambda number: True, say=[].append, inner=lambda wire=wire: wire, wall=floor.clock, sleep=lambda seconds: None)
+            for now in (private, not private, private):
+                sees(now)
+                if now is not private or floor.readings.reading(1, [mb.SHOP, not private]):
+                    self.assertIsNone(floor.room.copies.behind(floor.projects, mb.SHOP)[0])      # what was read before it changed is not opened
+                self.assertEqual(read(1), "done")
+                floor.at[0] += 3
+                report, at, _ = floor.room.copies.behind(floor.projects, mb.SHOP)
+                self.assertEqual((report["repository"], at > 0), (mb.SHOP, True), now)
+                with mock.patch.object(floor.projects, "_for_the_history", return_value=False):
+                    self.assertEqual(floor.shown(), (report["open"][0]["title"], False))
+
+
 class NothingIsDecidedFromIt(tc.NothingIsDecidedFromTheCopy):
     """Every guard on deciding again, on a floor whose page is opened from the reader's reading."""
 
@@ -320,8 +345,16 @@ class WhatHearsFromGitHub(unittest.TestCase):
         for n, (name, what, _) in enumerate(te.MARKS, 1):
             self.started.clear()
             self.assertEqual(self.endpoint.send(name, what, n=n), 202)
+            if what["action"] in te.ge.GONE.get(name, ()):
+                self.assertEqual(self.started, [], name)      # (taken away: nothing reads it again)
+                continue
             (numbers, seen), = self.started
             self.assertEqual((set(numbers), f"seen/{te.guid(n)}" in seen), ({te.NUMBER}, True), name)
+
+    def test_one_that_is_hidden_from_now_on_is_not_read(self):
+        self.endpoint.records.put(te.served.key(te.SHOP), te.served.record(te.SHOP, te.NUMBER, "public", False, None))
+        for n, (name, what) in enumerate((("repository", te.event(action="privatized")), ("push", te.event())), 1):
+            self.assertEqual((self.endpoint.send(name, what, n=n), self.started), (202, []))
 
     def test_what_is_dropped_starts_nothing(self):
         self.endpoint.send("push", te.event())

@@ -407,6 +407,7 @@ def readers(number: int) -> list[str]:
 # THE PARTS OF A READING THAT ARE KEPT, and of each change in one. docs/READER.md has the same list, with who sees each on GitHub.
 PARTS = ("repository", "as_of", "days", "rules", "note", "open", "accepted", "closed", "open_cut_short", "closed_cut_short", "review_station", "unattended", "lines", "hoppers", "lessons",
          "sending", "numbers", "summary")
+READINGS = 2                     # the form of the reader's items. (1, of 0.160.20 alone, had `of` the other way about)
 OPENED = 2                       # seconds an opened reading is used again in a floor's memory: an open page asks that often
 OF_A_CHANGE = ("number", "title", "url", "draft", "labels", "opened", "updated", "head", "author", "events", "review_skipped", "sent_back", "item", "requester", "commit_authors", "builder_pushed",
                "lessons_alone", "tests", "tests_failed", "test_failures", "versions", "last", "stands", "since", "waited", "by", "in_short", "passed_alone", "clashes", "merges_by_itself",
@@ -427,7 +428,7 @@ class Readings:
         reader/turn/N       whose turn it is to read: one at a time for a project
         reader/again/N      somebody asked for a reading while one was going on
 
-    `of`: [the project's name, whether it is private], as GitHub said in the answers themselves."""
+    `of`: [the project's name, whether it is public], as the floor's door has it (`Copies._door`) and as GitHub said in the answers themselves."""
 
     def __init__(self, store, clock=time.time):
         self.store, self.clock = store, clock
@@ -482,15 +483,15 @@ class Readings:
 
     def _get(self, name: str) -> dict:
         item = self.store.get(name)
-        return item.value if item is not None and item.value.get("format") == FORMAT else {}
+        return item.value if item is not None and item.value.get("format") == READINGS else {}
 
     def keep(self, number: int, of: list, report: dict, answers: dict, whole: float, at: float) -> bool:
         """False, and nothing is kept, when the reading is too large, or the project was forgotten while it was read."""
         text, until, turn = _packed(parts_of(report)), self.clock() + ALONE * 86_400, f"reader/turn/{number}"
         if len(text) > PACKED or not self.store.leased(turn):
             return False
-        self.store.put(f"reader/copy/{number}", {"format": FORMAT, "of": of, "at": at, "whole": whole, "answers": pack(answers)}, until=until)
-        self.store.put(f"reader/reading/{number}", {"format": FORMAT, "of": of, "at": at, "report": text}, until=until)
+        self.store.put(f"reader/copy/{number}", {"format": READINGS, "of": of, "at": at, "whole": whole, "answers": pack(answers)}, until=until)
+        self.store.put(f"reader/reading/{number}", {"format": READINGS, "of": of, "at": at, "report": text}, until=until)
         if self.store.leased(turn):
             return True
         self.forget(number)

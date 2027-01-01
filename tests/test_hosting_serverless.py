@@ -2327,6 +2327,31 @@ class TheFeed(unittest.TestCase):
         self.assertNotIn(tool.FEED_LEAVE, tool.LEAVES)
         self.assertRaises(SystemExit, run, self.cloud(), "update", *swapped("--feed", "on"))
 
+    def test_the_reader_is_named_to_the_floor_and_the_receiver_and_taken_away(self):
+        """`update NAME --reader FUNCTION|off [--receiver FUNCTION]`: a setting on each, no leave, and nothing else of either changed."""
+        since, name = tool.READER_SINCE, FN + "-reader"
+        made = lambda version=since, receiver=since, news=True: (cloud := self.cloud(version=version, receiver=receiver), news and env_of(cloud).update(FACTORY_GITHUB_NEWS="dynamodb://factory-floor-shop-inbox"))[0]      # noqa: E731
+        cloud = made()
+        floors, theirs = dict(env_of(cloud)), dict(env_of(cloud, self.FUNCTION))
+        self.assertEqual(run(cloud, "update", "shop", "--reader", name)[0], 0)
+        self.assertEqual((env_of(cloud), env_of(cloud, self.FUNCTION)), ({**floors, "FACTORY_READER": name}, theirs))
+        self.assertEqual(run(cloud, "update", "shop", "--reader", name, "--receiver", self.FUNCTION)[0], 0)      # the floor has it: the receiver is told all the same
+        self.assertEqual((env_of(cloud), env_of(cloud, self.FUNCTION)), ({**floors, "FACTORY_READER": name}, {**theirs, "FACTORY_READER": name}))
+        self.assertEqual(run(cloud, "update", "shop", "--decide", "off")[0], 0)                                  # (and a later update is not refused, and keeps it)
+        self.assertEqual(env_of(cloud)["FACTORY_READER"], name)
+        self.assertEqual(run(cloud, "update", "shop", "--reader", "off", "--receiver", self.FUNCTION)[0], 0)
+        self.assertEqual((env_of(cloud).get("FACTORY_READER"), env_of(cloud, self.FUNCTION)), (None, theirs))
+        self.assertEqual(set(did(cloud)), {"lambda update-function-configuration"})
+        both = made()
+        self.assertEqual(run(both, "update", "shop", "--reader", name, "--receiver", self.FUNCTION)[0], 0)
+        self.assertEqual([env_of(both, fn).get("FACTORY_READER") for fn in (FN, self.FUNCTION)], [name] * 2)
+        for cloud, argv, words in ((made(), ("shop", "--reader", "x-example-reads"), "is called " + name), (made(), ("shop", "--reader", ""), "goes with the reader's name"), (made(news=False), ("shop", "--reader", name), "told by GitHub first"),
+                                   (made(version=tool.FEED_SINCE), ("shop", "--reader", name), "knows no reader"), (made(receiver=tool.FEED_SINCE), ("shop", "--reader", name, "--receiver", self.FUNCTION), "knows no reader"),
+                                   (made(), ("shop", "--reader", name, "--receiver", "nobody"), "There is no function nobody"), (made(), (*self.OFF, "--reader", name), "not with --feed"), (made(), ("--all", "--reader", name), "for one floor")):
+            code, said = run(cloud, "update", *argv)
+            self.assertEqual((code, cloud.did), (2, []), (argv, said))
+            self.assertIn(words, said)
+
     def test_the_lists_are_changed_and_a_floor_is_never_left_unable_to_start(self):
         cloud = self.cloud()
         cloud.images.add("0.159.0-lambda")

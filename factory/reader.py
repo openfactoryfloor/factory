@@ -54,7 +54,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from . import config, copied, keep, kept, review_gate, signin, status, wake
+from . import config, copied, keep, kept, review_gate, served, signin, status, wake
 
 JSON, RAW = "application/vnd.github+json", "application/vnd.github.raw+json"
 GITHUB, STAND_IN = "api.github.com", "the-reader-holds-no-pass"
@@ -333,7 +333,7 @@ class Hub(kept.KeptHub):
         return bool(self.lost or self.graphqls or self.unlisted)
 
     def _whose(self, said: bytes) -> None:
-        """The project's name and whether it is private, in GitHub's own words, from a list that carries them; and that it is the project asked for."""
+        """The project's name and whether it is public (served.public, as the floor's door says it), in GitHub's own words, from a list that carries them; and that it is the project asked for."""
         rows = json.loads(said)
         rows = rows.get("workflow_runs") if isinstance(rows, dict) else rows
         row = rows[0] if isinstance(rows, list) and rows and isinstance(rows[0], dict) else {}
@@ -342,7 +342,7 @@ class Hub(kept.KeptHub):
             return
         if found.get("id") != self.number or str(found.get("full_name")).lower() != self.repo.lower():
             raise Stop("another project")
-        self.of = [self.repo.lower(), found["private"]]
+        self.of = [self.repo.lower(), served.public(found)]
 
     def graphql(self, query: str, variables: dict) -> dict:
         with self.tally:

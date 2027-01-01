@@ -106,7 +106,7 @@ class Run:
     def items(self):
         return sorted(name for name in self.table.held if self.table.get(name) is not None or self.table.leased(name))
 
-    def kept(self, of=(mb.SHOP, False)):
+    def kept(self, of=(mb.SHOP, True)):
         return self.readings.reading(NUMBER, list(of))
 
 
@@ -137,7 +137,7 @@ class WhatItKeeps(unittest.TestCase):
     def test_a_part_reading_leaves_when_it_was_last_whole(self):
         run = Run(at=(0, 60))
         said = self.item(run)
-        self.assertEqual((said["whole"], said["at"], said["of"]), (mb.NOW.timestamp(), mb.NOW.timestamp() + 60, [mb.SHOP, False]))
+        self.assertEqual((said["whole"], said["at"], said["of"]), (mb.NOW.timestamp(), mb.NOW.timestamp() + 60, [mb.SHOP, True]))
         self.assertEqual((self.item(run, READING)["at"], run.kept()["as_of"]), (said["at"], "2026-03-10T12:21:00Z"))
 
     def test_a_change_made_meanwhile_is_in_the_next(self):
@@ -205,20 +205,20 @@ class WhatItKeeps(unittest.TestCase):
 
 
 class WhoseItIs(unittest.TestCase):
-    """The number, the name and whether it is private are bound to what is kept (D8), by GitHub's own answers."""
+    """The number, the name and whether it is public are bound to what is kept (D8), by GitHub's own answers."""
 
     def test_it_is_given_for_that_number_that_name_and_that_audience_alone(self):
         run = Run(at=(0,))
         self.assertIsNotNone(run.kept())
-        for of in (("example/other", False), (mb.SHOP, True), (mb.SHOP, None), (mb.SHOP, 0.5)):
+        for of in (("example/other", True), (mb.SHOP, False), (mb.SHOP, None), (mb.SHOP, 0.5)):
             self.assertIsNone(run.kept(of), of)
-        self.assertIsNone(run.readings.reading(NUMBER + 1, [mb.SHOP, False]))
+        self.assertIsNone(run.readings.reading(NUMBER + 1, [mb.SHOP, True]))
 
     def test_made_private_it_is_known_at_the_next_reading(self):
         run = Run(at=(0,))
         run.wire.private = True
         self.assertEqual(run.again(60), "done")
-        self.assertEqual((run.kept(), run.kept((mb.SHOP, True))["repository"]), (None, mb.SHOP))
+        self.assertEqual((run.kept(), run.kept((mb.SHOP, False))["repository"]), (None, mb.SHOP))
 
     def test_another_projects_answers_are_never_kept(self):
         wire = Wire()
@@ -235,7 +235,7 @@ class WhoseItIs(unittest.TestCase):
     def test_a_copy_from_before_it_had_another_name_is_not_used(self):
         run = Run(at=(0,))
         for name in (COPY, READING):
-            run.table.put(name, {**run.table.get(name).value, "of": ["example/old", False]})
+            run.table.put(name, {**run.table.get(name).value, "of": ["example/old", True]})
         self.assertEqual((run.again(60), run.numbers("first", last=True)[2]), ("done", 0))
         self.assertIsNotNone(run.kept())
 

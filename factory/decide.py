@@ -328,6 +328,29 @@ def _labels(thing: dict) -> list[str]:
     return [str(lb.get("name") or "").lower() for lb in thing.get("labels") or [] if isinstance(lb, dict)]
 
 
+def change_now(gh, cfg: dict, report: dict, number) -> dict:
+    """An open change as GitHub says it is NOW, for `merge` to judge: the pull request, and the review gate's statuses, the
+    records and the tests of its present version. Refused unless that is the version the page showed (`report`)."""
+    from . import events, status
+    shown = next((c for c in report.get("open") or [] if c.get("number") == number), None) if type(number) is int else None
+    if shown is None:
+        raise Refused("That change is not open now. Read the project again: it may have been merged already.")
+    try:
+        pr, late = gh.get(f"pulls/{number}"), []
+        own = events.export(gh, cfg, [number], context=review_gate.CONTEXT, settle=1, given={number: pr}, unsettled=late)
+        now = {**status.as_open(pr, own, gh.repo), "head": ((pr.get("head") or {}).get("sha") or "").lower(), "clashes": pr.get("mergeable") is False}
+    except Exception as e:  # noqa: BLE001  nothing has been sent: said in words
+        raise Refused("GitHub could not be asked how that change stands just now, so nothing was sent. Try again in a moment.") from e
+    branch = (cfg.get("raw") or {}).get("branch")
+    if pr.get("state") != "open" or branch and (pr.get("base") or {}).get("ref") != branch:
+        raise Refused("That change is not open on GitHub now. Read the project again.")
+    if now["head"] != shown.get("head"):
+        raise Refused(f"That change {CHANGED}.")
+    if late:                                             # something came of it within this second: not judged without it
+        raise Refused("Something has just happened to that change on GitHub, so nothing was sent. Try again in a moment.")
+    return now
+
+
 def _waiting_now(gh, cfg: dict, report: dict, number, shown) -> dict:
     """A go-ahead is given to the request as it is NOW: open, still in the hopper it was shown in, without the label
     already, and exactly as the page showed it: GitHub's own time for it now (`updated_at`) is the time shown with it

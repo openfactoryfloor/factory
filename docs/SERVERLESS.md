@@ -1149,9 +1149,9 @@ The list of fields is `FIELDS` in `factory/copied.py`; an answer not on it is no
 
 ## The feed
 
-From 0.159.2 (0.159.3 for the function that takes the deliveries), and off unless it is turned on. **`shadow` is all there is so far: nothing is shown from it.** For a floor [told by GitHub](#told-by-github) that keeps [the stored copy](#the-stored-copy). The function that takes GitHub's deliveries keeps, of each, the few fields the page is drawn from. Each reading then compares them with what GitHub answers, and writes one line in the floor's log. That shows whether a page could be drawn from them. **It has not been run against a real GitHub or a real AWS yet.**
+From 0.159.2 (0.159.3 for the function that takes the deliveries), and off unless it is turned on. With `shadow` nothing is shown from it. With [`on`](#on) (0.160.5) the page is drawn from it first. For a floor [told by GitHub](#told-by-github) that keeps [the stored copy](#the-stored-copy). The function that takes GitHub's deliveries keeps, of each, the few fields the page is drawn from. Each reading then compares them with what GitHub answers, and writes one line in the floor's log. That shows whether a page could be drawn from them. **It has not been run against a real GitHub or a real AWS yet.**
 
-**What the function may keep.** The part that hears from GitHub may now store titles, labels, states and usernames from GitHub's messages, and the page may show them without asking GitHub first; it still never stores descriptions, comments, code or e-mail addresses, and nothing is ever decided from what it stores. (In `shadow` the page does not show them.) It may store branch names and a fork's repository name as well. With them go what a row needs to be used: numbers, times, commit ids, links, account numbers, and the factory's own marks. The list is `FORMS` in `factory/feed.py`.
+**What the function may keep.** The part that hears from GitHub may now store titles, labels, states and usernames from GitHub's messages, and the page may show them without asking GitHub first; it still never stores descriptions, comments, code or e-mail addresses, and nothing is ever decided from what it stores. (Only with `on` does the page show them.) It may store branch names and a fork's repository name as well. With them go what a row needs to be used: numbers, times, commit ids, links, account numbers, and the factory's own marks. The list is `FORMS` in `factory/feed.py`.
 
 **Where, and how long.** In a table of its own, `factory-floor-NAME-feed`: `fed/NUMBER`, under GitHub's number for the repository, 40 KB at most, and `watched/NUMBER`, when somebody who may write last looked.
 
@@ -1168,7 +1168,8 @@ From 0.159.2 (0.159.3 for the function that takes the deliveries), and off unles
 
 | Setting | On | What it is |
 |---|---|---|
-| `FACTORY_FEED` | both | `off` or `shadow`. (`on` is refused) |
+| `FACTORY_FEED` | both | `off` or `shadow`; on the floor alone, `on` |
+| `FACTORY_FEED_PROOF` | the floor | With `on`: [the shadow's proof](#on) |
 | `FACTORY_GITHUB_FEED` | both | `dynamodb://factory-floor-NAME-feed`. The function keeps it when the feed is off, so that what is taken away still goes from the table |
 | `FACTORY_FEED_ACCOUNTS` | both, the same | The accounts, by GitHub's numbers, with commas between |
 | `FACTORY_FEED_INSTALLATIONS` | the function | The installations, the same way |
@@ -1188,7 +1189,7 @@ The last makes the table, gives the floor's role and the function's leave to get
 
 **Turning it off:** `update NAME --feed off --receiver FUNCTION`. The table is left, with what is in it: the tool prints the command that deletes it. Once it is deleted, take `FACTORY_GITHUB_FEED` off the function (and `FACTORY_COPY`, once the table of stored copies is), or a delivery that takes something away is answered 503.
 
-**The receiver's log**, from 0.160.7: `feed: change: kept (1 rows, 1 numbers) 0123abcd-…` ends with GitHub's id for the delivery, all 36 characters of it. So does `could not be kept`, the line of one that GitHub shows as failed. GitHub's list of the App's deliveries has the same id. It is a random number: it opens nothing and names nobody.
+**The receiver's log**, from 0.160.8: `feed: change: kept (1 rows, 1 numbers) 0123abcd-…` ends with GitHub's id for the delivery, all 36 characters of it. So does `could not be kept`, the line of one that GitHub shows as failed. GitHub's list of the App's deliveries has the same id. It is a random number: it opens nothing and names nobody.
 
 **The line in the floor's log**, found with the filter `"Feed of"`. It holds fixed words and numbers, the project by GitHub's number for it:
 
@@ -1216,12 +1217,38 @@ aws logs tail /aws/lambda/factory-floor-NAME --since 7d --format short --filter-
 
 **When a delivery was only late.** A change closed on GitHub whose delivery has not come yet can read `different` and `better`, if another delivery has just changed the same list. A fault of the feed reads the same. The script lists each such line with the project's next line that told of a delivery. **A clean next line proves nothing by itself**: it is as clean after a fault, because each reading takes out what it has compared. Such a line is explained only when all of this is written down:
 
-1. **What it was:** the one change or request, by its number, and what happened to it, with GitHub's time for that. It is before the line's date.
-2. **That its delivery came after the line:** GitHub's list of the App's deliveries (the App's settings, "Advanced") shows the delivery that said so, delivered after the line's date. If it came before, or cannot be found, this is a fault of the feed.
-3. **That the next line took it:** that line is dated after the delivery, within five minutes of the first, counts a delivery of its kind, and reads `different 0`, `better 0` and `missed 0`.
-4. **That nothing is left over:** that one thing accounts for every `different` and `better` in the line.
+1. **It was a close.** The feed showed the thing open, and GitHub had it closed or merged: which one, by its number, and GitHub's time for it, before the line's date. A `better` of any other kind (passed, reviewed, ready, tests) is a fault, and never explained this way.
+2. **Its delivery came after the line, by two clocks.** GitHub's list of the App's deliveries gives the delivery's id, kind and time. The receiver's own log shows that same id taken after the line was written.
+3. **It was the first sending.** Not one sent again by hand, and not one that failed first: that is the receiver's fault, and counts as one.
+4. **The next line took it.** That line is dated after the delivery, within five minutes of the first, counts a delivery of its kind, and reads `different 0`, `better 0` and `missed 0`.
+5. **Nothing is left over.** That one thing accounts for every `different` and `better` in the line.
+6. **There are few.** Three such lines in a proof at most, and never two of one project in a day.
 
-One that fails any of these is a fault until its cause is found. `better` must still be 0 for the proof: a line explained so does not change that by itself.
+One that fails any of these is a fault until its cause is found. A line explained so does not start the counts again. **The receiver does not write a delivery's id in its log yet, so no line can be explained this way until it does.**
+
+GitHub's list is under "Advanced" in the App's settings. A person reads it there, the same day, and presses nothing; no program reads it. **This is a stopgap, for the owner's own floor only.** Before the feed is `on` for anybody else's project, the line itself must tell a late delivery from a fault.
+
+### On
+
+From 0.160.5. **Refused until a shadow has shown enough**, and only for a floor where every account on the list is its owner's own. **It has not been run against a real GitHub or a real AWS yet.**
+
+**What it does.** A delivery starts a reading, as before. That reading first draws the page from the stored copy and what the deliveries said, asking GitHub nothing but the factory file, and everybody is shown it, people and [their agents](YOUR_AGENTS.md) alike, as still being updated. Then it asks GitHub, and shows the page again.
+
+**What waits for GitHub.** A delivery alone may make a change look worse or the same, never better. Nothing it says is shown of a change or a request that GitHub is still to be asked about: a label, a new version, a change just opened, a status, a review, anything from somebody who may not write, two things in the same second. One thing is taken off at once: a deleted record's "pass".
+
+**What GitHub is asked.** What the deliveries were about, and only the lists those could be on. Anything about a change that stands ready on the page is asked first, up to 60 numbers in one reading. Of the rest, 30 numbers a minute for a project. When some are left over, the page says it is still being updated, nothing can be merged from it, and they are asked next, about 20 seconds later. A run that has begun is told by no delivery, so it may show only at the next full reading.
+
+**An answer from before the delivery.** GitHub may say "not modified" a moment after a change. What the delivery said then stands on the page until GitHub's own time for the thing is as late. What has no time of its own (a status, a check, a comment) is asked about once more, 20 seconds after it came.
+
+**Everything is asked again** as often as before: five minutes after the last time, ten while deliveries keep coming, and only while somebody looks. It is behind the page, which is drawn first.
+
+**Nothing is decided from it.** A deciding press reads GitHub at that moment. A merge reads the change, its review status, its records and its tests, at the version the page showed, and is sent only when all of them pass then. (Without `on` a merge is sent at that exact version, and GitHub's own rules for the branch decide.)
+
+**The proof.** The last line of `hosting/feed_count.py` is what `FACTORY_FEED_PROOF` takes. The floor refuses `on` unless it says, of this version's way of reading deliveries (`fold`): 100 lines, 5 of them `whole`; 48 hours; 30 deliveries each of changes, requests, pushes, comments, statuses, check suites and runs; and, from 0.160.6, 30 answers that were the `same`, ten of them a change's or a request's or a list of them (`samework`). (`BAR` in `factory/feed.py`.) `better` is written as it was counted. It must be 0, or `late` the same number: whoever has read the written cause of each [late delivery](#the-feed) puts that there, never `better=0` by hand. The floor takes three lines of it at most (`betterlines`), and no two of one project within a day (`sameday`). It also refuses while `explained` is not the number of `doubts`: every `different`, every line with `missed`, every line that could not be compared or read, and every number `behind` in two readings more than a minute apart. The script always writes `explained=0`; whoever has read a written cause for each puts the number there. It is your word: the floor cannot see the log. What no number says, have somebody read: that each kind of happening was seen, and that no other account is on the list.
+
+**Turning it on**, by hand, on the floor's function: `FACTORY_FEED=on` and `FACTORY_FEED_PROOF`. The function that takes the deliveries stays at `shadow`. **Back:** `FACTORY_FEED=shadow`. Do that at once if `better` is ever above 0, or a wrong thing is seen.
+
+**In the log**, beside the `Feed of` line, which is written as before: `Shown first, project 1: drawn in 0.32 s, 1.4 s after the last row came.`
 
 ## Roles
 

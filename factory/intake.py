@@ -1240,7 +1240,7 @@ COMMITS_ITEM, COMMITS_SECONDS = "settings/builder-commits", 300
 BUILDER_USES = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/\.github/workflows/builder(?:-with-pass|-with-identity)?\.yml@([0-9a-f]{40})")
 COMMIT = re.compile(r"[0-9a-f]{40}")
 CHECKOUT = pathlib.Path(__file__).resolve().parent.parent    # the floor's own copy of Open Factory Floor
-# (0.160.34) In a hosted floor's image: the commits of Open Factory Floor's main line up to the version the image holds,
+# (0.160.35) In a hosted floor's image: the commits of Open Factory Floor's main line up to the version the image holds,
 # newest first, one a line, as git told whoever built it. Each version released is one of them, so nobody has to tell
 # the floor about a new one. Nothing else makes this file: a checkout has none, and asks git.
 MAIN_LINE = pathlib.Path(__file__).resolve().parent / "main_line.txt"

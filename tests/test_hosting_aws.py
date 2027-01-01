@@ -1931,7 +1931,7 @@ class Images(unittest.TestCase):
 
 
 class TheMainLineInTheImage(unittest.TestCase):
-    """0.160.34: `image` hands the build the commits of the main line, so a floor knows the builder's versions by itself."""
+    """0.160.35: `image` hands the build the commits of the main line, so a floor knows the builder's versions by itself."""
 
     def build(self, line, shallow="false", code=0, file="hosting/Dockerfile"):
         import os

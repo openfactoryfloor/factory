@@ -265,7 +265,7 @@ SLUG_RULE = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")      # the very pattern of f
 AUTO_SINCE = "0.103.0"                           # the first version that has it (an older one does not look at the setting, and shows the button)
 
 # THE BUILDER COMMITS A FLOOR TRUSTS (`--builder-commits`: docs/REQUESTS.md, "What the page needs of the project"). The
-# Request page sends only where a project's builder is at a version it knows. From 0.160.34 the floor's image holds every
+# Request page sends only where a project's builder is at a version it knows. From 0.160.35 the floor's image holds every
 # released one up to its own (aws_floor.image puts them there), so a floor needs none of these: they are an extra, for
 # a commit that is not on the main line, or an older floor. They are kept in the floor's own
 # table (0.160.28): there is a new one with nearly every release, and a function's settings may hold 4 KB in all. The
@@ -2639,7 +2639,7 @@ def main(argv: list[str] | None = None, aws: Aws | None = None) -> int:
     new.add_argument("--sign-in-auto", choices=("on", "off"), default="off", help="with --secret: `on` begins the one-click sign-in by itself when a person arrives with no "
                      "sign-in, in place of showing the button (default off). Needs version " + AUTO_SINCE + " or later (docs/APP.md)")
     new.add_argument("--builder-commits", metavar="COMMITS", help="the full commit ids of the builder versions (v0.127.0 or later) the floor's Request page may trust, "
-                     "separated by commas or spaces, besides those its image holds. Not needed from 0.160.34 (docs/REQUESTS.md)")
+                     "separated by commas or spaces, besides those its image holds. Not needed from 0.160.35 (docs/REQUESTS.md)")
     new.add_argument("--copies", type=int, default=COPIES, help=f"how many copies may run at once (default {COPIES})")
     new.add_argument("--memory", type=int, default=MEMORY, help=f"MB of memory for each copy (default {MEMORY})")
     new.add_argument("--timeout", type=int, default=TIMEOUT, help=f"seconds one run may take, a reading of GitHub among them (default {TIMEOUT})")
@@ -2671,7 +2671,7 @@ def main(argv: list[str] | None = None, aws: Aws | None = None) -> int:
     up.add_argument("--sign-in-auto", choices=("on", "off"), help="on a floor that signs people in with one click: `on` begins that sign-in by itself when a person arrives with "
                     "no sign-in; `off` shows the button again. Needs version " + AUTO_SINCE + " or later")
     up.add_argument("--builder-commits", metavar="COMMITS", help="the full commit ids of the builder versions (v0.127.0 or later) the floor's Request page may trust, "
-                    "separated by commas or spaces; or `none` to take these away. Not needed from 0.160.34: its image holds the released ones. Left out, the floor keeps what it has")
+                    "separated by commas or spaces; or `none` to take these away. Not needed from 0.160.35: its image holds the released ones. Left out, the floor keeps what it has")
     slugs = up.add_mutually_exclusive_group()
     slugs.add_argument("--app-slug", metavar="SLUG", help="for floors named: the GitHub App's slug, for \"Connect another organisation\" (GitHub's own page to install it); "
                        "an empty value takes it away")

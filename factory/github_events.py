@@ -45,7 +45,8 @@ kept or dropped; 503 when it could not be checked or kept just now. GitHub does 
 one that is lost is made up for by the floor's own reading of GitHub, minutes later.
 
 THE LOG has one line of fixed words for each delivery (WORDS), and one more for the feed: its kind, a fixed word and counts.
-Never anything of the delivery or of whoever sent it.
+Where the feed is kept, GitHub's id for the delivery ends the feed's line of one that was kept, and the line of one answered
+503, which GitHub shows as failed. Never anything else of the delivery or of whoever sent it.
 
 THE SETTINGS, all of them needed; without them every delivery is answered 503:
 
@@ -215,7 +216,7 @@ class Door:
             if news.came_before(self.store, delivery.lower()):
                 return AGAIN, 202
             if self.feeding is not None and not gone and not hidden and name != "repository":
-                self.feeding.take(name, event, ids[0], now)      # (before the marks: whoever sees those finds this)
+                self.feeding.take(name, event, ids[0], now, delivery)      # (before the marks: whoever sees those finds this)
             for number in ids if not only else ():
                 news.leave(self.store, number, now, moved, self.numbers(name, event))
             if rest:                                                # before anything of theirs is deleted: a reading under way may write it again
@@ -230,7 +231,7 @@ class Door:
                 raise unwritten
             news.done(self.store, delivery.lower(), now)      # last: a delivery cut short before here is taken whole when it is sent again
         except (stores.StoreError, served.Unavailable):
-            return NOT_KEPT, 503
+            return NOT_KEPT + (self.feeding.named(delivery) if self.feeding is not None and self.feeding.wants(event) else ""), 503
         self.tidy(self.feeding, now)
         return KEPT, 202
 

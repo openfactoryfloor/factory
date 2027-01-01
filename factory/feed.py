@@ -91,6 +91,7 @@ TRIES = 4
 
 SHA = re.compile(r"[0-9a-f]{40}")
 TIME = re.compile(r"20[0-9]{2}-[01][0-9]-[0-3][0-9]T[0-2][0-9]:[0-5][0-9]:[0-6][0-9]Z")
+DELIVERY = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")      # GitHub's id for a delivery, in small letters
 LOGIN = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_-]{0,98}(?:\[bot\])?")
 NAME = re.compile(r"[a-z0-9_.-]{1,100}/[a-z0-9_.-]{1,100}")
 MERGES = re.compile(r"\(#[1-9][0-9]{0,8}\)")
@@ -425,7 +426,14 @@ class Taking:
         installation, account = _at(event, "installation", "id"), _at(event, "repository", "owner", "id")
         return self.keeping and _number(installation) and installation in self.installations and _number(account) and account in self.accounts
 
-    def take(self, name: str, event: dict, number: int, now: float) -> bool:
+    @staticmethod
+    def named(delivery) -> str:
+        """GitHub's id for a delivery, as the log has it after a space; nothing for whatever is not of its very shape. It is a random
+        number, opens nothing and names nobody: a person finds it on the App's own page of deliveries by it."""
+        given = delivery.lower() if isinstance(delivery, str) and delivery.isascii() else ""
+        return " " + given if DELIVERY.fullmatch(given) else ""
+
+    def take(self, name: str, event: dict, number: int, now: float, delivery: str | None = None) -> bool:
         """Keep what is to be kept of one delivery, for the repository of this number. -> was it kept? It never raises: a
         feed that cannot be written leaves the marks (news.py) as they always were."""
         kind = shape(event) if self.keeping else None
@@ -445,7 +453,7 @@ class Taking:
                     word = INSTALLATION
             except stores.StoreError:
                 word = DOWN
-        self.say(f"feed: {kind}: {word}" + (f" ({len(said.rows)} rows, {sum(map(len, said.needs.values()))} numbers)" if word == KEPT else ""))
+        self.say(f"feed: {kind}: {word}" + (f" ({len(said.rows)} rows, {sum(map(len, said.needs.values()))} numbers){self.named(delivery)}" if word == KEPT else ""))
         return word == KEPT
 
     def drop(self, numbers, copies=None) -> None:

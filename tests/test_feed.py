@@ -847,6 +847,9 @@ class AtTheDoor(unittest.TestCase):
         with mock.patch.object(feed, "A_MINUTE", 1):     # past a share: that word, and no other, says why
             floor.comes(*change(self.busy, 104))
             self.assertEqual((word(), missed() is not None), (feed.MINUTE, True))
+            floor.fed.put(key, {**floor.fed.get(key).value, "of": ["example/other", False]})      # both at once: nothing of it is there, and its share is used up. The share's word says why this one is not kept
+            floor.comes(*change(self.busy, 104))
+            self.assertEqual((word(), missed() is not None, floor.fed.get(key).value["rows"]), (feed.MINUTE, True, []))
 
     def test_when_the_app_or_the_repository_is_taken_away_it_all_goes_at_once(self):
         """[R1] [R4] By the receiver itself, with the feed on or off."""
@@ -1575,6 +1578,26 @@ class Compared(unittest.TestCase):
         self.assertEqual([feed.right({path: said(late, row(5))}, {path: said(late, early)}, {path: said(*order)}) for order in ((late, early), (early, late))], [{"change": 1}, {}])      # the same rows, in another order
         for others in ((row(6, "Otherwise"), row(5, "New")), (row(5, "New"), row(6, "Otherwise", "2026-03-10T07:00:00Z")), (row(7), row(6), row(5, "New")), (row(5, "New"),)):      # another thing in the same list is another thing
             self.assertEqual(feed.right(held, first, {**first, path: said(*others)}), {"change": 1})
+
+    def test_nor_may_an_answer_say_otherwise_that_the_copy_did_not_hold_or_the_feed_did_not_change(self):
+        row = lambda n, title="New", **more: {"number": n, "title": title, "state": "open", "body": "as cut", **more}      # noqa: E731
+        said = lambda what: ["", json.dumps(what)]      # noqa: E731
+        path = "pulls?state=open"
+        held, first = {path: said([row(5, "T"), row(6)])}, {path: said([row(5), row(6)])}
+        for name, more, counts in (("its own answer, as shown", {"pulls/5": row(5, commits=3, mergeable=True)}, True), ("and otherwise", {"pulls/5": row(5, "T")}, False), ("another list", {"pulls?state=closed": [row(5, state="closed")]}, False),
+                                   ("a request's answer about it, cut another way", {"issues/5": row(5, body="marks")}, True), ("and otherwise", {"issues?state=open": [row(5, "T")]}, False),
+                                   ("a change's, and its words are others", {"pulls/5": row(5, body="other")}, False), ("a list without it", {"pulls?state=closed": []}, True), ("of another thing", {"pulls/6": row(6, "Otherwise")}, True),
+                                   ("no change or request", {"issues/5/comments": [row(5, "T")]}, True)):
+            with self.subTest(name, more=more):
+                self.assertEqual(feed.right(held, first, {**first, **{one: said(what) for one, what in more.items()}}), {"change": 1} if counts else {})
+        for what, counts in ((row(5, "T"), False), (row(5), True)):      # one the copy held, and the feed changed nothing in
+            self.assertEqual(feed.right({**held, "pulls/5": said(row(5))}, first, {**first, "pulls/5": said(what)}), {"change": 1} if counts else {})
+        real, own = copied.Copies.against, "pulls/104"      # (the copy holds no such answer, and it is made up here)
+        for title, counts in (("Another", "1 (change 1)"), ("Otherwise", "0")):      # and in a reading: only its own answer, which the copy had not
+            def against(one, seen, held, at, asked, whole, title=title):
+                return real(one, seen, {path: answer for path, answer in held.items() if path != own}, at, {**asked, own: said({**next(row for path in asked if path.startswith("pulls?state=open") for row in of(asked, path) if row["number"] == 104), "title": title})}, whole)
+            with mock.patch.object(copied.Copies, "against", against):
+                self.assertEqual(self.same(self.moves(104, title="Another"))[0], counts)
 
     def test_with_no_copy_yet_nothing_is_said_to_have_been_quiet_or_sent_back(self):
         floor = Floor()

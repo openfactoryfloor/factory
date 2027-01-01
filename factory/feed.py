@@ -764,7 +764,9 @@ def moved(held: dict, made: dict, path: str) -> dict:
 def right(held: dict, first: dict, asked: dict) -> dict:
     """{"change": how many, "request": how many} that would rightly have been shown before GitHub was asked: each once, however many
     answers it is in. One counts when a delivery changed it on the page as it would first be drawn (`first`, by `shown`: nothing of a number that waits for GitHub),
-    and GitHub, asked after, agrees about it in EVERY answer that has it, the order of a list too. An answer that GitHub was not asked for again agrees with nothing."""
+    and GitHub, asked after, agrees about it in EVERY answer that has it, the order of a list too. An answer that GitHub was not asked for again agrees with nothing.
+    An answer the copy did not hold is looked at too (from 0.160.16): what it says of the thing must be as shown, in all that both tell. That it
+    does not have the thing says nothing: nobody knows here what it had before."""
     found, wrong = {}, set()
     for path in [path for path in {**first, **asked} if place_of(path) in WORK and (path in held or path in first)]:
         made = {**held, **first}
@@ -778,6 +780,13 @@ def right(held: dict, first: dict, asked: dict) -> dict:
         wrong |= (ours.keys() | real.keys()) - agreed
         if changed and "?" in path and _listing(made[path][1], path, agreed) != _listing(asked[path][1], path, agreed):      # (among those it agrees about: another that has moved moves no more than itself)
             wrong |= changed.keys()
+    drawn = [(path.startswith("pulls"), _rows(said[1])) for path, said in first.items() if place_of(path) in WORK]
+    for path in [path for path in asked if place_of(path) in WORK and path not in held and path not in first]:
+        for n, real in _rows(asked[path][1]).items():
+            for pulls, ours in drawn:                    # (a description is cut another way in an answer about changes than in one about requests)
+                row = {name: value for name, value in real.items() if name in ours.get(n, {}) and (name != "body" or pulls == path.startswith("pulls"))}
+                if n in ours and not _agree(ours[n], row):
+                    wrong.add(n)
     return dict(collections.Counter(what for n, what in found.items() if n not in wrong))
 
 

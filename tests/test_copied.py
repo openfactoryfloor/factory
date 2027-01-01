@@ -591,6 +591,51 @@ class WhatIsKept(unittest.TestCase):
         self.assertGreater(floor.reading()[2], 100)      # everything is asked again (and, here, answered "not modified")
 
 
+    def test_the_lists_of_changes_and_requests_are_left_out_last_and_how_many_were_is_said(self):
+        lists = {name: ["t", os.urandom(30_000).hex()] for name in ("pulls?state=closed&sort=updated&direction=desc&per_page=100", "issues?state=open&per_page=100&page=1")}
+        answers = {**lists, **{f"actions/runs/{n}/jobs?per_page=100": ["t", os.urandom(5_000).hex()] for n in range(60)}}
+        text, out = copied.fitted(answers)
+        kept_ = copied.unpack(text)
+        self.assertLessEqual(lists.keys(), kept_.keys())
+        self.assertEqual((out > 0, out), (True, len(answers) - len(kept_)))
+        self.assertEqual(copied.fitted(lists)[1], 0)
+        self.assertEqual(copied.unpack(copied.pack({name: ["t", os.urandom(200_000).hex()] for name in lists})), {})      # (even they, when nothing else is left)
+        floor, said = Floor(), []
+        floor.room.say = said.append
+        with mock.patch.object(copied, "PACKED", 5_000):
+            floor.reading(), floor.reading()
+        floor.at[0] += 400
+        floor.reading()
+        for line in said:
+            self.assertRegex(line, r"^Stored copy of 1: \d+ answers left out, too large\.$")
+        counts = [int(line.split()[4]) for line in said]
+        self.assertGreater(counts[0], 0)
+        self.assertEqual(counts[-1], 0)                  # said again when it is so no longer, and only when it is another number
+        self.assertTrue(all(one != after for one, after in zip(counts, counts[1:])), counts)
+        self.assertNotIn(mb.SHOP, " ".join(said))
+
+    def test_an_answer_too_large_to_keep_whole_is_in_the_copy_all_the_same(self):
+        """GitHub's list of a hundred changes is some millions of bytes, most of them about the repository, once over for each. The copy needs few."""
+        closed = "pulls?state=closed&sort=updated&direction=desc&per_page=100"
+        with mock.patch.object(copied.kept, "MAX_BODY", 3_000):
+            floor = Floor()
+            self.assertGreater(len(json.dumps(floor.busy.answer(closed))), 3_000)
+            first = floor.reading()[0]
+            self.assertIn(closed, floor.held())
+            self.assertFalse([key for key, (_, body, _) in floor.projects.reading_hub.store.kept.items() if len(body) > 3_000 and closed not in key])      # whole, it is kept nowhere
+            floor.told(changes=[103])
+            again, paid, free, asked = floor.reading()
+            self.assertEqual((asked.count(closed), drawn(again)["closed"]), (1, drawn(first)["closed"]))
+            self.assertLessEqual(paid, 5, asked)         # "not modified", and not charged
+            floor.busy.prs[112].update(title="Another title", updated_at=mb.at(-9))
+            floor.told(changes=[112])
+            self.assertIn("Another title", json.dumps(floor.reading()[0]))
+        with mock.patch.object(copied.kept, "MAX_BODY", 3_000):      # another copy of the server, just started, pays for none of it
+            other = Floor(floor.busy, floor.table, at=floor.at[0])
+            other.told()
+            self.assertLessEqual(other.reading()[1], 5)
+
+
 class WhoIsShownIt(unittest.TestCase):
     def setUp(self):
         self.floor = Floor()

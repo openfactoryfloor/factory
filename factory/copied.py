@@ -355,14 +355,19 @@ def draw(hub, held: dict, shown: dict, gather, before: dict | None):
 
 # ── where it is kept ──────────────────────────────────────────────────────────────────────────────────────────────
 def pack(answers: dict) -> str:
-    """The answers as text the store takes; the largest are left out until it fits, and are then asked every time."""
-    answers = dict(answers)
+    return fitted(answers)[0]
+
+
+def fitted(answers: dict) -> tuple[str, int]:
+    """(the answers as text the store takes, how many were left out). The largest are left out until it fits, and are then asked every
+    time: the lists of changes and requests last of all, as every reading needs them and waits for them."""
+    left = dict(answers)
     while True:
-        text = base64.b64encode(zlib.compress(json.dumps(answers, separators=(",", ":")).encode(), 6)).decode("ascii")
-        if len(text) <= PACKED or not answers:
-            return text
-        for name in sorted(answers, key=lambda n: len(answers[n][1]), reverse=True)[:max(1, len(answers) // 20)]:
-            del answers[name]
+        text = base64.b64encode(zlib.compress(json.dumps(left, separators=(",", ":")).encode(), 6)).decode("ascii")
+        if len(text) <= PACKED or not left:
+            return text, len(answers) - len(left)
+        for name in sorted(left, key=lambda n: (not n.startswith(("pulls?", "issues?")), len(left[n][1])), reverse=True)[:max(1, len(left) // 20)]:
+            del left[name]
 
 
 def unpack(text: str) -> dict:
@@ -412,15 +417,18 @@ class Copies:
             pass
         return {}, 0.0, 0.0
 
-    def write(self, floor, project: str, answers: dict, whole: float, at: float) -> None:
-        """Kept DAYS only for a project the feed is for, while a look at it stands (`fed`): taking the project away removes that first,
+    def write(self, floor, project: str, answers: dict, whole: float, at: float) -> tuple[int, int] | None:
+        """-> (the project's number, how many answers were left out as there was no room), None when nothing is kept. Kept DAYS only for a project the feed is for, while a look at it stands (`fed`): taking the project away removes that first,
         so a copy written meanwhile is taken back out here. (As feed.leave does with a row.)"""
         door = self._door(floor, project)
         if door is not None:
             long = self.feed is not None and self.feed.keeps(floor.owner) and self.feed.stands(door[0])
-            self.store.put(key(door[0]), {"format": FORMAT, "of": door[1], "at": at, "whole": whole, "answers": pack(answers)}, until=self.clock() + (DAYS if long else ALONE) * 86_400)
+            text, out = fitted(answers)
+            self.store.put(key(door[0]), {"format": FORMAT, "of": door[1], "at": at, "whole": whole, "answers": text}, until=self.clock() + (DAYS if long else ALONE) * 86_400)
             if long and not self.feed.stands(door[0]):
                 self.store.delete(key(door[0]))
+            return door[0], out
+        return None
 
     def fed(self, floor, project: str):
         """What GitHub's deliveries have said of the project (feed.Seen), for somebody who may have its copy, and that they looked;

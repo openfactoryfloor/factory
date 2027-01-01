@@ -457,7 +457,7 @@ console.log(JSON.stringify({head, rows, gone, section, pushed, ticks}));""", **E
         self.assertRegex(out["rows"][1][1], r"^2 to merge 1 to review 1 building as of .+ ago$")     # older than a day: said plainly
         self.assertEqual(out["rows"][2], ["docs", ""])                                        # nothing waiting: a tick,
         self.assertEqual(out["ticks"], ["Nothing waiting"])                                   # with its name for a screen reader
-        self.assertEqual(out["rows"][3], ["new", "Not read yet"])
+        self.assertEqual(out["rows"][3], ["new", ""])                                         # never read: nothing is said
         self.assertEqual(out["gone"], ["example/blog"])                                       # another project: its own floor
         self.assertEqual(out["section"], "floor")                                             # the one on show: its floor section
 

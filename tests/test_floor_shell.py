@@ -406,6 +406,13 @@ console.log(JSON.stringify(two.children.map(c => c.children.map(k => k.tag + ":"
         self.assertEqual(out[1][0], "h3::Your requests")
         self.assertEqual(out[1][1], "div:list:Your requests")                      # today's list itself, moved, not copied
 
+    def test_a_project_put_there_by_hand_is_finished_with_one_press_in_its_settings(self):
+        drive = """showSection("settings"); console.log(JSON.stringify(els.panel.all().filter(n => n.tag === "a" && n.text().includes("Finish setup")).map(n => [n.href, n.rel])));"""
+        mine = {"standing": "admin", "archived": False, "may": ["look"], "by_hand": True}
+        for access, want in ((mine, [["https://account.example.com/setup?repository=example%2Fshop", "noopener"]]), ({**mine, "by_hand": None}, []), ({**mine, "standing": "write"}, [])):
+            with self.subTest(access=access):
+                self.assertEqual(run_node(drive, **{**EVERY, "access": access}, repos=self.REPOS), want)
+
     def test_settings_are_read_from_the_factory_file(self):
         out = run_node("""showSection("settings"); const on = els.panel.all().filter(n => n.className === "s-opt on").map(n => n.text());
 const ticks = els.panel.all().filter(n => n.tag === "svg" && n.attrs["aria-label"]).map(n => n.attrs["aria-label"]), links = els.panel.all().filter(n => n.tag === "a").map(n => [n.textContent, n.href, n.target]);

@@ -3720,7 +3720,7 @@ function askRepositories() {
   if (!(me && me.sign_in && me.signed_in)) return null;
   reposAsked = api(afresh ? "repositories?back=1" : "repositories").then(r => { repos = r && Array.isArray(r.repositories) ? r : null; reposWhy = ""; if (backAt) lookedAgain = Date.now(); },
     e => { repos = null; reposWhy = e.gone || e.signIn ? "" : String(e.message || e); })
-    .then(() => { drawProjectPicker(); if (justAdded) nextStep(); if (section === "home" || section === "setup") drawSection(); else if (section === "people" && hasRoles(orgNow())) { drawSection(); askRole(); } });
+    .then(() => { drawProjectPicker(); if (justAdded) nextStep(); if (section === "home" || section === "setup" || (section === "settings" && access && access.by_hand)) drawSection(); else if (section === "people" && hasRoles(orgNow())) { drawSection(); askRole(); } });
   return reposAsked;
 }
 function noFloor() {
@@ -4551,6 +4551,9 @@ function allowanceWords() {
 function sectionSettings() {
   const head = sectionHead("Project settings"), file = FLOOR.test(project) ? el("a", "s-go", "Change in factory.yml") : null;
   if (file) { file.href = "https://github.com/" + project + "/blob/HEAD/factory.yml"; file.target = "_blank"; file.rel = "noopener noreferrer"; head.append(file); }      // these are read from the file, and changed there
+  // (0.160.25) Put on this floor by hand, so not the account service's yet: "Add factory"'s own press takes it over and comes back here.
+  const go = access && access.by_hand === true && access.standing === "admin" && !access.archived ? setUpLink(project) : null;
+  if (go) { const a = add(el("a", "s-go"), icon("check"), el("span", null, "Finish setup")); a.href = go; a.rel = "noopener"; head.append(a); }
   put(head);
   if (!shape) return;
   const merging = card("What may merge by itself");

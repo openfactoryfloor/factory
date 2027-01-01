@@ -598,6 +598,7 @@ class Deciding(unittest.TestCase):
         shop, site = floor.about(mine, SHOP)[1], floor.about(mine, SITE_ID)[1]
         self.assertEqual((shop["may"], shop["deciding"], site["may"], site["deciding"]), (["look", "decide"], True, ["look"], False))
         self.assertEqual({one["id"]: one["may"] for one in floor.listing(mine)[1]["projects"]}, {SHOP: ["look", "decide"], SITE_ID: ["look"]})
+        self.assertEqual((shop.get("by_hand"), site.get("by_hand")), (True, True))      # records with no ending: put there by hand
         self.assertFalse(floor.ask(mine, "/api/v1/me")[1]["read_only"])        # /me: the floor's own hint; each project's own answer is the one that counts
         self.assertEqual(floor.press(mine, SITE_ID), (409, LOOK_ONLY))           # refused as on a floor that only looks, nothing sent
         self.assertNotEqual(floor.press(mine, SHOP), (409, LOOK_ONLY))

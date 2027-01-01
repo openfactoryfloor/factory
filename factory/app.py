@@ -1087,8 +1087,9 @@ class Projects:
             # A listed floor: whether deciding may be offered here is the project's record's to say as well, as it is
             # NOW (what GitHub said is kept for minutes; the record is read afresh). The floor's own --decide is
             # `deciding` still; `may` carries deciding only when both, and GitHub, say yes.
-            decides = self._decides()
-            found = {**found, "deciding": decides, "may": [LOOK, DECIDE] if found["could_decide"] and decides else [LOOK]}
+            decides, kept = self._decides(), self._entry()
+            # (0.160.25) `by_hand`: a record put there by hand has no ending; an account service's always has one
+            found = {**found, **({"by_hand": True} if kept is not None and kept.until is None else {}), "deciding": decides, "may": [LOOK, DECIDE] if found["could_decide"] and decides else [LOOK]}
         # The kind of merge the factory file asks for, when it asks: what the page tells the person before they
         # confirm. A file that cannot be read asks for nothing here; the merge itself reads it again, and refuses.
         def wanted():

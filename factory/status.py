@@ -345,6 +345,17 @@ def gather(gh, cfg: dict, days: int = 7, now: datetime.datetime | None = None, c
         return _gather(beside, gh, cfg, days, now, context, keep_events, remembered, progress)
 
 
+def rules_of(raw) -> str:
+    """A factory file's fingerprint: the same for the same rules, in whatever order they are written. A key may be
+    something other than words, and is made words first, as such keys cannot be put in order beside words: YAML 1.1
+    reads the key `on` (an extension's `on: intake`, as examples/factory.yml has it) as true."""
+    def worded(found):
+        if isinstance(found, dict):
+            return {k if isinstance(k, str) else str(k): worded(v) for k, v in found.items()}
+        return [worded(one) for one in found] if isinstance(found, (list, tuple)) else found
+    return hashlib.sha256(json.dumps(worded(raw), sort_keys=True, default=str).encode()).hexdigest()
+
+
 def _gather(beside, gh, cfg, days, now, context, keep_events, remembered, progress) -> dict:
     now = now or datetime.datetime.now(datetime.timezone.utc)
     stamp = now.strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -358,7 +369,7 @@ def _gather(beside, gh, cfg, days, now, context, keep_events, remembered, progre
     closed = [p for p in listed_closed if into(p) and (p.get("merged_at") or p.get("closed_at") or "") >= since]
     settled: dict[int, list] = {}
     authors: dict[int, dict] = {}                        # who wrote each change's commits (events.commit_authors)
-    rules = hashlib.sha256(json.dumps(raw, sort_keys=True, default=str).encode()).hexdigest()      # which factory file this was worked out under
+    rules = rules_of(raw)                                # which factory file this was worked out under
     if remembered is not None:
         if remembered.get("rules") != rules:
             remembered.clear()                           # the factory file changed: what was worked out under the old one is not kept

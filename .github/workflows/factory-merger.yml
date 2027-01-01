@@ -1,0 +1,43 @@
+# This repository merges its own changes by itself (factory.yml, `merge_by_itself`; docs/MERGING.md). It is
+# starter/factory-merger-with-pass.yml, without the job that starts a builder: this repository has none. The hosted
+# service hands the builder's account a short-lived token each run, once this project is on it and its owner has switched
+# the merger's pass on; until then a run ends green, sets nothing, and says so.
+#
+# The name of this file, and a commit the service knows as a release, are what it checks: it takes no other. Move the
+# commit on only to a release the service lists.
+
+name: factory-merger
+
+on:
+  workflow_run:
+    workflows: [factory-pull-request, gate, review]
+    types: [completed]
+  schedule:
+    - cron: "41 5 * * *"         # daily, 05:41 UTC, a sweep: what a finished run did not start
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: Pull request number
+        required: true
+
+permissions: {}
+
+jobs:
+  merge:
+    # Not after a run that did nothing at all (docs/COST.md#minutes): GitHub still says such a run finished. Anything else runs.
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion != 'skipped'
+    permissions:
+      contents: read
+      pull-requests: write
+      issues: write
+      checks: read
+      statuses: read
+      id-token: write            # GitHub's identity token, for the token address alone
+    uses: openfactoryfloor/factory/.github/workflows/merger-with-pass.yml@3673418940874e17658556a0f976a2fe20141ddf   # v0.136.1
+    with:
+      token_address: https://account.openfactoryfloor.com/merger-pass     # written here, never taken from a run's inputs
+      update_address: ""                   # optional (v0.123.0): an address that opens updates of your factory's files for you; empty asks nothing
+      pr: ${{ inputs.pr }}
+      sweep: ${{ github.event_name == 'schedule' }}
+    secrets:
+      reviewer_key: ${{ secrets.FACTORY_REVIEWER_KEY }}       # the automatic reviewer's key, where there is one (v0.120.3)

@@ -619,9 +619,19 @@ class TheResultWithoutGitHub(unittest.TestCase):
                              opener=wire)
         floor._report = lambda project: (_ for _ in ()).throw(AssertionError("the floor's reading of the whole project is not what is decided on"))
         floor._page(PROJECT).sleep = lambda seconds: None
-        floor._page(PROJECT)._change = lambda gh, projects, opened: {"number": 61, "item": 20, "stands": stands, "tests": "passed", "draft": False, "labels": [],
+        floor._page(PROJECT)._change = lambda gh, projects, opened, merging=False: {"number": 61, "item": 20, "stands": stands, "tests": "passed", "draft": False, "labels": [],
                                                                      "sent_back": 0, "since": stamp(60), "last": stamp(60), "versions": 1, "review_skipped": False}
         return floor, shop, wire
+
+    def test_accept_reads_the_change_as_a_merge_and_sending_it_back_does_not(self):
+        floor, shop, wire = self.deciding_floor()
+        page, seen = floor._page(PROJECT), []
+        real = page._change
+        page._change = lambda gh, projects, opened, merging=False: seen.append(merging) or real(gh, projects, opened, merging)
+        with mock.patch("urllib.request.urlopen", wire):
+            floor._fresh(PROJECT, 20, "c" * 40, True)
+            floor._fresh(PROJECT, 20, "c" * 40, False)
+        self.assertEqual(seen, [True, False])
 
     def test_accept_merges_exactly_the_head_shown_whatever_the_floors_reading_says(self):
         floor, shop, wire = self.deciding_floor()

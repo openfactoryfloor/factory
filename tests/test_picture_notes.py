@@ -40,7 +40,7 @@ class Shop(deciding.Hub):
         self.files = {name: png(extra=name.encode()) for name in FILES}
         self.default = "main"
         self.word = {"context": events.PUSHED_CONTEXT, "state": "success", "creator": BOT, "description": builder.PUSHED_WITH.format(run=9, name=NAME)}
-        self.pr = {"number": 12, "state": "open", "body": SAID, "base": {"ref": "main"},
+        self.pr = {**deciding.as_shown("pulls/12"), "number": 12, "state": "open", "body": SAID, "base": {"ref": "main"},
                    "head": {"sha": HEAD, "ref": "factory/item-5", "repo": {"full_name": "example/shop"}}}
 
     def get(self, path):
@@ -52,7 +52,7 @@ class Shop(deciding.Hub):
         if path == "actions/runs/9":
             return self.run
         if path.startswith(f"commits/{HEAD}/statuses"):
-            return [self.word] if self.word else []
+            return [*([self.word] if self.word else []), *super().get(path)]
         if path.startswith("actions/runs/9/artifacts"):
             return {"artifacts": [{"id": 3, "name": NAME, "size_in_bytes": 10, "expired": False}]}
         return super().get(path)

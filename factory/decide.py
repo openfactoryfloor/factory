@@ -32,7 +32,9 @@ from __future__ import annotations
 
 import http.client
 import json
+import datetime
 import re
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -329,6 +331,25 @@ def _labels(thing: dict) -> list[str]:
 
 
 JUST_NOW = "Something has just happened to that change on GitHub, so nothing was sent. Try again in a moment."
+FINDINGS_HOLD = 600              # seconds that findings the gate has said nothing of hold a merge up: anybody may write a comment of that shape
+
+
+def _now() -> float:
+    """The time of day. (A floor's own clock may count from when it was started.)"""
+    return time.time()
+
+
+def _holds(comment: dict, said: str, now: float) -> bool:
+    """Do these findings hold a merge up, which the gate's word of this time (`said`) may not have taken in? By the later of when they were
+    written and edited. In the gate's very second: yes, as it cannot be told which was first. From ten minutes on: no, the gate has had its
+    time, and its word stands. Dated later than now, or not to be read as a time: yes."""
+    written = max(comment.get("created_at") or "", comment.get("updated_at") or "")
+    if written < said:
+        return False
+    try:
+        return now - datetime.datetime.fromisoformat(written.replace("Z", "+00:00")).timestamp() < FINDINGS_HOLD
+    except (ValueError, TypeError):
+        return True
 
 
 def newest_now(gh, cfg: dict, pr: dict, recorded: str | None = None) -> list[dict]:
@@ -336,8 +357,9 @@ def newest_now(gh, cfg: dict, pr: dict, recorded: str | None = None) -> list[dic
     (events.head_review_events). For a merge: one page each of its comments and that commit's statuses, and its tests.
     Refused, to be pressed again, while they do not go together: something came of it within this second; the review gate is
     working it out; or its records are no longer what the gate read when it said the version passed. (A record taken away, edited or
-    added makes the gate run again, which takes it seconds to a minute.)"""
+    added makes the gate run again, which takes it seconds to a minute. Findings hold it up for FINDINGS_HOLD at most: `_holds`.)"""
     from . import events
+    now = _now()
     number, head, late = pr["number"], ((pr.get("head") or {}).get("sha") or "").lower(), []
     comments, statuses = gh.pages(f"issues/{number}/comments", events.MAX_COMMENTS), gh.pages(f"commits/{head}/statuses", events.MAX_STATUSES)
     own = events.head_review_events(gh, cfg, pr, statuses, comments, recorded=recorded, settle=1, tests=True, unsettled=late)
@@ -345,7 +367,7 @@ def newest_now(gh, cfg: dict, pr: dict, recorded: str | None = None) -> list[dic
     code, about = events.decision(said.get("state") or "", said.get("description"))[1], events.shared_with(said.get("description"))[0]
     records = [(c, marker[1]) for c, marker in ((c, review_gate.parse_marker(c.get("body"))) for c in comments) if marker and marker[0] == head]
     gone = code in ("review.pass", "review.pass_unattended") and about in (None, number) and not any(verdict == review_gate.PASS for _, verdict in records)
-    since = said.get("state") == "success" and any(verdict == review_gate.FINDINGS and max(c.get("created_at") or "", c.get("updated_at") or "") >= (said.get("created_at") or "") for c, verdict in records)
+    since = said.get("state") == "success" and any(verdict == review_gate.FINDINGS and _holds(c, said.get("created_at") or "", now) for c, verdict in records)
     if late or code == "review.judging" or gone or since:
         raise Refused(JUST_NOW)
     return own

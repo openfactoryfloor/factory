@@ -1,11 +1,11 @@
-"""(0.160.26) A release that is going says so, everywhere it was said to be held, and is not offered again."""
+"""(0.160.26) A release that is going says so, everywhere it was said to be held, and is not offered again. (0.160.27) So does a merge."""
 import datetime
 import json
 import unittest
 from unittest import mock
 
 from factory import app, config, decide, status
-from test_decide import projects
+from test_decide import projects, report
 import test_floor_shell
 import test_transit
 from test_floor_shell import EVERY, HELD, NODE, STATE, run_node
@@ -17,6 +17,10 @@ COMMITS = {f"commits/{A}": merge(5), f"commits/{B}": merge(7)}
 
 def going(number, sha, **more):
     return {**run(number, sha, None, "workflow_dispatch"), "status": "in_progress", "run_started_at": "2026-01-15T12:58:00Z", **more}
+
+
+def ago(seconds):
+    return (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(seconds=seconds)).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def line(hub):
@@ -54,10 +58,35 @@ class FromGitHub(unittest.TestCase):
             self.assertEqual(decide.release_held(hub, cfg, {"lines": [{"line": "api", "now": now}]}, "api")["carries"], [5])
             self.assertEqual(sent.call_count, 1)
 
+    def test_github_s_own_answer_that_one_is_going_refuses_a_second(self):
+        # The floor's kept reading still says held; GitHub, asked at the press, lists a run that has not finished.
+        hub = Hub({"release.yml": [going(2, A), run(1, A)]}, {1: held("api", 1)}, COMMITS)
+        kept = {"lines": [{"line": "api", "now": {"what": "held", "when": "2026-01-15T12:01:10Z", "carries": [5]}}]}
+        with mock.patch.object(decide, "send") as sent, self.assertRaises(decide.Refused) as said:
+            decide.release_held(hub, config.parse(RULES), kept, "api", shown={"when": "2026-01-15T12:01:10Z", "carries": [5]})
+        self.assertIn("being released now", str(said.exception))
+        self.assertTrue(hub.asked)
+        self.assertEqual(sent.call_count, 0)
+
 
 class FromThePress(unittest.TestCase):
+    def test_a_merge_is_merging_at_once_then_what_github_says(self):
+        made, reading = projects(True), {**report(), "as_of": ago(200), "accepted": [], "closed": []}
+        made._report = lambda project: reading
+        says = lambda: [k for k in ("merging", "merge_failed") if made.state("example/shop")["open"][0].get(k)]      # noqa: E731
+        press = lambda: app.act(made, "/api/v1/projects/example/shop/merge", {}, b'{"change": 12}')[0]      # noqa: E731
+        self.assertEqual(says(), [])
+        self.assertEqual((press(), says()), (200, ["merging"]))
+        self.assertEqual(press(), 409)                                  # not twice while it is going
+        steps = made.histories["example/shop"].steps
+        name = next(k for k, s in steps.items() if s["step"] == "asked_merge")
+        steps["earlier"] = {**steps.pop(name), "when": ago(120)}        # pressed two minutes ago...
+        self.assertEqual(says(), ["merging"])
+        reading["as_of"] = ago(5)                                       # ...and read since: GitHub still has it open
+        self.assertEqual(says(), ["merge_failed"])
+        self.assertEqual((press(), says()), (200, ["merging"]))         # so it may be tried again
+
     def test_it_is_releasing_at_once_and_a_later_reading_is_believed(self):
-        ago = lambda seconds: (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(seconds=seconds)).strftime("%Y-%m-%dT%H:%M:%SZ")      # noqa: E731
         made, hold = projects(True), {"what": "held", "when": "2026-01-15T10:00:00Z", "carries": [7, 9]}
         reading = {"as_of": ago(200), "open": [], "accepted": [], "closed": [], "lines": [{"line": "api", "now": hold}]}
         made._report = lambda project: reading
@@ -100,6 +129,34 @@ showSection("releases"); console.log(JSON.stringify({waits, spins, text: els.pan
             self.assertIn("Release failed", out["text"])
             self.assertIn("Open on GitHub", out["text"])
             self.assertEqual(out["buttons"], ["Release this change"])
+
+    def changes(self, **more):
+        state = {**STATE, "lines": [], "open": [{**next(c for c in STATE["open"] if c["number"] == 13), **more}]}
+        return run_node("""showSection("floor"); const waits = els.waiting.text();
+showSection("changes"); console.log(JSON.stringify({waits, text: els.panel.text(), spins: els.panel.all().filter(n => n.className === "spin").length, buttons: els.panel.all().filter(n => n.tag === "button").map(n => n.textContent)}));""",
+                        **{**EVERY, "state": state})
+
+    def test_a_change_being_merged_waits_for_nobody_and_a_failed_merge_is_offered_again(self):
+        before, during, failed = self.changes(), self.changes(merging=True), self.changes(merge_failed=True)
+        self.assertEqual((before["buttons"], during["buttons"], failed["buttons"]), (["Merge"], ["See"], ["Merge"]))
+        self.assertIn("ready to merge", before["waits"])
+        self.assertNotIn("ready to merge", during["waits"])
+        self.assertIn("Merging #13 now", during["waits"])
+        self.assertIn("Merging now", during["text"])
+        self.assertEqual(during["spins"], 1)
+        self.assertIn("Merge failed", failed["text"])
+
+    def test_the_window_of_a_change_being_merged_has_no_button(self):
+        pressing = test_floor_shell.BeforeADecidingPress()
+        out = pressing.run_page("""const c = state.open.find(x => x.number === 13); openChange({...c, merging: true});
+console.log(JSON.stringify([!!press("Merge this change"), !!press("Send back…"), els.wins.text().includes("Merging now")]));""", pressing.MAY)
+        self.assertEqual(out, [False, False, True])
+
+    def test_finish_setup_says_what_it_does(self):
+        drive = """showSection("settings"); console.log(JSON.stringify(els.panel.text().includes("Adds this project to your factory's list and switches on its merger.")));"""
+        for by_hand in (True, None):
+            access = {"standing": "admin", "archived": False, "may": ["look"], "by_hand": by_hand}
+            self.assertEqual(run_node(drive, **{**EVERY, "access": access}, repos=test_floor_shell.Runs.REPOS), bool(by_hand))
 
     def test_the_press_shows_it_at_once_and_takes_the_button_away(self):
         pressing = test_floor_shell.BeforeADecidingPress()

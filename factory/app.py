@@ -1189,6 +1189,8 @@ class Projects:
         # whether or not GitHub's answer came back.
         before = self.asked.get(mark)
         ago = self.clock() - before if before is not None else self.histories[project].asked_ago(what, mark[2], head=version)      # the note outlives a restart
+        if what == "merge" and self._pressed(project, report, "merge", number)[1]:
+            ago = None                                   # (0.160.27) read since, and GitHub still has it open: it may be tried again
         if ago is not None and 0 <= ago < ASKED_SECONDS:
             if what == "release":
                 raise decide.Refused(f"This was already asked for from here {max(1, round(ago / 60))} minute(s) ago, so the release was not started again. "
@@ -1578,27 +1580,34 @@ class Projects:
         """(0.160.26) Which hold a press was of: when the gate held it, and the run that has failed since, if one has."""
         return "|".join(x for x in (now.get("when"), (now.get("tried") or {}).get("when")) if x)
 
-    def _releasing(self, project: str, report: dict) -> dict:
-        """(0.160.26) A release started from here shows as going at once, until a reading made a minute after the press
-        or later: by then GitHub lists its run, and what GitHub says is what is shown."""
-        if not isinstance(report.get("lines"), list):
-            return report
+    def _pressed(self, project: str, report: dict, what: str, of, head: str | None = None) -> tuple:
+        """(how many seconds ago this was pressed from here, or None; whether the reading was made a minute after that or
+        later: by then GitHub shows what came of it, and what GitHub says is what is shown)."""
         now = datetime.datetime.now(datetime.timezone.utc)
+        ago = self.histories[project].asked_ago(what, of, now, head=head)
         try:
             made = (now - datetime.datetime.strptime(report["as_of"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.timezone.utc)).total_seconds()
         except (KeyError, TypeError, ValueError):
-            return report
-        lines = []
-        for line in report["lines"]:
+            return None, False
+        return ago, ago is not None and made <= ago - 60
+
+    def _going(self, project: str, report: dict) -> dict:
+        """What was pressed here and is not in the reading yet, shown as going at once: a release (0.160.26), and a merge
+        (0.160.27: `merging`; or `merge_failed` when GitHub, read since, still has the change open)."""
+        now, lines, opened = datetime.datetime.now(datetime.timezone.utc), [], []
+        for line in report.get("lines") or []:
             at = line.get("now") or {}
-            ago = self.histories[project].asked_ago("release", line.get("line"), now, head=self._hold(at)) if at.get("what") in ("held", "failed") and at.get("when") else None
-            if ago is not None and made > ago - 60:
+            ago, read = self._pressed(project, report, "release", line.get("line"), self._hold(at)) if at.get("what") in ("held", "failed") and at.get("when") else (None, False)
+            if ago is not None and not read:
                 line = {**line, "now": status.releasing(at, (now - datetime.timedelta(seconds=ago)).strftime("%Y-%m-%dT%H:%M:%SZ"), now)}
             lines.append(line)
-        return {**report, "lines": lines}
+        for change in report.get("open") or []:
+            ago, read = self._pressed(project, report, "merge", change.get("number")) if change.get("stands") == "ready" else (None, False)
+            opened.append({**change, "merge_failed" if read else "merging": True} if ago is not None and ago < ASKED_SECONDS else change)
+        return {**report, "open": opened, **({"lines": lines} if isinstance(report.get("lines"), list) else {})}
 
     def state(self, project: str) -> dict:
-        report = self._releasing(project, self._report(project))
+        report = self._going(project, self._report(project))
         word = self._word(project, report)              # (0.145.0) what "has it changed?" says of this reading (`version`)
         strip = lambda changes: [{k: v for k, v in c.items() if k != "events"} for c in changes]      # noqa: E731
         # The words for where an open change stands are the report's own; the page shows them, it does not coin them.

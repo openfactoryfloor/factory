@@ -166,7 +166,7 @@ class WhatItMayAsk(unittest.TestCase):
                      "branches/" + "a" * 101, "rules/branches/main", "contents/factory.yml?ref=main", "contents/factory.yml?ref=" + SHA[1:], "contents/factory.yml?ref=" + SHA.upper(), f"contents/factory.yml?ref={SHA}&x=1",
                      "contents/factory.yml?ref=refs/heads/main", "contents/docs/LESSONS.md?ref=" + SHA, "contents/src/app.py?ref=" + SHA, "contents/factory.yml?x=1&ref=" + SHA, "actions/runs/7/jobs?per_page=100&filter=latest",
                      "actions/runs/7/jobs?filter=all", "actions/runs/7/logs?per_page=1&filter=all", "actions/runs/7/attempts/1/jobs?per_page=100", "issues?state=all&creator=alice&per_page=100", "issues?state=open&creator=a/b&per_page=100",
-                     "issues?state=open&creator=*&per_page=100", "issues?state=open&creator=&per_page=100", "issues?state=open&creator=alice", "issues?state=open&creator=alice&labels=x&per_page=100"):
+                     "issues?state=open&creator=*&per_page=100", "issues?state=open&creator=a%2Fb&per_page=100", "issues?state=open&creator=a%5Badmin%5D&per_page=100", "issues?state=open&creator=&per_page=100", "issues?state=open&creator=alice", "issues?state=open&creator=alice&labels=x&per_page=100"):
             self.assertIsNone(reader.question(path), path)
             self.assertIsNone(reader.question(path, reader.RAW), path)
         for accept in ("application/vnd.github.diff", "application/vnd.github.patch", None, "*/*"):

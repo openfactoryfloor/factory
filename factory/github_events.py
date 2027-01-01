@@ -65,6 +65,11 @@ AND FOR WHAT IS TAKEN AWAY:
     FACTORY_COPY                   dynamodb://TABLE: the stored copies, as the floor has it. Its role may delete there, and
                                    nothing else. Without it a copy stays until its own end
 
+AND FOR THE READER (docs/READER.md), which is not started without it:
+
+    FACTORY_READER                 the name of the floor's reader. It is started, for a project it is switched on for, when
+                                   something happened there, and when it is taken away: it then deletes what it kept
+
 AND FOR THE FEED, which is off without them:
 
     FACTORY_GITHUB_FEED            dynamodb://TABLE: the feed's own table. While it is given, what is taken away goes from it
@@ -85,7 +90,7 @@ import re
 import sys
 import time
 
-from . import app, news, on_lambda, secret, served
+from . import app, news, on_lambda, secret, served, wake
 from . import store as stores
 
 PATH = "/api/v1/github/events"
@@ -152,7 +157,8 @@ def _says_a_record(event: dict) -> bool:
 class Door:
     """One copy's way of taking deliveries. `serving`: the projects' records (served.Listed), read only."""
 
-    def __init__(self, secrets, installations, app: int, serving, store, say, clock=time.time, feeding=None, forget=None, sleep=None):
+    def __init__(self, secrets, installations, app: int, serving, store, say, clock=time.time, feeding=None, forget=None, sleep=None, wake=None):
+        self.wake = wake or (lambda numbers: None)       # wake.Wake, where there is a reader
         self.feeding = feeding                           # feed.Taking, where there is a feed
         self.forget, self.sleep = forget, sleep or time.sleep          # `forget(numbers)`: delete repositories' stored copies. All there is here of that table
         self.tidied = 0.0                                # when this copy last did (`tidy`)
@@ -206,6 +212,7 @@ class Door:
             rest = [number for number in gone if number not in looked]      # past REPOSITORIES
             if not ids and not rest:
                 self.away(gone, account, self.feeding)                               # (a record already removed: nothing of it stays here all the same)
+                self.wake(gone)
                 if unwritten is not None:
                     raise unwritten
                 return UNSERVED, 202
@@ -232,6 +239,7 @@ class Door:
             news.done(self.store, delivery.lower(), now)      # last: a delivery cut short before here is taken whole when it is sent again
         except (stores.StoreError, served.Unavailable):
             return NOT_KEPT + (self.feeding.named(delivery) if self.feeding is not None and self.feeding.wants(event) else ""), 503
+        self.wake([*(ids if not only else ()), *gone])   # (last: whatever becomes of it, the delivery was kept)
         self.tidy(self.feeding, now)
         return KEPT, 202
 
@@ -382,7 +390,7 @@ def door_from(environ=os.environ, say=print, clock=time.time, fetch=secret.fetch
         feeding, forget = feeding_from(environ, say, named, host), forgetting_from(environ, named, host)
     except (ValueError, secret.SecretError) as e:
         raise NotReady(type(e).__name__) from None
-    return Door(secrets, listed(environ.get("FACTORY_GITHUB_INSTALLATIONS")), int(environ["FACTORY_GITHUB_APP"]), served.Listed(records, say=lambda text: say("a project's record cannot be used")), marks, say, clock, feeding, forget), host
+    return Door(secrets, listed(environ.get("FACTORY_GITHUB_INSTALLATIONS")), int(environ["FACTORY_GITHUB_APP"]), served.Listed(records, say=lambda text: say("a project's record cannot be used")), marks, say, clock, feeding, forget, wake=wake.made(environ, marks, say)), host
 
 
 def feeding_from(environ, say, named, host: str):

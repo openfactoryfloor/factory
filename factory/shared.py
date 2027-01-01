@@ -99,6 +99,7 @@ PROGRESS_STALE = 40              # progress written longer ago than this is said
 PROGRESS_MOST = 30               # writes of it at most, for one reading
 MARKED_SECONDS = 15              # a reading that a delivery has come since is still handed out this long after it was made: a burst of deliveries is one reading, not one each
 SECOND_LOOK = 21                 # a delivery a reading has been made since is asked about once more this long after it came, where the page is drawn from deliveries (feed.SECOND_LOOK, and a little)
+READER_QUIET, READER_WAIT = 900, 60      # the reader is started when nothing was checked for this long; and has this long to make a newer reading before the person's own is made
 COPIED_SECONDS = 5               # the same, on a floor that keeps the stored copy (copied.py), where a reading asks only what moved
 PAID_AHEAD = 1800                # seconds of the readings' share of the allowance that may be used ahead of time through the stored copy (`Projects._kept_for`): a tenth of an hour's allowance
 OFTEN_EVERY, OFTEN_READING = 0.9, 0.3      # app.VERSION_EVERY where a page may ask often (--check-often): just under the page's own second (AUTO_AT_IT) and its soonest ask again (AUTO_SOON)
@@ -1589,6 +1590,7 @@ class Room(app.Room):
         self.owed = 0.0              # seconds of the readings' share that readings here used and the store would not write down (`Projects._charge`)
         self.copies = None           # copied.Copies, on a floor that keeps the stored copy (0.155.0)
         self.news = None             # news.News, on a floor that GitHub's deliveries are marked for (0.146.0)
+        self.started = (None, 0.0, None)     # the reader, as this copy started it: (when the reading it is to better was made, when first, when last) (Projects._behind)
         self.later = False           # True: nothing is read from GitHub inside a request. Every reading, the first and "Read again" too, is left as a job
         self.asked, self.acting, self.turns = Asked(self), Turn(self), Turns(self)
         self.cost_kept, self.cost_lock = (None, None), threading.Lock()      # (which version, the report): this copy's own copy of the cost report
@@ -2103,7 +2105,7 @@ class Projects(app.Projects):
         """As app.Projects._report. Where that reads GitHub behind an older reading, this leaves a job."""
         if project not in self.hubs:
             raise app.NotFound(project)
-        room = self.room
+        room, pressed = self.room, project in self.joining
         if project in self.joining:                      # "Read again" while a reading is under way: that one is the fresh one, wait for it
             self.joining.discard(project)
             if not room.later:                           # (a copy that leaves its readings for later does not wait either: the answer says one is being made)
@@ -2112,6 +2114,9 @@ class Projects(app.Projects):
         said = room.glance()                             # (when the store cannot be asked, this person reads for themselves: sharing is a saving)
         room.history.catch_up(said.get("history"))
         held, afresh = self.kept.get((project, "report")), project in self.afresh
+        behind = None if afresh or pressed else self._behind(project, said)
+        if behind is not None:
+            return behind
         shared = None if afresh else self._newest(said, held)
         if shared is not None:
             return self._honestly(shared, said, said["newest"]["at"])      # somebody else read it since, on whichever copy: GitHub is not asked again
@@ -2160,6 +2165,45 @@ class Projects(app.Projects):
             else:
                 room.kick()
         return {**old, "reading": job is not None, "reading_failed": failed["why"] if failed else None, **self._progress(job)}
+
+    def _known(self, project: str):
+        return super()._known(project) or self._behind(project, self.room.glance())
+
+    def _behind(self, project: str, said: dict) -> dict | None:
+        """The last reading the reader (reader.py) kept, for somebody who may write, where it is switched on. It is for SHOWING, as all that
+        is kept is: a press reads GitHub. The reader is started when something came since, or nothing was checked for READER_QUIET, and
+        the page is told that a newer reading is being made. None, and the person's own is read as ever: when there is none, when it is from
+        before something was decided here or before everybody's newest, and when the reader was started and made no newer one in time."""
+        room = self.room
+        try:
+            found = room.copies.behind(self, project) if room.copies is not None else None
+        except stores.StoreError:
+            found = None
+        if found is None:
+            return None
+        report, at, start = found
+        now, came, held = room.clock(), self._marks()[0], self.kept.get((project, "report"))
+        usable = report is not None and at >= (said.get("decided") or 0) and all(later_of(report, one) is report for one in (said.get("newest"), held and held[1]))
+        if usable and now - at < READER_QUIET and (came is None or at >= came + SETTLE):
+            return {**report, "reading": True} if self._for_the_history(said, held) else report
+        of, first, last = room.started
+        if of != at:
+            first, last = now, None
+        if last is None or now - last >= READER_WAIT:
+            start()
+            last = now
+        room.started = (at, first, last)
+        return {**report, "reading": True} if usable and now - first < READER_WAIT else None
+
+    def _for_the_history(self, said: dict, held) -> bool:
+        """The reader writes nothing in the kept history, which a person's own reading does: one is made behind the page when there has been none
+        for a day. -> is somebody's own reading being made?"""
+        job, last = (said.get("jobs") or {}).get("reading"), max((said.get("newest") or {"at": 0})["at"], self._wall(held[0]) if held else 0)
+        if job is not None:
+            self._nudge("reading", job)
+        elif self.room.clock() - last >= 86_400 and self._failed(said) is None and self.room.ask("reading", self.session):
+            self.room.kick()
+        return job is not None
 
     def _progress(self, job) -> dict:
         """How far the reading that is being made has got, to go in an answer that says one is: {"progress": {…}},

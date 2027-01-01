@@ -2,7 +2,7 @@
 
 A small function that reads a project on GitHub while nobody is looking, and keeps what it read.
 
-**No floor shows it yet.** It is started by hand, and no tool here makes it.
+The floor opens from it, for the projects [it is switched on for](#the-switch). It is off for every project until then, and no tool here makes it.
 
 ## What it does
 
@@ -12,13 +12,21 @@ It is given a project's number. It reads the project as a page does, and keeps t
 - **If any answer is missing, nothing is kept.** The last reading stays.
 - Kept for 14 days after the last reading.
 
+**When it is started:** when GitHub says something happened at the project; and by the floor, when somebody opens the page and something came since the last reading, or nothing was checked for 15 minutes.
+
+**Who is shown it:** somebody GitHub says may write to the project, asked with their own sign-in before anything is opened. Everybody else's page reads GitHub as it always did.
+
+**When the page does not use it,** and reads GitHub as the person: there is no reading, something was decided on the floor since it, the person pressed Refresh, or the reader was started and made no newer one within a minute. Once a day the page also has a reading of the person's own made behind it, which is what the floor's history is kept from.
+
+**A press never goes by it.** Every deciding press reads GitHub at that moment ([what is decided on](APP.md#what-is-decided-on)).
+
 **What it may do on GitHub:** read that one project, with a fixed list of questions (`QUESTIONS` in `factory/reader.py`). Of files, only `factory.yml` and `docs/LESSONS.md`. Of branches, only the one `factory.yml` names, for [how a batch stands](BATCHING.md). A reading that wants anything else is not kept, and the log says what it was: a lessons file kept elsewhere, or a branch with a `/` in its name.
 
 **Where its access comes from.** A read office: a function beside an account service, which holds the GitHub App's key. It is asked for a project by number. It answers with a pass that can only read that project, for an hour at most, or with one word saying why not. The pass stays in the reader's memory, for 50 minutes at most. The open project has no read office of its own yet.
 
 **When it stops:** at half of what GitHub allows in an hour, after two minutes, and at any "no" from the office.
 
-**When it forgets:** at `not installed` or `suspended` it deletes what it kept, and the floor's own copy. At `not listed`, only what it kept. At any other "no", nothing. Taking a project off with [the command](SERVERLESS.md#the-command), given `--copy`, deletes both.
+**When it forgets:** at `not installed` or `suspended` it deletes what it kept, and the floor's own copy. At `not listed`, only what it kept. At any other "no", nothing. Taking a project off with [the command](SERVERLESS.md#the-command), given `--copy`, deletes both. When GitHub says a project was taken away the reader is started, and finds that out.
 
 ## What it keeps
 
@@ -69,7 +77,8 @@ Put the real values in before running anything. None is secret.
 ```json keep-its-readings
 {"Version": "2012-10-17", "Statement": [
   {"Sid": "ItsOwn", "Effect": "Allow", "Action": ["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:DeleteItem"], "Resource": "arn:aws:dynamodb:REGION:ACCOUNT:table/factory-floor-NAME-copy", "Condition": {"ForAllValues:StringLike": {"dynamodb:LeadingKeys": ["HOST|reader/*"]}, "Null": {"dynamodb:LeadingKeys": "false"}}},
-  {"Sid": "ForgetTheFloorsCopy", "Effect": "Allow", "Action": "dynamodb:BatchWriteItem", "Resource": "arn:aws:dynamodb:REGION:ACCOUNT:table/factory-floor-NAME-copy", "Condition": {"ForAllValues:StringLike": {"dynamodb:LeadingKeys": ["HOST|copy/*"]}, "ForAllValues:StringEquals": {"dynamodb:Attributes": ["name"]}, "Null": {"dynamodb:LeadingKeys": "false", "dynamodb:Attributes": "false"}, "StringEqualsIfExists": {"dynamodb:ReturnConsumedCapacity": "NONE"}}}]}
+  {"Sid": "ForgetTheFloorsCopy", "Effect": "Allow", "Action": "dynamodb:BatchWriteItem", "Resource": "arn:aws:dynamodb:REGION:ACCOUNT:table/factory-floor-NAME-copy", "Condition": {"ForAllValues:StringLike": {"dynamodb:LeadingKeys": ["HOST|copy/*"]}, "ForAllValues:StringEquals": {"dynamodb:Attributes": ["name"]}, "Null": {"dynamodb:LeadingKeys": "false", "dynamodb:Attributes": "false"}, "StringEqualsIfExists": {"dynamodb:ReturnConsumedCapacity": "NONE"}}},
+  {"Sid": "LookAtTheSwitch", "Effect": "Allow", "Action": "dynamodb:GetItem", "Resource": "arn:aws:dynamodb:REGION:ACCOUNT:table/factory-floor-NAME-inbox", "Condition": {"ForAllValues:StringLike": {"dynamodb:LeadingKeys": ["HOST|reader/on"]}, "Null": {"dynamodb:LeadingKeys": "false"}}}]}
 ```
 
 `write-own-log.json`:
@@ -82,17 +91,17 @@ Put the real values in before running anything. None is secret.
 `environment.json`:
 
 ```json environment
-{"Variables": {"FACTORY_READ_OFFICE": "OFFICE", "FACTORY_COPY": "dynamodb://factory-floor-NAME-copy", "FACTORY_HOSTED": "https://HOST"}}
+{"Variables": {"FACTORY_READ_OFFICE": "OFFICE", "FACTORY_COPY": "dynamodb://factory-floor-NAME-copy", "FACTORY_HOSTED": "https://HOST", "FACTORY_GITHUB_NEWS": "dynamodb://factory-floor-NAME-inbox"}}
 ```
 
 ### The order
 
-The read office is made first, all but the leave to call it. The floor must keep [the stored copy](SERVERLESS.md#the-stored-copy): its table is used.
+The read office is made first, all but the leave to call it. The floor must keep [the stored copy](SERVERLESS.md#the-stored-copy) and be [told by GitHub](SERVERLESS.md#told-by-github): both tables are used.
 
-**1. The image**, at a checkout of the commit tagged v0.160.20. The floor itself may stay on the version it runs.
+**1. The image**, at a checkout of the commit tagged v0.160.21. The floor and the function GitHub's deliveries come to move to the same version before it is switched on.
 
 ```sh
-python3 hosting/aws_serverless.py image 0.160.20
+python3 hosting/aws_serverless.py image 0.160.21
 ```
 
 **2. Look first.** Each must answer that it is not there. **If either is there, stop.**
@@ -123,7 +132,7 @@ aws iam put-role-policy --role-name factory-floor-NAME-reader-lambda --policy-na
 
 ```sh
 aws lambda create-function --function-name factory-floor-NAME-reader --description "The reader of the factory floor NAME" \
-  --package-type Image --code ImageUri=ACCOUNT.dkr.ecr.REGION.amazonaws.com/factory-app:0.160.20-lambda \
+  --package-type Image --code ImageUri=ACCOUNT.dkr.ecr.REGION.amazonaws.com/factory-app:0.160.21-lambda \
   --image-config '{"Command": ["factory.reader.handler"]}' --role arn:aws:iam::ACCOUNT:role/factory-floor-NAME-reader-lambda \
   --architectures arm64 --memory-size 1024 --timeout 180 --environment file://environment.json --tags project=factory
 aws lambda wait function-active-v2 --function-name factory-floor-NAME-reader
@@ -138,13 +147,13 @@ aws lambda put-function-event-invoke-config --function-name factory-floor-NAME-r
 Push that version's image, then:
 
 ```sh
-aws lambda update-function-code --function-name factory-floor-NAME-reader --image-uri ACCOUNT.dkr.ecr.REGION.amazonaws.com/factory-app:0.160.20-lambda
+aws lambda update-function-code --function-name factory-floor-NAME-reader --image-uri ACCOUNT.dkr.ecr.REGION.amazonaws.com/factory-app:0.160.21-lambda
 aws lambda wait function-updated-v2 --function-name factory-floor-NAME-reader
 ```
 
 Its settings, role and log stay as they are.
 
-**From a version before 0.160.20**, which kept nothing, run these first, with the two files above:
+**From a version before 0.160.21**, run these first, with the two files above:
 
 ```sh
 aws iam put-role-policy --role-name factory-floor-NAME-reader-lambda --policy-name keep-its-readings --policy-document file://keep-its-readings.json
@@ -158,7 +167,7 @@ aws lambda put-function-concurrency --function-name factory-floor-NAME-reader --
 | Ask | The right answer |
 |---|---|
 | `aws lambda get-function --function-name factory-floor-NAME-reader` | Three copies (`ReservedConcurrentExecutions` 3), 180 seconds, no `VpcConfig`, `Layers` or `DeadLetterConfig` |
-| `aws lambda get-policy --function-name factory-floor-NAME-reader` | Not there: it lets nobody in |
+| `aws lambda get-policy --function-name factory-floor-NAME-reader` | Not there, until [the floor opens from it](#having-the-floor-open-from-it). Then exactly the floor's role and the receiver's |
 | `aws lambda get-function-url-config --function-name factory-floor-NAME-reader` | Not there |
 | `aws iam get-role --role-name factory-floor-NAME-reader-lambda --query Role.AssumeRolePolicyDocument` | Exactly `trust.json`: Lambda, and nobody else, may take on this role. Whoever could would be given passes |
 | `aws iam list-role-policies --role-name factory-floor-NAME-reader-lambda` | Exactly the three names above |
@@ -168,7 +177,43 @@ The `*`s in the policies are the log's own streams, which Lambda names, and the 
 
 Anybody in the account whose own permissions allow calling any function can start it. They get one word, and use up some of the hour's passes.
 
+## Having the floor open from it
+
+`RECEIVER` is the function GitHub's deliveries come to, and `RECEIVER-ROLE` its role.
+
+**1. Who may start it:** those two, and nobody else.
+
+```sh
+aws lambda add-permission --function-name factory-floor-NAME-reader --statement-id the-floor --action lambda:InvokeFunction \
+  --principal arn:aws:iam::ACCOUNT:role/factory-floor-NAME-lambda
+aws lambda add-permission --function-name factory-floor-NAME-reader --statement-id the-receiver --action lambda:InvokeFunction \
+  --principal arn:aws:iam::ACCOUNT:role/RECEIVER-ROLE
+aws lambda get-policy --function-name factory-floor-NAME-reader
+```
+
+**2. Tell both its name.** Add `FACTORY_READER`, `factory-floor-NAME-reader`, to the settings of the floor's function and of `RECEIVER`, in the Lambda console, and change no other. Until it is switched on, nothing is different.
+
+### The switch
+
+One item says which projects it is on for, by their numbers. It is looked at every time.
+
+```sh
+aws dynamodb put-item --table-name factory-floor-NAME-inbox --item \
+  '{"name": {"S": "HOST|reader/on"}, "value": {"S": "{\"projects\": [NUMBER]}"}, "version": {"S": "1"}}'
+```
+
+**Off, for every project at once:**
+
+```sh
+aws dynamodb delete-item --table-name factory-floor-NAME-inbox --key '{"name": {"S": "HOST|reader/on"}}'
+```
+
+Nothing starts the reader then, one that is warm reads nothing more, and every page reads GitHub as the person. A reading already under way ends, within two minutes, and is shown to nobody. What was kept ends within 14 days.
+
 ## Starting it once
+
+It must be switched on for the project.
+
 
 ```sh
 AWS_MAX_ATTEMPTS=1 aws lambda invoke --function-name factory-floor-NAME-reader --payload '{"read": NUMBER}' \
@@ -198,6 +243,7 @@ Every line begins `Reader NUMBER:`. They hold numbers and fixed words, and never
 | `forgotten` | What was kept of the project is deleted (above) |
 | `no pass, …` | The office said no: `not listed`, `not installed`, `suspended`, `too many` or `refused`. `unavailable`: it could not be asked, or its answer was not right |
 | `stopped, half the allowance` | Half the hour's allowance is used. Try again in an hour |
+| `stopped, switched off` | [The switch](#the-switch) is not on for the project. Nothing was asked |
 | `stopped, time` | Two minutes were not enough |
 | `stopped, an answer is missing` | Something could not be read, or not asked. Nothing was kept |
 | `stopped, whose it is was not said` | The project has no change and no workflow run yet, where GitHub says whether it is private |
@@ -208,18 +254,12 @@ Every line begins `Reader NUMBER:`. They hold numbers and fixed words, and never
 | `stopped, github said …`, `stopped, github not reached` | GitHub's own code, or no answer |
 | `stopped, factory file` | The project's `factory.yml` cannot be used |
 | `stopped, a fault` | A fault in the reader |
-| `Reader: stopped, its settings.` | `FACTORY_READ_OFFICE`, `FACTORY_COPY` or `FACTORY_HOSTED` is missing or wrong |
+| `Reader: stopped, its settings.` | `FACTORY_READ_OFFICE`, `FACTORY_COPY`, `FACTORY_HOSTED` or `FACTORY_GITHUB_NEWS` is missing or wrong |
 | `Reader: refused.` | It was started with something other than `{"read": NUMBER}` |
-
-## Stopping it at once
-
-```sh
-aws lambda put-function-concurrency --function-name factory-floor-NAME-reader --reserved-concurrent-executions 0
-```
 
 ## Taking it all away
 
-This first, then the office.
+Switch it off, take `FACTORY_READER` off both functions, then this, then the office.
 
 ```sh
 aws lambda delete-function --function-name factory-floor-NAME-reader

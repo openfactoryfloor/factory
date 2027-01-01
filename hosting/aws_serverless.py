@@ -170,7 +170,7 @@ ASKS = {
 SETTINGS = ("FACTORY_HOSTED", "FACTORY_SIGN_IN", "GITHUB_REPOSITORY", "GITHUB_REPOSITORIES", "FACTORY_DECIDE", "FACTORY_LET_IN", "FACTORY_KEEP", floor.KEY_VAR, "FACTORY_STORE", "FACTORY_SIGN_IN_SECRET_FROM", floor.THEME_VAR,
             "FACTORY_SETUP_GUIDE", "FACTORY_PROJECTS", "FACTORY_NOT_SERVED_LINK", "FACTORY_SIGN_IN_AUTO", "FACTORY_BUILDER_COMMITS",
             "FACTORY_MEASURE_READINGS", "FACTORY_APP_SLUG", "FACTORY_ACCOUNT", "FACTORY_GITHUB_NEWS", "FACTORY_CHECK_OFTEN", "FACTORY_COPY", "FACTORY_ROLES",
-            "FACTORY_AGENTS", "FACTORY_AGENTS_SINCE", "FACTORY_GITHUB_FEED", "FACTORY_FEED", "FACTORY_FEED_ACCOUNTS", "FACTORY_SIGN_UPS")       # (FACTORY_SETUP_GUIDE only ever put there by hand: the tool keeps it and sends it back, and never sets it)
+            "FACTORY_AGENTS", "FACTORY_AGENTS_SINCE", "FACTORY_GITHUB_FEED", "FACTORY_FEED", "FACTORY_FEED_ACCOUNTS", "FACTORY_SIGN_UPS", "FACTORY_READER")       # (FACTORY_SETUP_GUIDE only ever put there by hand: the tool keeps it and sends it back, and never sets it)
 
 # A FLOOR THAT SIGNS PEOPLE IN BY ITSELF (`--sign-in-auto on`: docs/APP.md, "Signing in by itself"). Only with one click
 # (`--secret`), which is what it begins; the app refuses to start with it otherwise.
@@ -221,7 +221,7 @@ COPY_LASTS = "up to 14 days, or twelve months where its account was on the feed'
 NUMBERS = re.compile(r"[1-9][0-9]{0,18}(?:,[1-9][0-9]{0,18})*")
 # The receiver's settings, as factory/github_events.py has them. Lambda replaces them whole, so one with any other is refused.
 RECEIVER_SETTINGS = ("FACTORY_HOSTED", "FACTORY_STORE", "FACTORY_GITHUB_NEWS", "FACTORY_GITHUB_APP", "FACTORY_GITHUB_INSTALLATIONS", "FACTORY_GITHUB_SECRET_FROM",
-                     FEED_TABLE, FEED, FEED_INSTALLATIONS, FEED_ACCOUNTS, COPY)
+                     FEED_TABLE, FEED, FEED_INSTALLATIONS, FEED_ACCOUNTS, COPY, "FACTORY_READER")      # (the last is put there by hand: docs/READER.md)
 Feeding = collections.namedtuple("Feeding", "on receiver installations accounts")
 # ROLES (`update NAME --roles on --service SERVICE | --roles off`, from 0.154.0: docs/SERVERLESS.md, "Roles"). The floor is
 # told the account service's function for roles (factory/roles.py), and its role gets one leave more: to read that

@@ -80,11 +80,13 @@ def passes(*given, name=mb.SHOP):
 class Run:
     """Started three times, by default: now, a minute later, and when the first pass is too old. It goes no further than a start that is not "done"."""
 
+    on = True
+
     def __init__(self, wire=None, pass_for=None, readings=None, at=(0, 60, 51 * 60), **more):
         self.wire, self.pass_for, self.lines, self.now, self.slept = wire or Wire(), pass_for or passes(), [], mb.NOW.timestamp(), []
         self.table = store.Memory(clock=self.wall)
         self.readings = readings or copied.Readings(self.table, clock=self.wall)
-        self.reader = reader.Reader(self.pass_for, self.readings, say=self.lines.append, inner=lambda: self.wire, wall=self.wall, **{"sleep": self.slept.append, **more})
+        self.reader = reader.Reader(self.pass_for, self.readings, lambda number: self.on, say=self.lines.append, inner=lambda: self.wire, wall=self.wall, **{"sleep": self.slept.append, **more})
         for seconds in at:
             self.said = self.again(seconds)
             if self.said != "done":
@@ -247,7 +249,7 @@ class ItsTurn(unittest.TestCase):
                 said.append(other(NUMBER))
             return real(*a, **k)
         run = Run(at=())
-        other = reader.Reader(passes(), run.readings, say=run.lines.append, inner=lambda: run.wire, wall=run.wall, sleep=run.slept.append)
+        other = reader.Reader(passes(), run.readings, lambda number: True, say=run.lines.append, inner=lambda: run.wire, wall=run.wall, sleep=run.slept.append)
         with mock.patch.object(reader.status, "gather", gather):
             self.assertEqual(run.again(), "done")
         self.assertEqual((said, run.lines.count(f"Reader {NUMBER}: busy.")), (["busy", "busy"], 2))
@@ -261,7 +263,7 @@ class ItsTurn(unittest.TestCase):
 
     def test_it_ends_in_time_however_often_it_is_asked(self):
         now, run = [0.0], Run(at=())
-        again = reader.Reader(passes(), run.readings, say=run.lines.append, inner=lambda: run.wire, wall=run.wall, clock=lambda: now[0], sleep=lambda seconds: now.__setitem__(0, now[0] + seconds))
+        again = reader.Reader(passes(), run.readings, lambda number: True, say=run.lines.append, inner=lambda: run.wire, wall=run.wall, clock=lambda: now[0], sleep=lambda seconds: now.__setitem__(0, now[0] + seconds))
         with mock.patch.object(run.readings, "asked_again", return_value=True):
             self.assertEqual(again(NUMBER), "done")
         self.assertLessEqual(now[0], reader.SECONDS)
@@ -279,6 +281,24 @@ class ItsTurn(unittest.TestCase):
         with mock.patch.object(readings.store, "lease", side_effect=store.Unreachable("a secret")):
             run = Run(readings=readings)
         self.assertEqual((run.said, run.lines, run.wire.sent), ("stopped", [f"Reader {NUMBER}: stopped, the table."], []))
+
+
+class TheSwitch(unittest.TestCase):
+    def test_off_nothing_is_asked_even_with_a_pass_in_hand(self):
+        run = Run(at=(0,))
+        sent, run.on = len(run.wire.sent), False
+        self.assertEqual((run.again(60), run.lines[-1], len(run.wire.sent), run.pass_for.asked), ("stopped", f"Reader {NUMBER}: stopped, switched off.", sent, [NUMBER]))
+        self.assertFalse(run.reader.passes.has(NUMBER))
+
+    def test_switched_off_while_it_reads_it_does_not_read_again(self):
+        run = Run(at=())
+
+        def off(*a, real=reader.status.gather, **k):
+            run.on = False
+            return real(*a, **k)
+        with mock.patch.object(reader.status, "gather", off), mock.patch.object(run.readings, "asked_again", return_value=True):
+            self.assertEqual((run.again(), run.lines[-1]), ("stopped", f"Reader {NUMBER}: stopped, switched off."))
+        self.assertEqual(sum(": whole, " in one for one in run.lines), 1)
 
 
 class ThePassKept(unittest.TestCase):
@@ -835,11 +855,14 @@ class TheHandler(unittest.TestCase):
     @staticmethod
     def named(where, environ, space, real=store.named):
         real(where, environ, space)                      # (what it refuses is refused)
-        return store.Memory()
+        made = store.Memory()
+        made.space = space
+        made.put("reader/on", {"projects": [NUMBER]})
+        return made
 
     def call(self, event, **env):
         out, err = io.StringIO(), io.StringIO()
-        with mock.patch.dict(os.environ, {"AWS_REGION": "eu-west-2", "FACTORY_READ_OFFICE": "x-example-reads", "FACTORY_COPY": "dynamodb://made-up-copy", "FACTORY_HOSTED": "https://floor.example.com", **env}), \
+        with mock.patch.dict(os.environ, {"AWS_REGION": "eu-west-2", "FACTORY_READ_OFFICE": "x-example-reads", "FACTORY_COPY": "dynamodb://made-up-copy", "FACTORY_HOSTED": "https://floor.example.com", "FACTORY_GITHUB_NEWS": "dynamodb://made-up-marks", **env}), \
                 mock.patch.dict(reader.READY, clear=True), mock.patch.object(copied.stores, "named", self.named), mock.patch.object(reader.time, "sleep"), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             said = reader.handler(event, None)
         return said, out.getvalue() + err.getvalue()
@@ -854,7 +877,7 @@ class TheHandler(unittest.TestCase):
         for side in (None, RuntimeError(ONE)):
             with mock.patch.object(reader.Reader, "__call__", return_value="done", side_effect=side):
                 self.assertEqual(self.call({"read": NUMBER}), ({"reader": "stopped" if side else "done"}, ""))
-        for env in ({"FACTORY_READ_OFFICE": ""}, {"AWS_REGION": "x.example"}, {"FACTORY_COPY": ""}, {"FACTORY_COPY": "factory-copy"}, {"FACTORY_HOSTED": ""}, {"FACTORY_HOSTED": "http://floor.example.com"}):
+        for env in ({"FACTORY_READ_OFFICE": ""}, {"AWS_REGION": "x.example"}, {"FACTORY_COPY": ""}, {"FACTORY_COPY": "factory-copy"}, {"FACTORY_GITHUB_NEWS": ""}, {"FACTORY_HOSTED": ""}, {"FACTORY_HOSTED": "http://floor.example.com"}):
             self.assertEqual(self.call({"read": NUMBER}, **env), ({"reader": "stopped"}, "Reader: stopped, its settings.\n"))
 
     def test_what_it_calls_prints_nothing_into_the_log(self):
@@ -873,7 +896,7 @@ class TheHandler(unittest.TestCase):
 
 
     def test_what_it_holds_in_memory_stays_while_the_copy_does(self):
-        with mock.patch.dict(reader.READY, clear=True), mock.patch.dict(os.environ, {"AWS_REGION": "eu-west-2", "FACTORY_READ_OFFICE": "x-example-reads", "FACTORY_COPY": "dynamodb://made-up-copy", "FACTORY_HOSTED": "https://floor.example.com"}), \
+        with mock.patch.dict(reader.READY, clear=True), mock.patch.dict(os.environ, {"AWS_REGION": "eu-west-2", "FACTORY_READ_OFFICE": "x-example-reads", "FACTORY_COPY": "dynamodb://made-up-copy", "FACTORY_HOSTED": "https://floor.example.com", "FACTORY_GITHUB_NEWS": "dynamodb://made-up-marks"}), \
                 mock.patch.object(reader.Reader, "__call__", autospec=True, side_effect=lambda me, number: str(id(me))):
             self.assertEqual(len({reader.handler({"read": n})["reader"] for n in (1, 2, 1)}), 1)
             (one,) = reader.READY.values()
@@ -971,11 +994,13 @@ class ThePage(unittest.TestCase):
             self.assertIn(f"delete-role-policy --role-name {settings.role_name('NAME')} --policy-name {name}\n", PAGE)
         self.assertEqual(PAGE.count("aws iam put-role-policy"), 3 + 1)      # (the one more: from a version that kept nothing)
         self.assertEqual(json.dumps(policies).count("*"), 3)       # the log's own streams, and the projects' numbers
-        own, floors = policies["keep-its-readings"]["Statement"]
+        own, floors, switch = policies["keep-its-readings"]["Statement"]
         self.assertEqual((own["Action"], own["Condition"]["ForAllValues:StringLike"]), (["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:DeleteItem"], {"dynamodb:LeadingKeys": ["HOST|reader/*"]}))
         self.assertEqual((floors["Action"], floors["Condition"]["ForAllValues:StringLike"]), ("dynamodb:BatchWriteItem", {"dynamodb:LeadingKeys": ["HOST|copy/*"]}))
         self.assertEqual({k: v for k, v in floors["Condition"].items() if k not in ("ForAllValues:StringLike", "Null")},
                          {"ForAllValues:StringEquals": {"dynamodb:Attributes": ["name"]}, "StringEqualsIfExists": {"dynamodb:ReturnConsumedCapacity": "NONE"}})
+        self.assertEqual((switch["Action"], switch["Resource"], switch["Condition"]), ("dynamodb:GetItem", "arn:aws:dynamodb:REGION:ACCOUNT:table/factory-floor-NAME-inbox",
+                         {"ForAllValues:StringLike": {"dynamodb:LeadingKeys": ["HOST|reader/on"]}, "Null": {"dynamodb:LeadingKeys": "false"}}))
         for one, more in ((own, {}), (floors, {"dynamodb:Attributes": "false"})):
             self.assertEqual((one["Resource"], one["Condition"]["Null"]), ("arn:aws:dynamodb:REGION:ACCOUNT:table/factory-floor-NAME-copy", {"dynamodb:LeadingKeys": "false", **more}))
         self.assertEqual(self.given("trust")["Statement"], [{"Effect": "Allow", "Principal": {"Service": "lambda.amazonaws.com"}, "Action": "sts:AssumeRole"}])
@@ -990,7 +1015,7 @@ class ThePage(unittest.TestCase):
         self.assertTrue(callable(getattr(sys.modules[module], name)))
 
     def test_every_word_it_may_stop_with_is_explained(self):
-        for word in (*reader.NOES, "half the allowance", "time", "not on the list", "github not reached", "factory file", "an answer is missing", "whose it is was not said", "another project", "not kept", "the table", "a fault"):
+        for word in (*reader.NOES, "half the allowance", "time", "not on the list", "github not reached", "factory file", "an answer is missing", "whose it is was not said", "another project", "not kept", "the table", "switched off", "a fault"):
             self.assertRegex(PAGE, rf"(?:`|stopped, ){re.escape(word)}`")
 
 

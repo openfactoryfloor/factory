@@ -144,7 +144,7 @@ SHARED_WHOSE = "the key that floors here share for sign-ins"
 # EVERYTHING this tool ever asks of AWS, service by service. A command that is not here is refused by the tool's own
 # hand before it is run (`Aws`), whatever is written further down. It cannot run a function, read or scan a table,
 # read a log, fetch an object, read a secret's value, lock or unlock with a key, attach a policy, or ask anything
-# of a service that is not named. (Beside these it asks the `aws` command which version it is, CLI_ASK: once, as
+# of a service that is not named. It writes one thing in a floor's table, the builder commits it trusts. (Beside these it asks the `aws` command which version it is, CLI_ASK: once, as
 # `create` begins, and of nobody but the command itself.)
 ASKS = {
     "sts": ("get-caller-identity",),
@@ -155,7 +155,8 @@ ASKS = {
     "lambda": ("list-functions", "get-function", "get-function-configuration", "get-function-url-config", "get-policy", "create-function", "update-function-code",
                "update-function-configuration", "put-function-concurrency", "put-function-event-invoke-config", "create-function-url-config", "add-permission",
                "delete-function-url-config", "delete-function"),
-    "dynamodb": ("describe-table", "list-tags-of-resource", "describe-time-to-live", "create-table", "update-time-to-live"),
+    "dynamodb": ("describe-table", "list-tags-of-resource", "describe-time-to-live", "create-table", "update-time-to-live",
+                 "put-item"),                    # one item and no other, in a floor's own table: the builder commits it trusts (`commits_ask`, which `Aws` holds it to)
     "iam": ("get-role", "list-role-policies", "list-attached-role-policies", "create-role", "put-role-policy", "update-assume-role-policy", "delete-role-policy", "delete-role"),
     "logs": ("describe-log-groups", "list-tags-for-resource", "create-log-group", "put-retention-policy"),
     "cloudwatch": ("get-metric-statistics",),
@@ -262,11 +263,14 @@ AUTO_SINCE = "0.103.0"                           # the first version that has it
 
 # THE BUILDER COMMITS A FLOOR TRUSTS (`--builder-commits`: docs/REQUESTS.md, "What the page needs of the project"). The
 # Request page sends only where a project's builder is pinned at one of them; a floor on Lambda has no copy of Open
-# Factory Floor of its own to ask, so without them it sends from no project at all.
+# Factory Floor of its own to ask, so without them it sends from no project at all. They are kept in the floor's own
+# table (0.160.28): there is a new one with nearly every release, and a function's settings may hold 4 KB in all. The
+# setting they were in before is taken away once they are in the table.
+COMMITS_ITEM, COMMITS_SINCE = "settings/builder-commits", "0.160.28"      # factory/intake.py's COMMITS_ITEM (a test keeps the two in step), and the first version that reads it
 BUILDERS = "FACTORY_BUILDER_COMMITS"
 COMMIT = re.compile(r"[0-9a-f]{40}")
 BUILDERS_WORDS = ("--builder-commits takes the full commit ids of the builder versions the floor's Request page may trust (v0.127.0 or later): each 40 characters of 0-9 and "
-                  "a-f, in small letters, separated by commas or spaces, such as 0123…(40 characters),4567…(40 characters). `--builder-commits none` takes the setting away.")
+                  "a-f, in small letters, separated by commas or spaces, such as 0123…(40 characters),4567…(40 characters). `--builder-commits none` has it trust none.")
 
 
 def builders_fit(given: str) -> str | None:
@@ -277,6 +281,40 @@ def builders_fit(given: str) -> str | None:
     if not said or not all(COMMIT.fullmatch(c) for c in said):
         return None
     return ",".join(dict.fromkeys(said))
+
+
+def commits_ask(table: str, host: str, commits: list[str]) -> tuple:
+    """The one thing this tool ever writes in a table: a floor's builder commits, as factory/store.py keeps an item."""
+    text = json.dumps({"commits": commits}, separators=(",", ":"))
+    return ("dynamodb", "put-item", "--table-name", table, "--item",
+            json.dumps({"name": {"S": host + "|" + COMMITS_ITEM}, "value": {"S": text}, "version": {"S": hashlib.sha256(text.encode()).hexdigest()[:16]}}))
+
+
+def is_commits_ask(asked: tuple) -> bool:
+    """Is this that, and nothing else: that item, whole commit ids, and a floor's own table (never its inbox, its copies or its feed)?"""
+    try:
+        table, item = asked[3], json.loads(asked[5])
+        host, commits = item["name"]["S"].split("|")[0], json.loads(item["value"]["S"])["commits"]
+        return bool(table.startswith(PREFIX) and floor.NAME.fullmatch(table[len(PREFIX):]) and not table.endswith(("-inbox", "-copy", "-feed")) and floor.ADDRESS.fullmatch("https://" + host)
+                    and all(COMMIT.fullmatch(c) for c in commits) and tuple(asked) == commits_ask(table, host, commits))
+    except (IndexError, KeyError, TypeError, ValueError, AttributeError):
+        return False
+
+
+def commits_fit(version: str, name: str, nothing: str) -> None:
+    """The list is put in the table, and the setting taken away, only for a floor that will read the table."""
+    found = version_of(version)
+    if found is None or found < version_of(COMMITS_SINCE):
+        raise Stop((f"Which version {name} runs cannot be told ({version})" if found is None else f"{name} would run version {version}")
+                   + f", and only {COMMITS_SINCE} or later reads its builder commits from its table: with the setting taken away, an older one would send from no project. {nothing} "
+                     f"Give --version {COMMITS_SINCE} or later in the same run.")
+
+
+def keep_commits(aws, name: str, address: str, builders: str | None) -> None:
+    found = floor.ADDRESS.fullmatch(address or "")
+    if not found:
+        raise Stop(f"{name} has no address yet, so its builder commits cannot be kept: finish it with `create` and the same words first.")
+    aws(*commits_ask(table_name(name), found.group(1), builders.split(",") if builders else []))
 
 
 # A FLOOR THAT SERVES THE PROJECTS KEPT AS RECORDS IN ITS STORE (`create --projects store`; docs/SERVERLESS.md).
@@ -333,6 +371,11 @@ class NotOurs(Stop):
 class Aws(floor.Aws):
     """The `aws` command, as aws_floor.Aws has it, held to this tool's own list (ASKS) and to nothing else."""
     asks = ASKS
+
+    def __call__(self, *args: str, **how):
+        if args[:2] == ("dynamodb", "put-item") and not is_commits_ask(args):
+            raise Stop("This tool writes one thing in a table, the builder commits a floor trusts, in that floor's own table: it writes nothing else there. Nothing was sent.")
+        return super().__call__(*args, **how)
 
     def version(self) -> tuple | None:
         """Which version the `aws` command is, as it says itself (`aws --version`: nothing is asked of AWS), or
@@ -1474,7 +1517,7 @@ def how_to_look(host: str, domain: dict) -> list[str]:
 def create(aws: Aws, name: str, repos: list[str], client: str, version: str, decide: bool, secret: str | None = None, copies: int = COPIES, memory: int = MEMORY, timeout: int = TIMEOUT,
            plain: bool = False, own_key: bool = False, host: str | None = None, zone: str | None = None, theme: str | None = None, stored: bool = False, link: str | None = None,
            auto: bool = False, builders: str | None = None) -> int:
-    """`builders`: the builder commits its Request page may trust (FACTORY_BUILDER_COMMITS), as builders_fit gives them.
+    """`builders`: the builder commits its Request page may trust (kept in its table), as builders_fit gives them.
     `host`, `zone`: an address of its own (`--address https://HOST --zone ZONE`), reached through an HTTP API, and
     no function URL. Without them, the floor is at its function URL. `theme`: the floor's own theme. `stored`: it
     serves the projects kept as records in its store (`repos` is then empty), with `link` (FACTORY_NOT_SERVED_LINK)
@@ -1495,6 +1538,8 @@ def create(aws: Aws, name: str, repos: list[str], client: str, version: str, dec
         stored_fits(version, name)
     if theme:
         floor.theme_fits(theme, version, name)
+    if builders is not None:
+        commits_fit(version, name, "Nothing was made.")
     if not gateway:
         new_enough(aws)                                  # first of all, and of the `aws` command alone: can it finish what it begins? (Only a function URL needs the newer one)
     account, region = aws.account(), aws.region()
@@ -1561,12 +1606,14 @@ def create(aws: Aws, name: str, repos: list[str], client: str, version: str, dec
         # the role's leave to use the key, held to that address, is written first. (Nothing can call the function
         # until its API is given leave to, further on.)
         floor.give_key_leave(aws, role_name(name), key, "https://" + host)
+        if builders and not there:
+            keep_commits(aws, name, "https://" + host, builders)
     if not there:
         # Without its address (FACTORY_HOSTED): Lambda only says what the address is once the function is there.
         # A function without it answers every request 503 and does nothing else (factory/on_lambda.py).
         env = {"FACTORY_SIGN_IN": client, "FACTORY_KEEP": f"s3://{floor.bucket_name(account)}/{name}", floor.KEY_VAR: key, "FACTORY_STORE": f"dynamodb://{table_name(name)}",
                **({"FACTORY_DECIDE": "1"} if decide else {}), **({SECRET_FROM: secret} if secret else {}), **({"FACTORY_HOSTED": "https://" + host} if gateway else {}),
-               **({floor.THEME_VAR: theme} if theme and theme != floor.plain_theme(version) else {}), **({AUTO: "on"} if auto else {}), **({BUILDERS: builders} if builders else {})}
+               **({floor.THEME_VAR: theme} if theme and theme != floor.plain_theme(version) else {}), **({AUTO: "on"} if auto else {})}
         if stored:
             env.update({PROJECTS: STORED, **({LINK: link} if link else {})})      # and no repository: the floor refuses to start with both
         else:
@@ -1612,6 +1659,8 @@ def create(aws: Aws, name: str, repos: list[str], client: str, version: str, dec
     # changed has its leave rewritten; and before the function is told the address, so it never runs asking for
     # a key it may not use.
     floor.give_key_leave(aws, role_name(name), key, here)
+    if builders and not there:
+        keep_commits(aws, name, here, builders)
     if env.get("FACTORY_HOSTED") != here:
         not_ours(name, others)
         aws.sleep(10)                                    # a leave just given takes a moment before it holds
@@ -1687,8 +1736,8 @@ def update(aws: Aws, names: list[str], everything: bool, version: str | None, de
     the floor's own theme (the one its version has without the setting: the setting taken away). `link`: FACTORY_NOT_SERVED_LINK, on a floor that serves
     the records only (None: taken away); `repos` is refused on one. (`move_projects` is what changes a floor's kind.) `auto`: True or False to
     have the floor sign people in by itself (FACTORY_SIGN_IN_AUTO=on), or not; only on one that signs in by one click.
-    `builders`: the builder commits its Request page may trust (FACTORY_BUILDER_COMMITS), as builders_fit gives them,
-    or None to take the setting away. `measure`: True or False to have the floor write each reading's log line
+    `builders`: the builder commits its Request page may trust, as builders_fit gives them, or None for none: kept in
+    its table, and the setting they were in before (FACTORY_BUILDER_COMMITS) taken away. `measure`: True or False to have the floor write each reading's log line
     (FACTORY_MEASURE_READINGS=1), or not; for floors named, never --all. `slug`, `setup_page`: FACTORY_APP_SLUG and
     FACTORY_ACCOUNT, each held to the app's form, or None to take it away; for floors named, never --all. `told`, `often`:
     True or False for FACTORY_GITHUB_NEWS and FACTORY_CHECK_OFTEN on a floor that serves the records; `copied`: for FACTORY_COPY. `roles`: the
@@ -1749,6 +1798,10 @@ def update(aws: Aws, names: list[str], everything: bool, version: str | None, de
                        "Nothing was changed.")
         if one["stored"]:
             stored_fits(version or one["version"], one["name"])
+        if builders is not KEEP:
+            commits_fit(version or one["version"], one["name"], "Nothing was changed.")
+            if not one["address"]:
+                raise Stop(f"{one['name']} has no address yet: it was stopped part-way through being made. Nothing was changed: finish it with `create` and the same words first.")
         # Signing in by itself is one click's: on only where the floor will have its secret, and the secret taken away
         # only where it is not on (or is turned off in the same update). The app would refuse to start otherwise.
         clicks = secret is not None and (secret is not KEEP or bool(one["secret"]))
@@ -1870,13 +1923,15 @@ def update(aws: Aws, names: list[str], everything: bool, version: str | None, de
             env[AGENTS] = "on"
         elif agents is False:
             env.pop(AGENTS, None)
-        if builders is None:
-            env.pop(BUILDERS, None)
-        elif builders is not KEEP:
-            env[BUILDERS] = builders
+        if builders is not KEEP:
+            env.pop(BUILDERS, None)                      # (they are in its table by then, below)
         newer = bool(version) and version != one["version"]
         if env != one["env"]:
             not_ours(name, one["others"])
+        trusts = [] if builders is KEEP else [(f"its Request page trusts the builder at {len(builders.split(','))} commit{'' if len(builders.split(',')) == 1 else 's'}: {builders}"
+                                               if builders else "its Request page trusts no builder commit, so it sends from no project") + " (kept in its table, and read within five minutes)"]
+        if builders is not KEEP:                         # the list in the table before the setting is taken away
+            keep_commits(aws, name, one["address"], builders)
         if told is True:                                 # the leave before the setting: to read what is marked in that one table, and nothing more
             aws("iam", "put-role-policy", "--role-name", role, "--policy-name", NEWS_LEAVE, "--policy-document", json.dumps({"Version": "2012-10-17", "Statement": [
                 {"Effect": "Allow", "Action": "dynamodb:GetItem", "Resource": f"arn:aws:dynamodb:{region}:{account}:table/{news_name(name)}"}]}))
@@ -1910,7 +1965,7 @@ def update(aws: Aws, names: list[str], everything: bool, version: str | None, de
                 floor.take_leave(aws, role)              # a leave left behind without the setting
             if new_key:                                  # its leave is written again all the same: held to this key and this address, whatever an earlier run left
                 floor.give_key_leave(aws, role, new_key, one["address"])
-            aws.say(f"{name}: already so, left alone." + (" (Its leave to use the key was written again, for its own address.)" if new_key else ""))
+            aws.say((f"{name}: {trusts[0]}." if trusts else f"{name}: already so, left alone.") + (" (Its leave to use the key was written again, for its own address.)" if new_key else ""))
             say_loose(aws, one, env)
             continue
         changing = secret is not KEEP and secret is not None and had != secret
@@ -1975,14 +2030,15 @@ def update(aws: Aws, names: list[str], everything: bool, version: str | None, de
                                           *([] if roles is KEEP else [f"it asks {roles}-roles what role a person holds" if roles else "it asks nobody for roles"]),
                                           *([] if agents is KEEP else ["people may connect their agents, which look and do nothing else" if agents else "it lets no agent in"]),
                                           *([] if auto is KEEP else ["it signs people in by itself when they arrive with no sign-in" if auto else "it shows the button to sign in, and begins nothing by itself"]),
-                                          *([] if builders is KEEP else [f"its Request page trusts the builder at {len(builders.split(','))} commit{'' if len(builders.split(',')) == 1 else 's'}: {builders}"
-                                                                         if builders else "its Request page trusts no builder commit, so it sends from no project"]),
+                                          *trusts,
                                           *([] if secret is KEEP else ["people sign in by code again; the secret itself is untouched" if secret is None else f"people sign in by one click, and it may read {secret} and no other secret"]),
                                           *([] if key is KEEP else [(f"it locks its sign-ins with the key floors here share ({SHARED_ALIAS})" if key == "shared" else f"it locks its sign-ins with a key of its own ({floor.key_alias(name)})")
                                                                     + (", which its role may use only for its own address" if moving else ", as before; its leave was written again, for its own address")])])
                 + ("." + " EVERYBODY ON THIS FLOOR SIGNS IN AGAIN, ONCE: what the key it had locked does not open with the new one, so the sessions kept are dropped as their cookies come back."
                    + old_key_words(aws, name, had_key, kinds[name], shared_key) if moving else ". Nobody was signed out: sessions are in its table.")
                 + (agents_over(name, one) if agents is False and one["agents"] else ""))
+        if newer and not env.get(BUILDERS) and (version_of(version) or (0,)) < version_of(COMMITS_SINCE) <= (version_of(one["version"]) or (0,)):
+            aws.say(f"  Version {version} does not read builder commits from the table. If {name}'s are kept there (this tool cannot look), its Request page sends from no project until it runs {COMMITS_SINCE} or later.")
         say_loose(aws, one, env)
     return 0
 
@@ -2686,7 +2742,7 @@ def main(argv: list[str] | None = None, aws: Aws | None = None) -> int:
         stored = args.projects == STORED
         builders = builders_fit(args.builder_commits) if args.builder_commits is not None else None
         if args.builder_commits is not None and builders is None:
-            raise Stop(BUILDERS_WORDS.replace(" `--builder-commits none` takes the setting away.", "") + " Nothing was made.")
+            raise Stop(BUILDERS_WORDS.replace(" `--builder-commits none` has it trust none.", "") + " Nothing was made.")
         if bool(args.repo) == stored:
             raise Stop("Give the projects the floor serves with --repo OWNER/REPO, or --projects store for a floor that serves the projects kept as records in its store "
                        "(added and removed while it runs): one of the two, not both. Nothing was made.")

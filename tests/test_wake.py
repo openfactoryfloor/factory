@@ -297,7 +297,7 @@ class WhatHearsFromGitHub(unittest.TestCase):
         self.endpoint.marks.put(wake.SWITCH, {"projects": [te.NUMBER]})
         self.endpoint.door.wake = lambda numbers: numbers and self.started.append((list(numbers), sorted(key for key in self.endpoint.marks.held if key.startswith("seen/"))))
 
-    def test_what_happened_and_what_was_taken_away_start_it_once_the_delivery_is_kept(self):
+    def test_what_happened_starts_it_once_the_delivery_is_kept(self):
         for n, (name, what, _) in enumerate(te.MARKS, 1):
             self.started.clear()
             self.assertEqual(self.endpoint.send(name, what, n=n), 202)
@@ -310,10 +310,6 @@ class WhatHearsFromGitHub(unittest.TestCase):
         for name, what, n in (("star", te.event(), 2), ("push", te.event(installation=5), 3), ("push", te.event(repository=("example/other", 99)), 4), ("push", te.event(), 1)):
             self.endpoint.send(name, what, n=n)
         self.assertEqual(self.started, [])
-
-    def test_a_removal_of_a_project_no_longer_on_the_floor_starts_it_too(self):
-        self.endpoint.send("installation", te.event(repository=None, action="deleted", repositories=te.repos(("example/other", 99))))
-        self.assertEqual([numbers for numbers, _ in self.started], [[99]])
 
 
 class Settings(unittest.TestCase):

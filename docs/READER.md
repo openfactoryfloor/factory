@@ -26,7 +26,7 @@ It is given a project's number. It reads the project as a page does, and keeps t
 
 **When it stops:** at half of what GitHub allows in an hour, after two minutes, and at any "no" from the office.
 
-**When it forgets:** at `not installed` or `suspended` it deletes what it kept, and the floor's own copy. At `not listed`, only what it kept. At any other "no", nothing. Taking a project off with [the command](SERVERLESS.md#the-command), given `--copy`, deletes both. When GitHub says a project was taken away the reader is started, and finds that out.
+**When it forgets:** at `not installed` or `suspended` it deletes what it kept, and the floor's own copy. At `not listed`, only what it kept. At any other "no", nothing. Taking a project off with [the command](SERVERLESS.md#the-command), given `--copy`, deletes both. So does [what hears from GitHub](SERVERLESS.md#told-by-github), when GitHub says a project was taken away and it was given the table.
 
 ## What it keeps
 

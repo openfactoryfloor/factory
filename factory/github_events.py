@@ -68,7 +68,7 @@ AND FOR WHAT IS TAKEN AWAY:
 AND FOR THE READER (docs/READER.md), which is not started without it:
 
     FACTORY_READER                 the name of the floor's reader. It is started, for a project it is switched on for, when
-                                   something happened there, and when it is taken away: it then deletes what it kept
+                                   something happened there
 
 AND FOR THE FEED, which is off without them:
 
@@ -212,7 +212,6 @@ class Door:
             rest = [number for number in gone if number not in looked]      # past REPOSITORIES
             if not ids and not rest:
                 self.away(gone, account, self.feeding)                               # (a record already removed: nothing of it stays here all the same)
-                self.wake(gone)
                 if unwritten is not None:
                     raise unwritten
                 return UNSERVED, 202
@@ -239,7 +238,7 @@ class Door:
             news.done(self.store, delivery.lower(), now)      # last: a delivery cut short before here is taken whole when it is sent again
         except (stores.StoreError, served.Unavailable):
             return NOT_KEPT + (self.feeding.named(delivery) if self.feeding is not None and self.feeding.wants(event) else ""), 503
-        self.wake([*(ids if not only else ()), *gone])   # (last: whatever becomes of it, the delivery was kept)
+        self.wake(ids if not only else ())               # (last: whatever becomes of it, the delivery was kept)
         self.tidy(self.feeding, now)
         return KEPT, 202
 

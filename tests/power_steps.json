@@ -37,6 +37,7 @@
 "workflows/builder.yml:build3": "f24d4ea4138a3597",
 "workflows/builder.yml:record": "b895dd65c64867b5",
 "workflows/events-start.yml:start": "6ce2f087a4b0881b",
+"workflows/factory-merger.yml:merge": "db27e8d4cef87f01",
 "workflows/factory-pull-request.yml:changed": "02b334df02422e21",
 "workflows/gate.yml:gate": "12c4a96445d8b0e4",
 "workflows/hopper-leftovers.yml:leftovers": "c126c1de4dbaaef4",

@@ -24,6 +24,9 @@ risk:
   - area: the gate
     why: decides whether other people's changes may merge; a fault passes what should fail
     paths: [factory/review_gate.py, factory/release_gate.py, factory/release.py, factory/risk.py, factory/judge.py, factory/config.py, factory/reviewer.py, factory/reviewer_health.py]
+  - area: what the gate runs on
+    why: the gate, the reviewer and the merger run it here; with merge_by_itself, a fault in it could merge what should wait
+    paths: [factory/from_run.py, factory/hoppers.py, factory/batch.py, factory/lesson_check.py, factory/merger.py, factory/builder.py, factory/builder_pass.py, "requirements*.txt"]
   - area: workflows
     why: runs in other repositories with a token that can write
     paths: [.github/workflows/**, starter/*.yml, reviewer-runtime/**]

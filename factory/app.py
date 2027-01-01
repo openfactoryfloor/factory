@@ -2697,7 +2697,8 @@ def opening(projects: Projects, name: str) -> dict:
         said.update(history=projects.history(name), state=state)
     except CannotAnswer:                                 # (one is being made, or cannot be: the page asks by its own address, and is told there)
         pass
-    return said
+    kept = projects.last_requests(name) if hasattr(projects, "last_requests") else None
+    return {**said, "requests": kept} if kept else said
 
 
 def answer(projects: Projects, path: str, headers, guide: str = SETUP_GUIDE, offers: dict | None = None) -> tuple[int, dict]:

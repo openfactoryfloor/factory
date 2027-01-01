@@ -36,6 +36,10 @@ floor (shared.Projects), which asks whether GitHub still lets them in, and takes
 answer to them, never from the copy. Only the readings of people who may write use it, as only theirs are everybody's.
 A copy made while the repository had another name, or could be seen by other people, is not used (`of`).
 
+EACH PERSON'S OWN REQUESTS (0.160.37) are beside it, `copy/asks/NUMBER`: the list their Requests page last had from GitHub, cut to
+OF_AN_ASK, by their account's number, for ASKS (three days). It is shown to that person alone, through the same door, while GitHub is
+read again; it says when it is from, offers nothing to press, and nothing is decided from it. It is removed with the rest.
+
 HOW LONG. While the project is on the floor: whoever takes it off removes this with it (`remove`). And never longer than
 ALONE (fourteen days) after it was last written, which only a reading by somebody GitHub lets in does; for a project
 whose account is on the feed's list, on a floor that takes the feed, DAYS (twelve months). The end is written with the copy, so
@@ -403,6 +407,16 @@ def readers(number: int) -> list[str]:
     return [f"reader/{kind}/{number}" for kind in ("turn", "reading", "copy", "again")]
 
 
+# ── each person's own requests, as last listed (the Requests page) ────────────────────────────────────────────────
+ASKS = 3 * 86_400                # seconds a list is kept after it was last read from GitHub
+ASKERS = 50                      # people it is kept for in one project: those who looked last
+OF_AN_ASK = ("number", "title", "url", "status", "stage", "why", "pr", "pr_url", "review")      # of each request. Never what was written in it, nor the builder's words
+
+
+def asks_of(number: int) -> str:
+    return f"copy/asks/{number}"
+
+
 # ── what the reader keeps (reader.py) ─────────────────────────────────────────────────────────────────────────────
 # THE PARTS OF A READING THAT ARE KEPT, and of each change in one. docs/READER.md has the same list, with who sees each on GitHub.
 PARTS = ("repository", "as_of", "days", "rules", "note", "open", "accepted", "closed", "open_cut_short", "closed_cut_short", "review_station", "unattended", "lines", "hoppers", "lessons",
@@ -503,7 +517,7 @@ class Readings:
         for name in readers(number):
             self.store.delete(name)
         if floors_too:
-            self.store.wipe([key(number)])
+            self.store.wipe([key(number), asks_of(number)])
 
 
 class Copies:
@@ -563,6 +577,29 @@ class Copies:
             self.opened = {**{n: one for n, one in self.opened.items() if 0 <= now - one[0] < OPENED}, number: (now, of, found)}
         return (*found, lambda: self.wake([number]))
 
+    def last_asked(self, floor, project: str, person: int) -> dict | None:
+        """The person's own requests as they were last listed, with `as_of`; None for none. To show while GitHub is read, and for nothing else."""
+        door = self._door(floor, project)
+        item = self.store.get(asks_of(door[0])) if door is not None else None
+        said = item.value if item is not None else {}
+        one = (said.get("people") or {}).get(str(person)) if said.get("format") == FORMAT and said.get("of") == door[1] else None
+        return one if one and 0 <= self.clock() - one["at"] < ASKS else None
+
+    def keep_asks(self, floor, project: str, person: int, listed: dict) -> None:
+        door, now = self._door(floor, project), self.clock()
+        if door is None or not listed.get("ready"):
+            return
+        mine = {"at": now, **{k: listed[k] for k in ("ready", "may", "why", "today", "per_day") if k in listed},
+                "requests": [{k: one[k] for k in OF_AN_ASK if k in one and not (k == "why" and one.get("status") == "stuck")} for one in listed["requests"]]}      # (why one is stuck can name a file)
+        for _ in range(3):                               # (two people at the same moment: read again, and written again)
+            item = self.store.get(asks_of(door[0]))
+            said = item.value if item is not None else {}
+            people = {**(said.get("people") or {} if said.get("of") == door[1] else {}), str(person): mine}
+            people = dict(sorted(((who, one) for who, one in people.items() if now - one["at"] < ASKS), key=lambda one: -one[1]["at"])[:ASKERS])
+            new = (asks_of(door[0]), {"format": FORMAT, "of": door[1], "people": people})
+            if self.store.put_new(*new, now + ASKS) if item is None else self.store.put_if(*new, item.version, now + ASKS):
+                return
+
     def fed(self, floor, project: str):
         """What GitHub's deliveries have said of the project (feed.Seen), for somebody who may have its copy, and that they looked;
         None where there is nothing, or no feed. For a project whose account is not on the feed's list there is none, and what is
@@ -583,7 +620,7 @@ class Copies:
 def wipe(store, numbers: list) -> None:
     """Delete these repositories' copies, and what the reader kept of them, some at a time, by a request that can neither look at one nor be told of it (store.wipe):
     for what may do no more than that. Every one is tried; it raises when any could not be."""
-    names = [name for n in numbers for name in (key(n), *readers(n))]
+    names = [name for n in numbers for name in (key(n), *readers(n), asks_of(n))]
     parts = [names[i:i + stores.WIPED] for i in range(0, len(names), stores.WIPED)]
     with concurrent.futures.ThreadPoolExecutor(8) as several:
         for one in [several.submit(store.wipe, part) for part in parts]:

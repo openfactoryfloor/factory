@@ -1775,6 +1775,77 @@ class Page(Door):
                 raise PageRefused("The agreed version could not be written to the request just now, so nothing was started. Try again.") from None
         return {"number": number, "version": version, **self.start_now(gh, projects, back, go, str(repo.get("default_branch") or "main"), self.workflow(gh))}
 
+    # ── words about the work, while it is built and after (v0.160.34) ─────────────────────────────────────────
+    def _their_request(self, gh, me: dict, number: int) -> dict:
+        try:
+            issue = gh.get(f"issues/{number}")
+        except urllib.error.HTTPError as e:
+            if e.code in (404, 410):
+                raise PageRefused("That is not one of your requests.") from None
+            raise
+        if not self._theirs(issue, me):
+            raise PageRefused("That is not one of your requests.")
+        return issue
+
+    def add_words(self, gh, me: dict, number: int, text) -> dict:
+        """The person's words added to their own request, as them: at the end of its issue, quoted as the door quotes, under a line that says who
+        and when. The builder reads the whole issue each time it builds, so its next version has them. -> the issue as it was."""
+        if not isinstance(text, str) or not text.strip():
+            raise PageRefused("Say something first.")
+        if len(text) > TALK_MESSAGE:
+            raise PageRefused(f"A message is at most {TALK_MESSAGE:,} characters.")
+        self.writable(gh)
+        issue = self._their_request(gh, me, number)
+        if issue.get("state") != "open":
+            raise PageRefused("That request is finished: send a new one.")
+        when = datetime.datetime.fromtimestamp(self.clock(), datetime.timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+        rows = quoted(text.strip())
+        body = str(issue.get("body") or "").replace("\r\n", "\n").rstrip() + "\n\n" + "\n".join([ADDED.format(who=me["login"], when=when), "", *rows]) + "\n"
+        if CUT in rows or len(body) > WHOLE:
+            raise PageRefused("The request and what was added to it are as long as an issue can hold. Send a new request.")
+        if any(hoppers.DOOR_CUT_BEFORE.fullmatch(row) for row in rows):
+            raise PageRefused("The builder would take one line of that as a request that was cut short. Say it another way.")
+        try:
+            post_once(gh, f"issues/{number}", {"body": body}, method="PATCH")
+        except Exception:                                # noqa: BLE001  GitHub may have done it, and only its answer was lost: looked at once
+            back = gh.get(f"issues/{number}")
+            if str((back or {}).get("body") or "").replace("\r\n", "\n").strip() != body.strip():
+                raise PageRefused("GitHub did not take it, so nothing was sent. Try again in a moment.") from None
+        return issue
+
+    def story(self, gh, cfg: dict, me: dict, number: int) -> list[dict]:
+        """What was said about one of the person's requests, oldest first: {"who": "person", "builder" or "review", "at", "text"}, with "by" for a
+        person and "verdict" for a review. Read from GitHub: what was added to the issue, and the comments of the pull request built for it."""
+        from . import review_gate, status
+        issue = self._their_request(gh, me, number)
+        said = added(issue.get("body"))
+        built = self._built(gh, number)
+        pr = next((p for p in built if p.get("state") == "open"), None) or next((p for p in built if p.get("merged_at")), None)
+        if pr is None:
+            return said
+        words = built_words(pr.get("body"))
+        if words["did"]:
+            said.append({"who": "builder", "at": str(pr.get("created_at") or ""), "text": "\n".join(words["did"])})
+        review = cfg.get("review") if isinstance(cfg.get("review"), dict) else {}
+        try:
+            comments = review_gate.trust_writers(gh, gh.pages(f"issues/{pr['number']}/comments", 300), review.get("automatic"), lambda c: True)
+        except urllib.error.HTTPError as e:              # (who may write is not told to everybody who may read: then the rest shows without them)
+            e.close()
+            comments = []
+        for one in comments:
+            body, by = str(one.get("body") or "").replace("\r\n", "\n"), one.get("user") or {}
+            marker, at = review_gate.parse_marker(body), {"at": str(one.get("created_at") or "")}
+            if marker and one.get("author_association") in (*review_gate.TRUSTED_ASSOCIATIONS, review_gate.AUTOMATIC):
+                short = "\n".join(status.in_short(body))
+                if f"\nSent back by @{by.get('login')}, who looked at this change" in body:      # (decide.send_back: a person's own words)
+                    said.append({"who": "person", "by": by["login"], **at, "text": short, "back": True})
+                else:
+                    said.append({"who": "review", **at, "text": short, "verdict": "passed" if marker[1] == "pass" else "sent it back"})
+            elif by.get("type") == "Bot" and "\nWhat it says it changed (its own words):\n" in body:      # (builder.record_again)
+                words = built_words(body.replace("What it says it changed (", "What it says it did (", 1))
+                said.append({"who": "builder", **at, "text": "\n".join(words["did"])})
+        return sorted(said, key=lambda one: one["at"])
+
     def start_revision(self, gh, number: int, branch: str) -> str:
         """After a send-back from the page: the builder started for this item by name (it revises its own pull request,
         and only within the builds its request may use), unless a run for it is going already. Words to show."""
@@ -1824,9 +1895,39 @@ NOT_ON = "The conversation is not switched on on this floor: send the request as
 TALK_GONE = "The conversation could not be read just now, so nothing was done. Try again in a moment."
 
 
+ADDED = "Added from the Request page by `{who}` on {when} UTC:"
+ADDED_SEEN = re.compile(r"Added from the Request page by `([A-Za-z0-9_-]{1,80})` on (\d{4}-\d\d-\d\d) (\d\d:\d\d:\d\d) UTC:")
+
+
+def unquoted(rows: list[str]) -> str:
+    """Quoted rows as the lines they were: a row that was filled to its end goes on in the next."""
+    return "".join(carried([row])[0] + ("" if len(row) > ROW_MOST - 6 else "\n") for row in rows if row.startswith(">")).strip()
+
+
+def carried_words(body) -> str:
+    """A request's own words, read back from its issue: the quoted rows before anything was added."""
+    lines = str(body or "").replace("\r\n", "\n").split("\n")
+    end = next((i for i, line in enumerate(lines) if ADDED_SEEN.fullmatch(line)), len(lines))
+    return unquoted(lines[:end])
+
+
+def added(body) -> list[dict]:
+    """What was added to a request (Page.add_words), read back: a quoted row never looks like the line that says who and when."""
+    found, lines = [], str(body or "").replace("\r\n", "\n").split("\n")
+    for line in lines:
+        seen = ADDED_SEEN.fullmatch(line)
+        if seen:
+            found.append({"who": "person", "by": seen[1], "at": f"{seen[2]}T{seen[3]}Z", "text": []})
+        elif found:
+            found[-1]["text"].append(line)
+    return [{**one, "text": unquoted(one["text"])} for one in found]
+
+
 class Reply:
     """What an engine is handed for one reply: the conversation so far (`history`), to read, and three functions to
     answer with, made by the floor for this one reply. It holds nothing else: not the store, not GitHub."""
+
+    work = False                     # True: about work already under way (Answers), not a request still being talked over
 
     def __init__(self, history: list[dict], piece, done, failed):
         self.history, self._piece, self._done, self._failed = history, piece, done, failed
@@ -1903,6 +2004,10 @@ class Talks:
             return self.piece(number, turn, count[0], text)
         return Reply(history, piece, lambda proposal=None, why=None: self.done(number, turn, proposal, why=why),
                      lambda why=None, proposal=None: self.done(number, turn, proposal, failed=True, why=why))
+
+    def reply_to(self, number: int, turn: int, value: dict) -> Reply:
+        """Reply `turn` of this conversation, with what was said before it."""
+        return self.reply_for(number, turn, [{"who": t["who"], "text": t["text"]} for t in value["turns"][:turn]])
 
     def reserve(self, me: dict) -> None:
         """Before anything is opened: count this conversation against the person's day, with a conditional write, which
@@ -2013,6 +2118,45 @@ class Talks:
         return {"state": value["state"], "turns": out, "count": len(turns),
                 "versions": [{"n": v["n"], "text": v["text"], "digest": v["digest"]} for v in value["versions"]],
                 **({"agreed": value["agreed"]} if value.get("agreed") else {})}
+
+
+class Answers(Talks):
+    """What the factory answers, where an AI key works, to what a person says of work under way (the page's message box). Their words are on
+    the request itself (Page.add_words): this keeps only what was asked and answered, in the same bounds as a conversation."""
+
+    def key(self, number: int) -> str:
+        return f"work/{self.project.lower()}/{int(number)}"
+
+    def ask(self, number: int, me: dict, text: str, about: str) -> dict:
+        """`about`: the request and what was said of it until now, for the engine to read. TalkError past a bound: then there is no answer."""
+        from . import store as stores
+        if self.read(number) is None:
+            self.reserve(me)
+            try:
+                self.store.put_new(self.key(number), {"request": int(number), "by": {"login": me["login"], "id": me["id"]}, "began": self.clock(), "turns": [], "versions": [],
+                                                      "state": "open"}, self._until())
+            except stores.StoreError:
+                raise TalkError(TALK_GONE) from None
+        self._change(number, lambda value: {**value, "about": about[:BODY]})
+        return self.say(number, me, text)
+
+    def reply_to(self, number: int, turn: int, value: dict) -> Reply:
+        reply = super().reply_to(number, turn, value)
+        reply.history.insert(0, {"who": "person", "text": value.get("about") or ""})
+        reply.work = True
+        return reply
+
+    def done(self, number: int, turn: int, proposal, failed: bool = False, why: dict | None = None) -> bool:
+        return super().done(number, turn, None, failed, why)      # (nothing is proposed here)
+
+    def told(self, value: dict | None, last: bool = False) -> list[dict]:
+        """The answers, for the thread: all, or only the newest."""
+        if value is None:
+            return []
+        self._close_stale(value)
+        found = [{"who": "factory", "at": datetime.datetime.fromtimestamp(t["at"], datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), "text": t["text"], "sealed": bool(t["sealed"]),
+                  **({"cut": True} if t.get("cut") else {}), **({"why": t["why"]} if t.get("why") else {})} for t in value["turns"] if t["who"] == "factory"]
+        return found[-1:] if last else found
 
 
 class TalkError(Exception):

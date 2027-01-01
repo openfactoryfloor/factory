@@ -1499,7 +1499,7 @@ class Page(Door):
             elif (refused := self.refusal(text)):
                 hopper, why = None, refused
         if hopper is None:
-            return {"ready": False, "why": why, "requests": []}
+            return {"ready": False, "why": why, **({"off": True} if why == NOT_SWITCHED_ON else {}), "requests": []}
         try:
             self._branch = str(self.writable(gh).get("default_branch") or "") or None
             may, said = True, ""

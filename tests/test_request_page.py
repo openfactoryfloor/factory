@@ -305,7 +305,7 @@ class Missing(unittest.TestCase):
         with mock.patch("urllib.request.urlopen", Writing(shop)):
             gh, page = review_gate.GitHub(PROJECT, "t"), intake.Page(PROJECT, clock=lambda: NOW)
             said = page.listing(gh, Floor(), config.parse(ASKED), ME)
-            self.assertEqual((said["ready"], said["requests"]), (False, []))
+            self.assertEqual((said["ready"], said["requests"], said["off"]), (False, [], True))
             self.assertEqual(said["why"], "Requests aren't switched on for this project yet.")
             with self.assertRaises(intake.PageRefused):
                 page.send(gh, Floor(), config.parse(ASKED), ME, "A title", "")

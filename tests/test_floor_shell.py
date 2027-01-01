@@ -413,6 +413,23 @@ console.log(JSON.stringify(two.children.map(c => c.children.map(k => k.tag + ":"
             with self.subTest(access=access):
                 self.assertEqual(run_node(drive, **{**EVERY, "access": access}, repos=self.REPOS), want)
 
+    def test_requests_are_switched_on_by_an_admins_one_press_the_same_link_as_add_factory(self):
+        start = PAGE.index("const justSetUp = ")
+        drive = ("let justAdded = given.added || '', addedTo = given.added ? 'example/shop' : ''; \n"
+                 + PAGE[start:PAGE.index("function showAsk()", start)]
+                 + """const top = add(el("div"), ...notReady(given.got)), links = top.all().filter(n => n.tag === "a");
+console.log(JSON.stringify([links.map(a => [a.textContent, a.href]), top.all().some(n => n.className === "spin"), top.text().includes("Switching on")]));""")
+        at, off = "https://account.example.com/setup?repository=example%2Fshop", {"ready": False, "off": True, "why": "Requests aren't switched on for this project yet."}
+        admin = {"standing": "admin", "archived": False, "may": ["look"]}
+        button, see = [[["Switch on requests", at]], False, False], ["See the change", "https://github.com/example/shop/pulls"]
+        for given, want in (({"access": admin}, button), ({"access": {**admin, "standing": "write"}}, [[], False, False]), ({"access": {**admin, "archived": True}}, [[], False, False]),
+                            ({"access": admin, "repos": {"repositories": []}}, [[], False, False]),                            # no account service
+                            ({"access": admin, "got": {**off, "off": None}}, [[], False, False]),                              # an old builder: not this press's
+                            ({"access": admin, "added": "1"}, [[see], True, True]),                                            # back from it
+                            ({"access": admin, "added": "key"}, [[see, ["add your AI's key", at]], True, True])):
+            with self.subTest(given=given):
+                self.assertEqual(run_node(drive, **{**EVERY, "repos": self.REPOS, "got": off, **given}), want)
+
     def test_settings_are_read_from_the_factory_file(self):
         out = run_node("""showSection("settings"); const on = els.panel.all().filter(n => n.className === "s-opt on").map(n => n.text());
 const ticks = els.panel.all().filter(n => n.tag === "svg" && n.attrs["aria-label"]).map(n => n.attrs["aria-label"]), links = els.panel.all().filter(n => n.tag === "a").map(n => [n.textContent, n.href, n.target]);

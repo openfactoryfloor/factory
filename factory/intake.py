@@ -1835,14 +1835,16 @@ class Reply:
         """Some more of the reply's words. False when the floor will take no more (the reply is sealed, or too long)."""
         return self._piece(text)
 
-    def done(self, proposal: str | None = None) -> bool:
+    def done(self, proposal: str | None = None, why: dict | None = None) -> bool:
         """The reply is complete. `proposal`: the version of the request the factory now proposes to build, in full, or
-        None. The floor seals the reply and numbers the proposal as a snapshot; nothing may change either after."""
-        return self._done(proposal)
+        None. The floor seals the reply and numbers the proposal as a snapshot; nothing may change either after. `why`: something
+        went wrong on the way that the person is told beside it ({"said", "status", "words"}: ours, and the service's own)."""
+        return self._done(proposal, why) if why else self._done(proposal)
 
-    def failed(self) -> bool:
-        """The engine could not answer. The reply is closed as cut short, in the floor's own words."""
-        return self._failed()
+    def failed(self, why: dict | None = None, proposal: str | None = None) -> bool:
+        """The engine could not answer. The reply is closed as cut short, with `why` as above, or in the floor's own words. `proposal`:
+        a version that may be gone ahead with all the same."""
+        return self._failed(why, proposal) if why or proposal else self._failed()
 
 
 class Engine:
@@ -1899,7 +1901,8 @@ class Talks:
         def piece(text):
             count[0] += 1
             return self.piece(number, turn, count[0], text)
-        return Reply(history, piece, lambda proposal=None: self.done(number, turn, proposal), lambda: self.done(number, turn, None, failed=True))
+        return Reply(history, piece, lambda proposal=None, why=None: self.done(number, turn, proposal, why=why),
+                     lambda why=None, proposal=None: self.done(number, turn, proposal, failed=True, why=why))
 
     def reserve(self, me: dict) -> None:
         """Before anything is opened: count this conversation against the person's day, with a conditional write, which
@@ -1974,7 +1977,7 @@ class Talks:
             return False
         return ok[-1] if ok else False
 
-    def done(self, number: int, turn: int, proposal, failed: bool = False) -> bool:
+    def done(self, number: int, turn: int, proposal, failed: bool = False, why: dict | None = None) -> bool:
         ok = []
 
         def how(value):
@@ -1982,8 +1985,8 @@ class Talks:
             if not (0 <= turn < len(turns)) or turns[turn]["who"] != "factory" or turns[turn]["sealed"]:
                 ok.append(False)
                 return value
-            turns[turn].update(sealed=True, **({"cut": True} if failed else {}))
-            if not failed and isinstance(proposal, str) and proposal.strip() and len(proposal) <= BODY:
+            turns[turn].update(sealed=True, **({"cut": True} if failed else {}), **({"why": why} if why else {}))
+            if isinstance(proposal, str) and proposal.strip() and len(proposal) <= BODY:
                 # The snapshot: numbered, taken now, never changed. Go ahead names it, with a digest of what was shown.
                 value["versions"].append({"n": len(value["versions"]) + 1, "text": proposal, "turn": turn,
                                           "digest": hashlib.sha256(proposal.encode("utf-8")).hexdigest()})
@@ -2006,7 +2009,7 @@ class Talks:
                 continue
             text = t["text"][at:] if i == turn else t["text"]
             out.append({"i": i, "who": t["who"], "text": text, "from": at if i == turn else 0, "sealed": bool(t["sealed"]),
-                        **({"cut": True} if t.get("cut") else {}), **({"by": t["by"]} if t.get("by") else {})})
+                        **({"cut": True} if t.get("cut") else {}), **({"why": t["why"]} if t.get("why") else {}), **({"by": t["by"]} if t.get("by") else {})})
         return {"state": value["state"], "turns": out, "count": len(turns),
                 "versions": [{"n": v["n"], "text": v["text"], "digest": v["digest"]} for v in value["versions"]],
                 **({"agreed": value["agreed"]} if value.get("agreed") else {})}

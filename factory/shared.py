@@ -1022,11 +1022,49 @@ class SignIns(app.SignIns):
                                      room=self.rooms.get(name), **own, **more, **self.entry_for(name))
             floor.talk_store = self.store                # the conversations (intake.Talks) in the table every copy shares
             floor.ai_keys = self.ai_keys                 # people's own AI keys (ai_keys.py), or None
+            floor.talk_later = self._leave_reply
             if self.listed:                              # (a listed floor makes each floor when it is first wanted, often after the session was
                 floor.session = getattr(mine, "session", None)      # attached to the floors: each is told whose it is as it is made, `_attach`)
             return floor
         mine.maker = make
         return self.up_front(mine)                       # (app.SignIns.up_front: A WALK, each floor made as their floors are)
+
+    def _leave_reply(self, project: str, number: int, turn: int, owners: list) -> None:
+        """A reply of a conversation (intake.Talks) left to be written by a run of its own, as the jobs are: which reply, and whose AI keys may
+        be used, by number. Never a key, nor any words."""
+        def leave(waiting):
+            return {"replies": [*((waiting or {}).get("replies") or [])[-49:], [number, turn, owners]]}
+        try:
+            change(self.store, f"replies/{project.lower()}", leave, until=self.clock() + 600)
+        except stores.StoreError:
+            return                                       # the reply is closed as cut short when nothing has come (intake.TALK_STALE)
+        room = self.rooms.get(project)
+        if isinstance(room, Room):
+            room.kick()
+
+    def _write_replies(self, project: str) -> int:
+        """Write what replies were left, one after another. Each is taken before it is written, so no reply is written twice, and one whose copy
+        dies is closed as cut short."""
+        from . import intake, talker
+        done = 0
+        while True:
+            taken = []
+
+            def take(waiting, taken=taken):
+                taken.clear()
+                if not (waiting or {}).get("replies"):
+                    return None
+                taken.append(waiting["replies"].pop(0))
+                return waiting
+            change(self.store, f"replies/{project.lower()}", take, until=self.clock() + 600)
+            if not taken:
+                return done
+            (number, turn, owners), talks = taken[0], intake.Talks(self.store, project)
+            value = talks.read(number)
+            if value is None or not turn < len(value["turns"]) or value["turns"][turn]["sealed"]:
+                continue
+            talker.write(talks.reply_for(number, turn, [{"who": one["who"], "text": one["text"]} for one in value["turns"][:turn]]), self.ai_keys, owners)
+            done += 1
 
     def run_jobs(self, only: str | None = None) -> int:
         """Do whatever was left to be done (a reading, a cost report) that no copy is doing now. -> how many
@@ -1047,6 +1085,11 @@ class SignIns(app.SignIns):
             room = self.rooms.get(project)
             if not isinstance(room, Room):
                 continue
+            if self.ai_keys is not None:                 # first: somebody is watching for it
+                try:
+                    done += self._write_replies(room.project)
+                except Exception as e:  # noqa: BLE001
+                    room.tell(f"A reply of {room.project} could not be written ({type(e).__name__}).")
             for kind in ("reading", "cost", *(("agents",) if self.agents is not None else ())):
                 try:
                     if kind in (room.look().get("jobs") or {}):

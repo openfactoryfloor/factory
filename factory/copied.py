@@ -363,28 +363,139 @@ def fitted(answers: dict) -> tuple[str, int]:
     time: the lists of changes and requests last of all, as every reading needs them and waits for them."""
     left = dict(answers)
     while True:
-        text = base64.b64encode(zlib.compress(json.dumps(left, separators=(",", ":")).encode(), 6)).decode("ascii")
+        text = _packed(left)
         if len(text) <= PACKED or not left:
             return text, len(answers) - len(left)
         for name in sorted(left, key=lambda n: (not n.startswith(("pulls?", "issues?")), len(left[n][1])), reverse=True)[:max(1, len(left) // 20)]:
             del left[name]
 
 
-def unpack(text: str) -> dict:
-    """The answers again. ValueError for anything that is not them."""
+def _packed(found: dict) -> str:
+    return base64.b64encode(zlib.compress(json.dumps(found, separators=(",", ":")).encode(), 6)).decode("ascii")
+
+
+def _opened(text: str) -> dict:
     try:
         opened = zlib.decompressobj()
         raw = opened.decompress(base64.b64decode(text, validate=True), UNPACKED)
         found = json.loads(raw) if opened.eof else None
     except (zlib.error, TypeError, RecursionError) as e:
         raise ValueError("not a copy") from e
-    if not isinstance(found, dict) or not all(isinstance(v, list) and len(v) == 2 and all(isinstance(one, str) for one in v) for v in found.values()):
+    if not isinstance(found, dict):
+        raise ValueError("not a copy")
+    return found
+
+
+def unpack(text: str) -> dict:
+    """The answers again. ValueError for anything that is not them."""
+    found = _opened(text)
+    if not all(isinstance(v, list) and len(v) == 2 and all(isinstance(one, str) for one in v) for v in found.values()):
         raise ValueError("not a copy")
     return found
 
 
 def key(number: int) -> str:
     return f"copy/{number}"
+
+
+def readers(number: int) -> list[str]:
+    """The names of all the reader keeps of a project (`Readings`): its turn first, so that a reading under way when they are deleted keeps nothing either (`keep`)."""
+    return [f"reader/{kind}/{number}" for kind in ("turn", "reading", "copy", "again")]
+
+
+# ── what the reader keeps (reader.py) ─────────────────────────────────────────────────────────────────────────────
+# THE PARTS OF A READING THAT ARE KEPT, and of each change in one. docs/READER.md has the same list, with who sees each on GitHub.
+PARTS = ("repository", "as_of", "days", "rules", "note", "open", "accepted", "closed", "open_cut_short", "closed_cut_short", "review_station", "unattended", "lines", "hoppers", "lessons",
+         "sending", "numbers", "summary")
+OF_A_CHANGE = ("number", "title", "url", "draft", "labels", "opened", "updated", "head", "author", "events", "review_skipped", "sent_back", "item", "requester", "commit_authors", "builder_pushed",
+               "lessons_alone", "tests", "tests_failed", "test_failures", "versions", "last", "stands", "since", "waited", "by", "in_short", "passed_alone", "clashes", "merges_by_itself",
+               "ended", "took", "minutes")
+
+
+def parts_of(report: dict) -> dict:
+    """The reading cut to those parts."""
+    return {part: [{name: change[name] for name in OF_A_CHANGE if name in change} for change in report[part]] if part in ("open", "accepted", "closed") else report[part]
+            for part in PARTS if part in report}
+
+
+class Readings:
+    """What the reader keeps of a project, under GitHub's number for it, in the table of copies: THE ONLY WAY IT WRITES. Four kinds of item, all its own:
+
+        reader/reading/N    the last whole reading, as the page is drawn from        {"format", "of", "at", "report"}
+        reader/copy/N       GitHub's answers it was made from, as the floor's copy    {"format", "of", "at", "whole", "answers"}
+        reader/turn/N       whose turn it is to read: one at a time for a project
+        reader/again/N      somebody asked for a reading while one was going on
+
+    `of`: [the project's name, whether it is private], as GitHub said in the answers themselves."""
+
+    def __init__(self, store, clock=time.time):
+        self.store, self.clock = store, clock
+
+    @classmethod
+    def at(cls, environ):
+        """FACTORY_COPY's table, under the floor's own address (FACTORY_HOSTED), as the floor and what hears from GitHub have it. ValueError without both."""
+        host = re.fullmatch(r"https://([a-z0-9.-]{1,253})", environ.get("FACTORY_HOSTED") or "")
+        if host is None:
+            raise ValueError("FACTORY_HOSTED")
+        return cls(stores.named(environ.get("FACTORY_COPY", ""), environ, space=host.group(1)))
+
+    def take_turn(self, number: int, owner: str, seconds: float) -> bool:
+        if self.store.lease(f"reader/turn/{number}", owner, seconds):
+            return True
+        self.store.put(f"reader/again/{number}", {}, until=self.clock() + seconds)
+        return False
+
+    def end_turn(self, number: int, owner: str) -> None:
+        self.store.release(f"reader/turn/{number}", owner)
+
+    def asked_again(self, number: int) -> bool:
+        """Did somebody ask meanwhile? Said once."""
+        found = self.store.get(f"reader/again/{number}") is not None
+        if found:
+            self.store.delete(f"reader/again/{number}")
+        return found
+
+    def copy(self, number: int, name: str) -> tuple[dict, list | None, float, float]:
+        """(the answers, whose, when last made whole, when last made) of the project while it has that name; ({}, None, 0, 0) for none."""
+        said = self._get(f"reader/copy/{number}")
+        try:
+            if said["of"][0] == name.lower():
+                return unpack(said["answers"]), said["of"], float(said["whole"]), float(said["at"])
+        except (KeyError, TypeError, ValueError, IndexError):
+            pass
+        return {}, None, 0.0, 0.0
+
+    def reading(self, number: int, of: list) -> dict | None:
+        """The last reading, of the project by that number, that name and that audience; None for any other."""
+        said = self._get(f"reader/reading/{number}")
+        try:
+            return _opened(said["report"]) if said["of"] == of else None
+        except (KeyError, TypeError, ValueError):
+            return None
+
+    def _get(self, name: str) -> dict:
+        item = self.store.get(name)
+        return item.value if item is not None and item.value.get("format") == FORMAT else {}
+
+    def keep(self, number: int, of: list, report: dict, answers: dict, whole: float, at: float) -> bool:
+        """False, and nothing is kept, when the reading is too large, or the project was forgotten while it was read."""
+        text, until, turn = _packed(parts_of(report)), self.clock() + ALONE * 86_400, f"reader/turn/{number}"
+        if len(text) > PACKED or not self.store.leased(turn):
+            return False
+        self.store.put(f"reader/copy/{number}", {"format": FORMAT, "of": of, "at": at, "whole": whole, "answers": pack(answers)}, until=until)
+        self.store.put(f"reader/reading/{number}", {"format": FORMAT, "of": of, "at": at, "report": text}, until=until)
+        if self.store.leased(turn):
+            return True
+        self.forget(number)
+        return False
+
+    def forget(self, number: int, floors_too: bool = False) -> None:
+        """Delete what the reader kept. `floors_too`: the floor's own copy
+        as well, when GitHub has said that the App is gone from the project, by the request that can do no more than that (store.wipe)."""
+        for name in readers(number):
+            self.store.delete(name)
+        if floors_too:
+            self.store.wipe([key(number)])
 
 
 class Copies:
@@ -448,9 +559,10 @@ class Copies:
 
 
 def wipe(store, numbers: list) -> None:
-    """Delete these repositories' copies, some at a time, by a request that can neither look at one nor be told of it (store.wipe):
+    """Delete these repositories' copies, and what the reader kept of them, some at a time, by a request that can neither look at one nor be told of it (store.wipe):
     for what may do no more than that. Every one is tried; it raises when any could not be."""
-    parts = [[key(n) for n in numbers[i:i + stores.WIPED]] for i in range(0, len(numbers), stores.WIPED)]
+    names = [name for n in numbers for name in (key(n), *readers(n))]
+    parts = [names[i:i + stores.WIPED] for i in range(0, len(names), stores.WIPED)]
     with concurrent.futures.ThreadPoolExecutor(8) as several:
         for one in [several.submit(store.wipe, part) for part in parts]:
             one.result()                                 # (leaving the block waits for the rest)
@@ -460,7 +572,7 @@ def remove(store, number: int, feed=None) -> None:
     """Remove everything kept of a repository: its copy, and with `feed` (the feed's table) what is there. Its project has been
     taken off the floor (served.py). `store` may be None: then only the feed's."""
     if store is not None:
-        store.delete(key(number))
+        Readings(store).forget(number, floors_too=True)
     if feed is not None:
         from .feed import remove as unfeed               # (loaded only where there is a feed)
         unfeed(feed, number)

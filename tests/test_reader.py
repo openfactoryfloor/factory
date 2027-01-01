@@ -23,6 +23,8 @@ sys.path.insert(0, str(ROOT / "hosting"))
 import made_up_aws  # noqa: E402
 import made_up_busy as mb  # noqa: E402
 import reader_settings as settings  # noqa: E402
+import test_batch_start as tbs  # noqa: E402
+from test_batch import C1, HEAD, LAST  # noqa: E402
 from factory import kept, reader, review_gate  # noqa: E402
 
 NUMBER = 4242
@@ -141,22 +143,30 @@ class WhatItMayAsk(unittest.TestCase):
             "request events": "issues/7/events?per_page=100&page=1", "comment": "issues/comments/7", "statuses": f"commits/{SHA}/statuses?per_page=100&page=1",
             "checks": f"commits/{SHA}/check-runs?filter=latest&per_page=100&page=1", "notices": "check-runs/7/annotations?per_page=50",
             "runs": "actions/runs?created=%3E2026-12-25T00:00:00Z&per_page=100&page=1", "workflow runs": "actions/workflows/deploy.yml/runs?branch=main&per_page=100",
-            "jobs": "actions/runs/7/jobs?per_page=100", "compared": f"compare/{SHA}...{SHA}", "commit": f"commits/{SHA}", "author access": "collaborators/alice/permission"}
+            "jobs": "actions/runs/7/jobs?per_page=100", "compared": f"compare/{SHA}...{SHA}", "commit": f"commits/{SHA}", "author access": "collaborators/alice/permission",
+            "batch branch": "branches/release-1.x", "batch factory file": "contents/factory.yml?ref=" + SHA, "requests by one account": "issues?state=open&creator=github-actions%5Bbot%5D&per_page=100&page=1"}
 
     def test_the_list_whole(self):
         """THE GUARD: every question there is. A new kind is a reviewed change here."""
         self.assertEqual([word for word, _ in reader.QUESTIONS], list(self.GOOD))
         for word, path in self.GOOD.items():
             self.assertEqual(reader.question(path), word)
-            self.assertEqual(reader.question(path, reader.RAW), "factory file" if word == "factory file" else None)
+            self.assertEqual(reader.question(path, reader.RAW), word if word in ("factory file", "batch factory file") else None)
+        self.assertEqual(reader.AS_WRITTEN, ("factory file", "batch factory file"))
+        self.assertEqual(reader.question("actions/runs/7/jobs?per_page=100&filter=all"), "jobs")
 
     def test_what_is_never_asked(self):
         for path in ("", "contents/", "contents/src/app.py", "contents/factory.yml?ref=x", "contents/docs/LESSONS.md/x", "contents/docs/../.env", "contents/docs/LESSONSxmd", "contents/factoryxyml", "contents/other.yml", "contents/.github/workflows/ci.yml",
                      "zipball", "tarball/main", "actions/jobs/7/logs", "actions/runs/7/logs", "actions/runs/7/artifacts", "actions/artifacts/7/zip", "actions/secrets", "actions/variables",
                      "git/trees/" + SHA, "git/blobs/" + SHA, "git/ref/heads/main", "pulls/7/files?per_page=100", "pulls/7.diff", "hooks", "keys", "collaborators", "collaborators/alice",
-                     "collaborators/alice/../bob/permission", "code-scanning/alerts", "branches/main", "pulls/0", "pulls/7/", "pulls/7\n", "pulls/7?x=1", "pulls/7#x", "issues/7/comments",
+                     "collaborators/alice/../bob/permission", "code-scanning/alerts", "pulls/0", "pulls/7/", "pulls/7\n", "pulls/7?x=1", "pulls/7#x", "issues/7/comments",
                      f"compare/main...{SHA}", "commits/main", f"commits/{SHA}/../../contents/x", "actions/workflows/../../../x/runs?per_page=1", "actions/runs?created=x&per_page=1&page=1&x=1",
-                     "issues?state=open&labels=a&since=b&q=c&per_page=1", None, 7):
+                     "issues?state=open&labels=a&since=b&q=c&per_page=1", None, 7,
+                     "branches", "branches/", "branches?per_page=100", "branches/main/protection", "branches/main/", "branches/a/b", "branches/a%2Fb", "branches/a..b", "branches/..", "branches/.a", "branches/main?x=1", "branches/main\n",
+                     "branches/" + "a" * 101, "rules/branches/main", "contents/factory.yml?ref=main", "contents/factory.yml?ref=" + SHA[1:], "contents/factory.yml?ref=" + SHA.upper(), f"contents/factory.yml?ref={SHA}&x=1",
+                     "contents/factory.yml?ref=refs/heads/main", "contents/docs/LESSONS.md?ref=" + SHA, "contents/src/app.py?ref=" + SHA, "contents/factory.yml?x=1&ref=" + SHA, "actions/runs/7/jobs?per_page=100&filter=latest",
+                     "actions/runs/7/jobs?filter=all", "actions/runs/7/logs?per_page=1&filter=all", "actions/runs/7/attempts/1/jobs?per_page=100", "issues?state=all&creator=alice&per_page=100", "issues?state=open&creator=a/b&per_page=100",
+                     "issues?state=open&creator=*&per_page=100", "issues?state=open&creator=&per_page=100", "issues?state=open&creator=alice", "issues?state=open&creator=alice&labels=x&per_page=100"):
             self.assertIsNone(reader.question(path), path)
             self.assertIsNone(reader.question(path, reader.RAW), path)
         for accept in ("application/vnd.github.diff", "application/vnd.github.patch", None, "*/*"):
@@ -323,17 +333,6 @@ class WhatIsNotOnTheList(unittest.TestCase):
             self.assertIn(f"Reader {NUMBER}: not on the list {what}: 1 of git/trees/SHA.", run.lines)
         self.assertEqual([url for _, url, *_ in run.wire.sent if "app.py" in url or "/git/" in url], [])
 
-    def test_a_line_that_releases_in_batches_wants_its_branch_and_the_rest_is_read(self):
-        """What the first real run met (1 January 2027): how a batch stands begins at the releasing branch's tip (waiting.report)."""
-        more = mb.RULES.replace("    stations:\n", "    batch: {}\n    stations:\n")
-        wire = Wire()
-        real = wire.github.busy.answer
-        wire.github.busy.answer = lambda path: more.encode() if path == "contents/factory.yml" else real(path)
-        run = Run(wire)
-        self.assertEqual((run.said, [run.numbers(what)[4] for what in ("first", "again, same pass", "again, another pass", "as a page does")]), ("done", [1, 1, 1, 1]))
-        self.assertEqual([one.partition(": ")[2] for one in run.lines if "not on the list first" in one], ["not on the list first: 1 of branches/*."])
-        self.assertEqual([url for _, url, *_ in wire.sent if "/branches/" in url], [])
-
     def test_a_lessons_file_kept_elsewhere_is_taken_as_not_there_and_the_rest_is_read(self):
         more = mb.RULES + "lessons:\n  file: docs/OTHER.md\n"
         wire = Wire()
@@ -382,6 +381,115 @@ class WhatIsNotOnTheList(unittest.TestCase):
         with mock.patch.object(reader, "question", lambda path, accept=reader.JSON, real=reader.question: None if path.startswith("issues/comments/") and sys._getframe(1).f_code.co_name == "__call__" else real(path, accept)):
             run = Run()
         self.assertEqual((run.said, run.lines[-1]), ("stopped", f"Reader {NUMBER}: stopped, not on the list."))
+
+
+class Batching(Wire):
+    """A project whose line releases in batches: the made-up busy project, and test_batch_start's three merges since the last release."""
+    RULES = tbs.LINED + "    batch: {}\n"
+
+    def __init__(self, rules=RULES, branch="main", **more):
+        super().__init__(**more)
+        self.github.busy = Batched(self.github.busy, rules, branch)
+
+
+class Batched:
+    def __init__(self, busy, rules, branch):
+        self.busy, self.rules, self.branch, self.hub = busy, rules, branch, tbs.WaitHub(rules)
+        for run in self.hub.runs:
+            run["head_branch"] = branch
+
+    def answer(self, path):
+        if path in ("contents/factory.yml", f"contents/factory.yml?ref={HEAD}"):
+            return self.rules.encode()
+        if path == "branches/" + self.branch:
+            return {"name": self.branch, "commit": {"sha": HEAD}}
+        if path.startswith("branches/") or "?ref=" in path:
+            return None
+        if path.startswith("actions/workflows/deploy.yml/runs?"):
+            return {"workflow_runs": self.hub.runs}
+        if path.startswith("actions/runs/77/jobs?"):
+            return {"jobs": [{"id": n, "status": "completed", "run_attempt": 1, **job} for n, job in enumerate(self.hub.jobs[77], 1)]}
+        if path in self.hub.compares:
+            return self.hub.compares[path]
+        if path.startswith("issues?state=open&creator="):
+            return []
+        return self.busy.answer(path)
+
+
+class HowABatchStands(unittest.TestCase):
+    """What the first real run met (1 January 2027): how a batch stands begins at the releasing branch's tip (waiting.report)."""
+    EVERY = ("first", "again, same pass", "again, another pass", "as a page does")
+
+    def run_it(self, wire):
+        reports, real = [], reader.status.gather
+        with mock.patch.object(reader.status, "gather", lambda *a, **k: reports.append(real(*a, **k)) or reports[-1]):
+            run = Run(wire)
+        return run, [next(line for line in one["lines"] if line["line"] == "api")["batch"] for one in reports]
+
+    def test_it_is_read_whole_each_time_and_nothing_is_missing(self):
+        run, batches = self.run_it(Batching())
+        self.assertEqual((run.said, run.wire.github.unknown, run.wire.github.wrote), ("done", [], []))
+        self.assertEqual([run.numbers(what)[3:5] for what in self.EVERY], [[0, 0]] * 4)
+        self.assertEqual([(one.get("waiting"), [c["number"] for c in one.get("changes") or []], one.get("error")) for one in batches], [(2, [12, 14], None)] * 5)      # (and when it is drawn again)
+        asked = [url.split(mb.SHOP + "/", 1)[1] for _, url, *_ in run.wire.sent]
+        self.assertEqual({path for path in asked if "branches/" in path or "?ref=" in path or "creator=" in path},
+                         {"branches/main", "contents/factory.yml?ref=" + HEAD, "issues?state=open&creator=github-actions%5Bbot%5D&per_page=100&page=1"})
+        self.assertIn(f"compare/{LAST}...{HEAD}", asked)
+        self.assertIn(f"compare/{LAST}...{C1}", asked)
+
+    def test_the_branch_is_the_one_the_factory_file_names(self):
+        run, batches = self.run_it(Batching(Batching.RULES.replace("branch: main", "branch: release-1.x"), "release-1.x"))
+        self.assertEqual((run.said, [run.numbers(what)[4] for what in self.EVERY], [one.get("waiting") for one in batches]), ("done", [0] * 4, [2] * 5))
+
+    def test_a_branch_with_a_slash_is_not_asked_and_the_rest_is_read(self):
+        run, batches = self.run_it(Batching(Batching.RULES.replace("branch: main", "branch: release/one"), "release/one"))
+        self.assertEqual((run.said, [run.numbers(what)[4] for what in self.EVERY]), ("done", [1] * 4))
+        self.assertIn(f"Reader {NUMBER}: not on the list first: 1 of branches/*.", run.lines)
+        self.assertEqual([url for _, url, *_ in run.wire.sent if "/branches/" in url], [])
+        self.assertTrue(all(one.get("error") for one in batches))
+
+    def hub(self, branch="main"):
+        wire = Batching()
+        hub = reader.Hub(mb.SHOP, reader.Way(reader.Pass(ONE, int(time.time()) + 3000, mb.SHOP), time.monotonic() + 60, time.monotonic, wire))
+        hub.branch = branch
+        return wire, hub
+
+    def refused(self, hub, path, accept=reader.JSON):
+        with self.assertRaises(reader.Unlisted, msg=path):
+            hub._request("GET", path, accept=accept)
+
+    def test_no_other_branch_and_none_before_the_factory_file_is_read(self):
+        """THE GUARD: a shape allows any plain branch name; the hub allows one."""
+        wire, hub = self.hub(None)
+        self.refused(hub, "branches/main")
+        self.refused(hub, "branches/None")
+        hub.branch = "main"
+        for path in ("branches/change-100", "branches/mai", "branches/mainx", "branches/Main"):
+            self.refused(hub, path)
+        self.assertEqual(wire.sent, [])
+        self.assertEqual(hub.get("branches/main")["commit"]["sha"], HEAD)
+
+    def test_the_factory_file_at_a_commit_only_at_the_tip_github_named_in_this_reading(self):
+        """THE GUARD: never at a change's own head, though GitHub named that too."""
+        wire, hub = self.hub()
+        at_tip = "contents/factory.yml?ref=" + HEAD
+        self.refused(hub, at_tip, reader.RAW)
+        head = hub.get("pulls/100")["head"]["sha"]
+        self.refused(hub, "contents/factory.yml?ref=" + head, reader.RAW)
+        hub.get("branches/main")
+        self.refused(hub, "contents/factory.yml?ref=" + head, reader.RAW)
+        self.assertEqual(hub._request("GET", at_tip, accept=reader.RAW).decode(), Batching.RULES)
+        self.assertEqual(sum("?ref=" in url for _, url, *_ in wire.sent), 1)
+        _, other = self.hub()                            # the next reading has heard of none
+        self.refused(other, at_tip, reader.RAW)
+
+    def test_a_tip_that_is_not_a_commit_lets_nothing_in(self):
+        for said in ({"commit": {"sha": "main"}}, {"commit": {"sha": SHA + "\n"}}, {"commit": {"sha": 7}}, {"commit": None}, {"commit": "x"}, [], None, "x"):
+            _, hub = self.hub()
+            hub._tip(json.dumps(said).encode())
+            self.assertEqual(hub.tips, frozenset(), said)
+        hub._tip(b"not json")
+        self.assertEqual(hub.tips, frozenset())
 
 
 class TheOffice(unittest.TestCase):

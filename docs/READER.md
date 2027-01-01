@@ -15,7 +15,7 @@ It is started by hand with a project's number. It reads the project four times, 
 | `again, another pass` | Whether it still works with a new pass |
 | `as a page does` | What a page's own reading takes |
 
-**What it may do on GitHub:** read that one project, with a fixed list of questions (`QUESTIONS` in `factory/reader.py`). Of files, only `factory.yml` and `docs/LESSONS.md`. Anything else a reading wants is not asked, and the log says what it was: a lessons file kept elsewhere, or [how a batch stands](BATCHING.md).
+**What it may do on GitHub:** read that one project, with a fixed list of questions (`QUESTIONS` in `factory/reader.py`). Of files, only `factory.yml` and `docs/LESSONS.md`. Of branches, only the one `factory.yml` names, for [how a batch stands](BATCHING.md). Anything else a reading wants is not asked, and the log says what it was: a lessons file kept elsewhere, or a branch with a `/` in its name.
 
 **Where its access comes from.** A read office: a function beside an account service, which holds the GitHub App's key. It is asked for a project by number. It answers with a pass that can only read that project, for an hour at most, or with one word saying why not. The pass stays in the reader's memory. The open project has no read office of its own yet.
 
@@ -69,10 +69,10 @@ Put the real values in before running anything. None is secret.
 
 The read office is made first, all but the leave to call it.
 
-**1. The image**, at a checkout of the commit tagged v0.160.18. The floor itself may stay on the version it runs.
+**1. The image**, at a checkout of the commit tagged v0.160.19. The floor itself may stay on the version it runs.
 
 ```sh
-python3 hosting/aws_serverless.py image 0.160.18
+python3 hosting/aws_serverless.py image 0.160.19
 ```
 
 **2. Look first.** Each must answer that it is not there. **If either is there, stop.**
@@ -102,7 +102,7 @@ aws iam put-role-policy --role-name factory-floor-NAME-reader-lambda --policy-na
 
 ```sh
 aws lambda create-function --function-name factory-floor-NAME-reader --description "The reader of the factory floor NAME" \
-  --package-type Image --code ImageUri=ACCOUNT.dkr.ecr.REGION.amazonaws.com/factory-app:0.160.18-lambda \
+  --package-type Image --code ImageUri=ACCOUNT.dkr.ecr.REGION.amazonaws.com/factory-app:0.160.19-lambda \
   --image-config '{"Command": ["factory.reader.handler"]}' --role arn:aws:iam::ACCOUNT:role/factory-floor-NAME-reader-lambda \
   --architectures arm64 --memory-size 1024 --timeout 180 --environment file://environment.json --tags project=factory
 aws lambda wait function-active-v2 --function-name factory-floor-NAME-reader
@@ -117,7 +117,7 @@ aws lambda put-function-event-invoke-config --function-name factory-floor-NAME-r
 Push that version's image, then:
 
 ```sh
-aws lambda update-function-code --function-name factory-floor-NAME-reader --image-uri ACCOUNT.dkr.ecr.REGION.amazonaws.com/factory-app:0.160.18-lambda
+aws lambda update-function-code --function-name factory-floor-NAME-reader --image-uri ACCOUNT.dkr.ecr.REGION.amazonaws.com/factory-app:0.160.19-lambda
 aws lambda wait function-updated-v2 --function-name factory-floor-NAME-reader
 ```
 
@@ -170,7 +170,7 @@ Every line begins `Reader NUMBER:`. They hold numbers and fixed words, and never
 | `questions first: … asked, … charged, … free, … failed` | Some `failed` are ordinary: GitHub answers "not there" to some questions |
 | `questions again, same pass: …` | Nearly all `free` |
 | `questions again, another pass: …` | **Nearly all `free`: "not modified" outlives a pass. Nearly all `charged`: it does not** |
-| `… not on the list`, and `not on the list first: … of branches/*` | What the reading wanted and was not asked: how many, then each shape. `N` is a number, `SHA` a commit, `*` anything else. Nothing of the project's is in it |
+| `… not on the list`, and `not on the list first: … of contents/*` | What the reading wanted and was not asked: how many, then each shape. `N` is a number, `SHA` a commit, `*` anything else. Nothing of the project's is in it |
 | `… wanted graphql` | How often a reading wanted what the reader has no way to ask |
 | `connections …: … opened, … s added up` | How much goes on opening connections |
 | `kind …: …` | The same for each kind of question, the slowest first |

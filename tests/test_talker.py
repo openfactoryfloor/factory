@@ -131,6 +131,16 @@ class OnTheFloor(talking.Base):
         keys.mark("person", mine, keys.store.get(f"ai-key/person/{mine}").version, "refused", 401, "no")
         self.assertEqual(floor.my_requests(PROJECT)["talk_needs"], "working")
 
+    def test_somebody_who_may_only_read_is_told_nothing_of_the_keys(self):
+        floor = self.floor()
+        floor.ai_keys = keys = made_up.made()
+        self.shop.push = False
+        for held in (False, True):
+            if held:
+                keys.put("person", floor.login()["id"], KEY, ME)
+            listed = floor.my_requests(PROJECT)
+            self.assertEqual((listed["ready"], listed["may"], [k for k in listed if k.startswith("talk")]), (True, False, []))
+
     def test_on_a_floor_whose_copies_share_a_store_the_reply_is_left_by_number_and_written_once(self):
         floor = self.floor()
         floor.ai_keys, floor.talk_store = made_up.made(), store.Memory()

@@ -334,6 +334,21 @@ class WhatIsNotOnTheList(unittest.TestCase):
         self.assertEqual([one.partition(": ")[2] for one in run.lines if "not on the list first" in one], ["not on the list first: 1 of branches/*."])
         self.assertEqual([url for _, url, *_ in wire.sent if "/branches/" in url], [])
 
+    def test_a_lessons_file_kept_elsewhere_is_taken_as_not_there_and_the_rest_is_read(self):
+        more = mb.RULES + "lessons:\n  file: docs/OTHER.md\n"
+        wire = Wire()
+        real = wire.github.busy.answer
+        wire.github.busy.answer = lambda path: more.encode() if path == "contents/factory.yml" else real(path)
+        run = Run(wire)
+        self.assertEqual((run.said, run.numbers("first")[4]), ("done", 1))
+        self.assertIn(f"Reader {NUMBER}: not on the list first: 1 of contents/*.", run.lines)
+
+    def test_each_time_is_counted_and_it_has_our_own_word(self):
+        run = self.asking("branches/a", "branches/b", "git/labels")
+        self.assertEqual(run.numbers("first")[4], 3)
+        self.assertIn(f"Reader {NUMBER}: not on the list first: 2 of branches/*.", run.lines)
+        self.assertEqual(reader._why(reader.Unlisted()), "not on the list")
+
     def test_a_shape_holds_nothing_of_the_projects(self):
         """THE GUARD: GitHub's own words, N, SHA and *, and the names of GitHub's own parameters, whatever is asked."""
         for path, accept, said in (("branches/alice-secret", reader.JSON, "branches/*"), ("branches/a/b?secret=1", reader.JSON, "branches/*?*"), ("contents/docs/SECRET.md?ref=alice", reader.JSON, "contents/*?ref"),

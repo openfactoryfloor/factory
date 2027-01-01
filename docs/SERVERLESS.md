@@ -1305,3 +1305,4 @@ It then gives the floor's role the leave to read the marks (the policy `read-rol
 4. **An address of its own, on AWS itself**: one floor that does not matter, made with `--address` in a zone of its own, looked at with `curl --connect-to`, then an always-on floor's address taken over with `switch` and put back, with the list above in hand.
 5. **Sharing what is still each copy's own**, where it is worth it: the door's last yes (so that the grace is the same on every copy, and a new copy asks GitHub less), and GitHub's "has this changed?" answers for the shared reading.
 6. **[Told by GitHub](#told-by-github), the rest of it**: the hosting tool making the function, its table and its route.
+7. **[The reader](READER.md)**, so that a floor is up to date before you open it. So far it only measures.

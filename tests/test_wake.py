@@ -37,7 +37,7 @@ class Floor(tc.Floor):
         self.readings = copied.Readings(self.table, clock=self.clock)
 
     def switch(self, on):
-        self.marks.put(wake.SWITCH, {"projects": list(on)})
+        self.marks.put(wake.SWITCH, {"on": bool(on)})
 
     def keeps(self, title="From the reader", number=1, of=(mb.SHOP, True), **more):
         """The reader has just kept a reading."""
@@ -140,16 +140,25 @@ class ThePage(unittest.TestCase):
             self.assertEqual(set(self.floor.starts), {1})      # (the number GitHub gave at the door)
 
     def test_switched_off_the_page_is_the_persons_own_at_once_and_nothing_is_started(self):
-        for on in ((), (2,), None, "1"):
+        for on in (False, None, "yes"):
             floor = self.floor = Floor()
             self.keeps()
             self.assertEqual(floor.shown()[0], TITLE)
-            floor.marks.put(wake.SWITCH, {"projects": on}) if on is not None else floor.marks.delete(wake.SWITCH)
+            floor.marks.put(wake.SWITCH, {"on": on})
             floor.projects.kept.pop((mb.SHOP, "report"), None)
             floor.starts.clear()
             with mock.patch.object(copied.Readings, "last", side_effect=AssertionError("opened")):
                 self.assertNotEqual(floor.shown()[0], TITLE)
             self.assertEqual(floor.starts, [])
+
+    def test_a_project_never_read_is_begun_when_the_projects_are_listed_and_one_that_was_is_not(self):
+        for _ in range(2):
+            self.floor.projects.begin(mb.SHOP)
+        self.assertEqual(self.floor.starts, [1])
+        self.floor = Floor()
+        self.keeps()
+        self.floor.projects.begin(mb.SHOP)
+        self.assertEqual(self.floor.starts, [])
 
     def test_something_came_since_the_reader_is_started_once_and_the_page_says_so(self):
         self.keeps()
@@ -287,15 +296,14 @@ class NothingIsDecidedFromIt(tc.NothingIsDecidedFromTheCopy):
 class WhatStartsIt(unittest.TestCase):
     def setUp(self):
         self.marks, self.sent, self.said = store.Memory(), [], []
-        self.marks.put(wake.SWITCH, {"projects": [7, 8]})
         self.wake = wake.Wake(READER, "eu-west-2", self.marks, self.said.append, access=lambda: {"id": "AKIDEXAMPLE", "secret": "made-up", "token": "", "until": None}, opener=self.answer)
 
     def answer(self, req, timeout):
         self.sent.append((req.get_method(), req.full_url, json.loads(req.data), req.get_header("X-amz-invocation-type"), timeout))
         return io.BytesIO(b"")
 
-    def test_the_request_to_the_byte_and_only_for_what_it_is_on_for(self):
-        self.wake([7, 9, 7, 8])
+    def test_the_request_to_the_byte_and_once_for_each(self):
+        self.wake([7, 7, 8])
         url = f"https://lambda.eu-west-2.amazonaws.com/2015-03-31/functions/{READER}/invocations"
         self.assertEqual(self.sent, [("POST", url, {"read": n}, "Event", wake.TIMEOUT) for n in (7, 8)])
 
@@ -304,18 +312,18 @@ class WhatStartsIt(unittest.TestCase):
         self.wake([7])
         self.assertEqual(self.said, ["reader: 7 could not be started"])
 
-    def test_without_a_switch_it_is_off(self):
-        for held in ({}, {"projects": None}, {"projects": {"7": 1}}, {"projects": "7"}, {"projects": ["7"]}):
-            self.marks.put(wake.SWITCH, held)
-            self.assertEqual(wake.switched_on(self.marks, [7]), [], held)
+    def test_it_is_on_for_every_project_until_it_is_switched_off_for_them_all(self):
+        for held, on in ((None, [7, 8]), ({"projects": [7]}, [7, 8]), ({"on": True}, [7, 8]), ({"on": False}, []), ({"on": "no"}, [])):
+            self.marks.put(wake.SWITCH, held) if held is not None else None
+            self.assertEqual(wake.switched_on(self.marks, [7, 8, 7]), on, held)
         self.marks.delete(wake.SWITCH)
-        self.assertFalse(self.wake.on(7))
+        self.assertTrue(self.wake.on(7))
         with mock.patch.object(self.marks, "get", side_effect=store.Unreachable("x")):
             self.assertFalse(self.wake.on(7))
 
     def test_it_is_looked_at_every_time(self):
         self.assertTrue(self.wake.on(7))
-        self.marks.put(wake.SWITCH, {"projects": []})
+        self.marks.put(wake.SWITCH, {"on": False})
         self.assertFalse(self.wake.on(7))
 
     def test_the_floor_and_what_hears_from_github_can_name_no_office(self):
@@ -338,7 +346,6 @@ class WhatStartsIt(unittest.TestCase):
 class WhatHearsFromGitHub(unittest.TestCase):
     def setUp(self):
         self.endpoint, self.started = te.Endpoint(), []
-        self.endpoint.marks.put(wake.SWITCH, {"projects": [te.NUMBER]})
         self.endpoint.door.wake = lambda numbers: numbers and self.started.append((list(numbers), sorted(key for key in self.endpoint.marks.held if key.startswith("seen/"))))
 
     def test_what_happened_starts_it_once_the_delivery_is_kept(self):

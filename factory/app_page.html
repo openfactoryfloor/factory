@@ -397,6 +397,9 @@ const THEMES = [{"name": "classic", "label": "Classic", "drawing": "factory"}, {
     .s-row, .s-two { grid-template-columns: minmax(0, 1fr); }
   }
   @media (prefers-reduced-motion: reduce) { #rail { transition: none; } }
+  .s-key { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; padding: 10px 0; } .s-key + .s-key { border-top: 1px solid var(--rule); } .s-key .what { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; flex: 1 1 260px; } .s-key .what b { min-width: 7em; }
+  .s-key .acts { display: flex; gap: 8px; align-items: center; } .s-key input { width: min(300px, 60vw); box-sizing: border-box; } .s-key p { flex-basis: 100%; margin: 0; } .s-key q { display: block; margin-top: 2px; font-size: 13px; overflow-wrap: anywhere; }
+  .s-key .warn.stop, #key-bad .ico, #sections a > .ico { color: var(--stop-ink); } #key-bad .ico { vertical-align: -2px; }
   /* The Transit drawing (a theme that names it puts on data-drawing="transit"). Its colours are its theme's tokens. */
   #scrubbox { display: contents; } #from, #to, #marks, #showing { font: 500 13px var(--mono); color: var(--soft); }
   [data-drawing="transit"] body { font-feature-settings: "cv11"; }
@@ -534,6 +537,7 @@ const THEMES = [{"name": "classic", "label": "Classic", "drawing": "factory"}, {
 <div id="work">
 <div id="topbar"><button id="menu" type="button" aria-controls="rail" aria-expanded="false">Menu</button><span id="where"></span><span id="where-asof"></span></div>
 <div id="notices"></div>
+<p id="key-bad" class="next" role="status" hidden></p>
 <p id="next" class="next" hidden></p>
 <section id="signin" hidden>
   <h2>Sign in to see your factory</h2>
@@ -3967,6 +3971,7 @@ async function whoIsLooking(said) {
     if (document.body.classList.contains("ready")) freshSection();      // what is said to somebody who can review
     if (asksAgain) asksAgain();
   } catch (e) { access = {}; }
+  if (keysHere()) askKeys();
   nextStep();
 }
 // One next step, for an admin of the project only: the first of these its factory file does not have yet, and
@@ -4419,6 +4424,7 @@ startLoading();
   }
   if (me && me.sign_in) { const out = el("button", null, "Sign out"); out.type = "button"; out.addEventListener("click", signOut); document.getElementById("signout-place").append(out);
     if (me.agents) { const b = el("button", null, "Your agents"); b.type = "button"; b.addEventListener("click", openAgents); document.getElementById("signout-place").prepend(b); if (hashParts().agents) { history.replaceState(null, "", "/"); openAgents(); } }
+    if (me.ai_keys) { const b = el("button", null, "Your AI key"); b.type = "button"; b.addEventListener("click", openMyKey); document.getElementById("signout-place").prepend(b); }
     const words = stayWords(me); if (words) { out.title = words; document.getElementById("nofloor-out").title = words; } }
   if (opened) { await read(); if (project) { listedQuietly = true; startAgain().then(() => { listedQuietly = false; }); } askRepositories(); return; }
   askRepositories();
@@ -4427,7 +4433,87 @@ startLoading();
 // It reads when it opens, when you press "Read again", after you decide something, and by itself every five minutes
 // while its tab is in front ("reading again by itself", above). One reading of a busy project is several hundred
 // requests of your hourly GitHub allowance, most of them "not modified" and free; never more than one in five minutes.
+/* ── people's own AI keys ─── */
+// PEOPLE'S OWN AI KEYS (0.160.31): this project's, its organisation's, the person's own. The nearest wins. The page is only ever told a
+// key's kind, its last four characters, who put it there and when: what is pasted here is sent once and let go.
+let projectKeys = null, orgKeys = null, orgKeysOf = null;
+const KEY_KIND = {anthropic: "Anthropic"}, KEY_LEVEL = {project: "This project", organisation: "Organisation", person: "You"};
+const KEY_BAD = {project: "This project's AI key", organisation: "The organisation's AI key", person: "Your AI key"};
+const keyName = k => (Object.hasOwn(KEY_KIND, k.kind) ? KEY_KIND[k.kind] : "AI key") + " · …" + k.last4;
+const keyWhy = k => k.stopped.why === "credit" ? "has no credit left, or is over its limit" : "has stopped working";
+const ownKeys = o => !!o && !!myLogin() && same(o, myLogin());
+async function askKeys(again) {
+  if (!keysHere()) return;
+  const p = project, o = orgNow(), jobs = [];
+  if (p && canWrite() && (again || !projectKeys || projectKeys.of !== p)) jobs.push(api("projects/" + p + "/keys").then(r => { if (p === project) projectKeys = {...r, of: p}; }, e => { projectKeys = {here: false, why: String(e.message || e), of: p}; }));
+  if (o && (again || orgKeysOf !== o)) { orgKeysOf = o; jobs.push(api("keys?of=" + encodeURIComponent(o)).then(r => { if (o === orgKeysOf) orgKeys = r; }, () => { if (o === orgKeysOf) orgKeys = null; })); }
+  if (!jobs.length) return;
+  await Promise.all(jobs); keyBanner();
+  if (!typingKey()) { if (section === "settings" || section === "home") drawSection(); else listSections(); }
+}
+const typingKey = () => [...document.querySelectorAll("#panel .s-key input")].some(i => i.value);
+// One line over the page while the nearest key here does not work, to those who may write here.
+function keyBanner() {
+  if (!keysHere()) return;
+  const box = document.getElementById("key-bad"), wide = orgWide(section), mine = projectKeys && projectKeys.of === project ? projectKeys : null;
+  const level = wide ? (orgKeys && orgKeys.key && orgKeys.key.stopped ? orgKeys.level : null) : mine && mine.here ? mine.stopped : null, k = wide ? orgKeys && orgKeys.key : level && mine.keys[level];
+  if (!level || !Object.hasOwn(KEY_BAD, level)) { box.replaceChildren(); box.hidden = true; return; }
+  const go = el("a", null, "Keys"); go.href = address(wide ? "home" : "settings"); go.addEventListener("click", e => { e.preventDefault(); goSection(wide ? "home" : "settings"); });
+  box.replaceChildren(icon("warn", "Warning"), " " + KEY_BAD[level] + " " + keyWhy(k) + ". ", go); box.hidden = false;
+}
+// One key: what it is and who set it, or the field to paste one. `save(body)` sends, where this person may.
+function keyRow(name, k, save, state_) {
+  const row = el("div", "s-key"), said = el("p", "warn"), acts = el("div", "acts"); said.hidden = true; said.setAttribute("role", "status");
+  const doing = (b, body) => async () => { b.disabled = true; said.hidden = true; try { await save(body()); } catch (e) { said.textContent = String(e.message || e); said.hidden = false; b.disabled = false; } };
+  const field = () => {
+    const i = el("input"), b = smallButton("Save", true, () => go()), go = doing(b, () => { const key = i.value.trim(); i.value = ""; return {key}; });
+    i.type = "password"; i.placeholder = "Paste an Anthropic API key"; i.autocomplete = "off"; i.spellcheck = false; i.setAttribute("aria-label", "API key: " + name);
+    i.addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); go(); } });
+    acts.replaceChildren(i, b); return i;
+  };
+  const at = k && Number.isInteger(k.at) ? (Date.now() / 1000 - k.at) : null;
+  const words = add(el("div", "what"), name ? el("b", null, name) : null, k ? add(el("span"), icon("key"), " " + keyName(k)) : el("span", "note", "No key"), state_ || null,
+    k && k.by ? el("small", "note", "Set by @" + k.by + (at == null ? "" : at < 90 ? ", just now" : ", " + agoWords(at) + " ago")) : null);
+  add(row, words, acts);
+  if (k && k.stopped) { const s = k.stopped; row.append(add(el("p", "warn stop"), icon("warn", "Warning"), " This key " + keyWhy(k) + "." + (s.status ? " (" + s.status + ")" : ""), s.words ? el("q", null, s.words) : null)); }
+  if (save && k) {
+    const gone = smallButton("Remove", false, async () => { if (gone.dataset.sure !== "yes") { gone.dataset.sure = "yes"; gone.textContent = "Yes, remove it"; return; } await doing(gone, () => ({remove: true}))(); });
+    acts.append(smallButton("Replace", !!k.stopped, () => field().focus()), gone);
+  } else if (save) field();
+  return add(row, said);
+}
+const keyWait = () => add(el("div", "s-key"), add(el("div", "what"), el("span", "sk sk-label")));
+function projectKeysCard() {
+  if (!keysHere() || !canWrite()) return null;
+  const box = card("AI key"), got = projectKeys && projectKeys.of === project ? projectKeys : null; box.id = "keys";
+  if (!got) { box.setAttribute("aria-busy", "true"); return add(box, keyWait()); }
+  if (got.given) return add(box, keyRow("", got.given, null), el("p", "note", "Set by whoever runs this floor."));
+  if (!got.here) return got.why ? add(box, el("p", "warn", got.why)) : null;
+  const state_ = level => level === got.in_use ? add(el("span", "pill go"), icon("check"), " In use") : null, to = {organisation: ownerOf(project)};
+  for (const level of ["project", "organisation", "person"]) {
+    if (!Object.hasOwn(got.keys, level)) continue;
+    const save = level === "project" && got.may ? async body => { const r = await send("projects/" + project + "/keys", body); projectKeys = {...r, of: project}; keyBanner(); drawSection(); } : null;
+    const row = keyRow(KEY_LEVEL[level], got.keys[level], save, state_(level)), acts = row.querySelector(".acts");
+    if (level === "organisation" && orgKeys && orgKeys.may && orgKeysOf === to.organisation) acts.append(smallButton("Change", false, () => goSection("home")));
+    if (level === "person") acts.append(smallButton(got.keys.person ? "Change" : "Add", false, openMyKey));
+    box.append(row);
+  }
+  return box;
+}
+function orgKeyCard(o) {
+  if (!keysHere() || orgKeysOf !== o || !orgKeys || !orgKeys.here || !orgKeys.may) return null;
+  const own = orgKeys.level === "person", save = async body => { orgKeys = await send("keys", own ? body : {...body, of: o}); await askKeys(true); };
+  return add(card(own ? "Your AI key" : "AI key"), keyRow("", orgKeys.key, save), el("p", "note", own ? "Used where a project and its organisation have none." : "For every project here without its own."));
+}
+async function openMyKey() {
+  const d = document.getElementById("agents"), title = el("h2", null, "Your AI key"), body = el("div"), close = el("button", null, "Close"), said = el("p", "said"); title.id = "agents-title";
+  pressed(close, async () => { d.close(); d.replaceChildren(); }, said);
+  const draw = got => body.replaceChildren(got.given ? el("p", null, "Whoever runs this floor has set one for everybody.") : got.here ? keyRow("", got.key, async b => { draw(await send("keys", b)); askKeys(true); }) : el("p", null, "Keys are not kept here."));
+  body.append(keyWait()); d.replaceChildren(title, el("p", "soft", "Used where a project and its organisation have none."), body, said, close); if (!d.open) d.showModal();
+  try { draw(await api("keys")); } catch (e) { body.replaceChildren(); said.textContent = String(e.message || e); }
+}
 /* ── the sections ───────────────────────────────────────────────────────────── */
+const keysHere = () => !!me && !!me.ai_keys;      // people may keep AI keys of their own on this floor (above)
 // Each section shows what the floor already reads, laid out for its own job (the approved picture). Nothing here asks
 // GitHub anything the floor did not already ask: Requests asks for the person's own requests and Numbers and cost for
 // the cost report, each when it is opened, as the old Request and Cost buttons did. Every button that decides is the
@@ -4436,7 +4522,8 @@ const MERGE_SAID = {"nothing": ["Nothing", "A person merges every change."],
   "ordinary": ["Ordinary changes", "Risky changes wait for a person."],
   "everything": ["Everything that passes", "High-risk changes still need a person's review."]};
 // (0.150.0) An icon where one says it: drawn here, with its name for a screen reader and on hover; without a name it is decoration.
-const ICONS = {lock: "M4 7h8v6H4z M5.5 7V5a2.5 2.5 0 0 1 5 0v2", again: "M13 8a5 5 0 1 1-1.5-3.6 M13 2v3h-3", plus: "M8 3v10 M3 8h10", check: "M3 8.5l3.5 3.5L13 4.5"};
+const ICONS = {lock: "M4 7h8v6H4z M5.5 7V5a2.5 2.5 0 0 1 5 0v2", again: "M13 8a5 5 0 1 1-1.5-3.6 M13 2v3h-3", plus: "M8 3v10 M3 8h10", check: "M3 8.5l3.5 3.5L13 4.5",
+  key: "M10.5 2.5a3.25 3.25 0 1 0 0 6.5 3.25 3.25 0 0 0 0-6.5z M8.2 8.1L3 13.3 M4.8 11.5l1.8 1.8", warn: "M8 2.5l6 11H2z M8 6.5v3.2 M8 11.6v.1"};
 function icon(name, label) {
   const s = S("svg", {class: "ico", viewBox: "0 0 16 16", ...(label ? {role: "img", "aria-label": label} : {"aria-hidden": "true"})});
   return add(s, label ? S("title", {}, label) : null, S("path", {d: ICONS[name]}));
@@ -4612,6 +4699,7 @@ function sectionSettings() {
   const merging = card("What may merge by itself");
   for (const [id, [title, words]] of Object.entries(MERGE_SAID)) merging.append(add(el("div", "s-opt" + (shape.merge_by_itself === id ? " on" : "")), shape.merge_by_itself === id ? icon("check", "This project") : el("span", "ico"), add(el("div"), el("b", null, title), el("div", "note", words))));
   put(merging);
+  if (keysHere()) put(projectKeysCard());
   const b = shape.builder, builder = card("The builder"), set = rows => rows.filter(r => r[1]);      // what is not set is left out
   if (shape.hoppers_error) builder.append(el("p", "warn", "The hoppers in factory.yml cannot be used: " + short(shape.hoppers_error, 150)));
   if (!b) builder.append(el("p", "note", "No builder."));
@@ -4685,6 +4773,7 @@ function sectionHome() {
   list("Not checked", rest, x => plain(x, x.factory === "unchecked" ? open(x) : null), rest.some(x => x.factory === "not_listed") ? setupGuide() : null);
   if (!all.length && !(away && more && more.href)) put(add(card(null), el("p", "note", "No repositories here.")));
   if (repos && !away) adding();
+  if (keysHere()) put(orgKeyCard(o));
 }
 // "Add factory" for one repository: a link to the account service, which sets it up at once and comes back to its floor here;
 // null where this floor cannot (no account service, or a floor run for a fixed list, which would not show it).
@@ -4765,6 +4854,7 @@ function listSections() {
   const heading = words => { const h = el("li", "group", words); h.setAttribute("role", "presentation"); return h; };
   list.replaceChildren(...shown.flatMap(s => { const a = el("a", null, s.id === "setup" && !everything().some(x => x.id === bare && x.factory === "none") ? "Not checked" : s.label), n = count(s.id); a.href = address(s.id); if (s.id === section) a.setAttribute("aria-current", "page");
     if (n) { const b = el("span", "n", String(n)); b.setAttribute("aria-label", plural(n, "thing", "things") + " waiting"); a.append(b); }
+    if (keysHere() && (s.id === "settings" ? projectKeys && projectKeys.of === project && projectKeys.stopped : s.id === "home" && orgKeysOf === o && orgKeys && orgKeys.key && orgKeys.key.stopped)) a.append(icon("warn", "An AI key has stopped working"));
     a.addEventListener("click", e => { e.preventDefault(); goSection(s.id); }); const li = add(el("li"), a);
     return s.id === "home" ? [heading(o), li] : s.id === "floor" || s.id === "setup" ? [heading((bare || project).split("/")[1]), li] : [li]; }));
 }
@@ -4788,6 +4878,7 @@ function showSection(s) {
   drawProjectPicker();      // (v0.142.1) both pickers say where you are, and the phone's top bar: another organisation chosen, or come back to by an address
   closeAll(); drawSection();
   if (section === "people") askRole();
+  if (keysHere()) { keyBanner(); askKeys(); }
   window.scrollTo(0, 0);
 }
 // A new reading: the menu's numbers and the section in front, drawn again from it, leaving any window open over it.
@@ -4795,6 +4886,7 @@ function showSection(s) {
 function freshSection() {
   drawProjectPicker();
   if (drawnSection !== project + "/" + section) return showSection(section);
+  if (keysHere() && typingKey()) { listSections(); return; }      // (a key being pasted is not wiped)
   if (section === "home") { drawSection(); return; }
   if (section === "requests" || section === "numbers") { listSections(); return; }
   drawSection();

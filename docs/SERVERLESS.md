@@ -1297,6 +1297,17 @@ It then gives the floor's role the leave to read the marks (the policy `read-rol
 
 **Turning it off:** `update shop --roles off`. The setting goes first, then the policy. `list` shows which floors ask. A floor that asks does not go back to a version before 0.151.0 until it is off.
 
+## People's own AI keys
+
+From 0.160.31, and off unless `FACTORY_AI_KEYS` is set. People put in [AI keys of their own](REQUESTS.md#ai-keys); the floor keeps them in its table, locked by a KMS key made for this alone.
+
+1. Make the key, once, by hand: symmetric, for encrypting and decrypting, in the floor's region, with the policy KMS gives it. Give it an alias, such as `alias/factory-ai-keys`. This tool makes none. Do not use the key the sign-ins are locked with: it is refused.
+2. `python3 hosting/aws_serverless.py update shop --ai-keys alias/factory-ai-keys`
+
+It looks the key over, gives the floor's role leave to lock and unlock with that key for this floor's address alone (the policy `lock-ai-keys`), then sets `FACTORY_AI_KEYS` to the key's ARN.
+
+**Turning it off:** `update shop --ai-keys off`. What was kept stays in the table, locked, until it is turned on again.
+
 ## What comes next
 
 1. **Two floors sharing one key, on AWS itself**, with the list above in hand: that each role is held to its own address, and what KMS answers when it is not.

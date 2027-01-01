@@ -232,13 +232,13 @@ class Refusals:
         self.shut = None
 
 
-def key(named: str, environ=os.environ) -> Key:
-    """`--keep-sign-ins KEY`: a KMS key's id, alias or whole name (ARN). The region is the one its whole name says,
+def key(named: str, environ=os.environ, option: str = "--keep-sign-ins") -> Key:
+    """`--keep-sign-ins KEY` (or `option`): a KMS key's id, alias or whole name (ARN). The region is the one its whole name says,
     or AWS_REGION's, the container's own. ValueError, with words safe to show, when it cannot be used."""
     found = KEY.fullmatch(named or "")
     if not found:
-        raise ValueError("--keep-sign-ins takes an AWS KMS key: its id, an alias (alias/NAME), or the whole name (ARN) of either.")
+        raise ValueError(f"{option} takes an AWS KMS key: its id, an alias (alias/NAME), or the whole name (ARN) of either.")
     region = found.group("region") or environ.get("AWS_REGION") or environ.get("AWS_DEFAULT_REGION") or ""
     if not keep.REGION.fullmatch(region):
-        raise ValueError("--keep-sign-ins needs AWS_REGION to say which region the KMS key is in (or give the key's whole name, which says).")
+        raise ValueError(f"{option} needs AWS_REGION to say which region the KMS key is in (or give the key's whole name, which says).")
     return Key(named, region)

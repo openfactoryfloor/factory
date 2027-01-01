@@ -63,7 +63,7 @@ from . import __version__, config, cost, decide, describe, hoppers, keep, kept, 
 from . import history as kept_history
 
 PROJECT = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9_.-]{0,99}/[A-Za-z0-9_-][A-Za-z0-9_.-]{0,99}")
-ROUTE = re.compile(r"/api/v1/projects/(?P<project>[^/]+/[^/]+)/(?P<what>open|describe|state|history|access|cost|my-requests|version)")
+ROUTE = re.compile(r"/api/v1/projects/(?P<project>[^/]+/[^/]+)/(?P<what>open|describe|state|history|access|cost|my-requests|version|keys)")
 PAGE = pathlib.Path(__file__).with_name("app_page.html")
 # The fonts the page's Transit drawing is set in, shipped with the app (factory/fonts, each beside its licence) and
 # served by it at /fonts/NAME: these names and no others, so that no other file can ever be asked for this way. The
@@ -111,9 +111,10 @@ COST_WAIT = 20                   # how long an ask waits for a report being work
 LOOK = "look"                    # what anybody may do
 ASKED_SECONDS = 900              # how long the same thing is not asked of GitHub a second time from here
 WRITE_OFF = "Write access is switched off for this project on this floor."      # (0.160.29) said wherever the floor, not GitHub, keeps a project read only
+NO_KEYS = "AI keys are not kept on this floor."
 DECIDE = "decide"                # merge what has passed, release what is held, give a go-ahead: only when the app was started to allow it,
                                  # and only for someone GitHub lets write to the project (decide.py)
-ACT = re.compile(r"/api/v1/projects/(?P<project>[^/]+/[^/]+)/(?P<what>release|go-ahead|merge|send-back|bin|unbin)")
+ACT = re.compile(r"/api/v1/projects/(?P<project>[^/]+/[^/]+)/(?P<what>release|go-ahead|merge|send-back|bin|unbin|keys)")
 BODY_SECONDS = 30                # time a keyed caller of the request door has to send its body
 REQUESTS = re.compile(r"/api/v1/projects/(?P<project>[^/]+/[^/]+)/requests/?")      # the request door (intake.py), with --intake
 JOB = re.compile(r"/api/v1/projects/(?P<project>[^/]+/[^/]+)/requests/(?P<number>[1-9][0-9]{0,8})(?P<cancel>/cancel)?/?")    # a request it filed
@@ -1401,6 +1402,63 @@ class Projects:
             raise decide.Refused("GitHub could not be read just now. Try again in a moment.") from e
         return page, gh, cfg, me, talks, value
 
+    # ── people's own AI keys (ai_keys.py), with this person's own access ───────────────────────────────────────
+    ai_keys = None                   # ai_keys.Keys, ai_keys.Given (the one key whoever runs this floor gave it), or None: no keys here
+
+    def _for_keys(self, project: str) -> tuple:
+        """(what GitHub says of the project now, who is asking): only for somebody it lets write to the project."""
+        if project not in self.hubs:
+            raise NotFound(project)
+        me, said = self.login() or {}, None
+        try:
+            said = self.hubs[project].get("")
+        except (urllib.error.URLError, OSError, ValueError) as e:
+            raise CannotAnswer("GitHub could not be read just now. Try again in a moment.") from e
+        rights = said.get("permissions") if isinstance(said, dict) and isinstance(said.get("permissions"), dict) else {}
+        if type(me.get("id")) is not int or not isinstance(me.get("login"), str):
+            raise CannotAnswer("Who you are on GitHub could not be told just now. Try again in a moment.")
+        return said, me, rights
+
+    def keys(self, project: str) -> dict:
+        """The AI keys this project could use, the nearest first, and which is in use: {"here": kept on this floor (or the server's one,
+        "given"), "keys": {level: ai_keys.shown}, "in_use": level or None, "stopped": the level of a nearer one that stopped working or
+        None, "may": may this person set the project's}. Only for somebody who may write to the project: nothing, for anybody else."""
+        if project not in self.hubs:
+            raise NotFound(project)
+        if self.ai_keys is None or not self._decides():
+            return {"here": False}
+        said, me, rights = self._for_keys(project)
+        if not any(rights.get(k) is True for k in ("admin", "maintain", "push")):
+            return {"here": False}
+        if self.ai_keys.given:
+            return {"here": False, "given": self.ai_keys.given}
+        from . import ai_keys
+        owner, found = said.get("owner") if isinstance(said.get("owner"), dict) else {}, {}
+        try:
+            for level, number in (("project", said.get("id")), ("organisation", owner.get("id") if owner.get("type") == "Organization" else None), ("person", me["id"])):
+                if number is not None:
+                    found[level] = self.ai_keys.look(level, number)
+        except ai_keys.KeyRefused as e:
+            raise CannotAnswer(str(e)) from None
+        there = [level for level in ai_keys.LEVELS if found.get(level)]
+        in_use = next((level for level in there if not found[level]["stopped"]), None)
+        return {"here": True, "keys": found, "in_use": in_use, "stopped": there[0] if there and there[0] != in_use else None,
+                "may": rights.get("admin") is True and said.get("archived") is not True}
+
+    def set_key(self, project: str, asked: dict) -> dict:
+        """Put this project's AI key in place, or take it away: only an admin of the project, as GitHub says now."""
+        if project not in self.hubs:
+            raise NotFound(project)
+        if self.ai_keys is None or self.ai_keys.given:
+            raise decide.Refused(NO_KEYS)
+        if not self._decides():
+            raise decide.Refused(WRITE_OFF)
+        said, me, rights = self._for_keys(project)
+        if rights.get("admin") is not True or type(said.get("id")) is not int:
+            raise decide.Refused("Only an admin of this project can change its AI key.")
+        change_key(self.ai_keys, "project", said["id"], asked, me)
+        return self.keys(project)
+
     PICTURES_AT_ONCE = threading.BoundedSemaphore(2)      # picture fetches at once, for the whole of this copy of the floor
     PICTURES_KEPT_SECONDS = 120                              # a fetched answer is held this long, by run and artifact
     PICTURES_KEPT_MOST = 4                                   # and no more than this many are held
@@ -1622,6 +1680,27 @@ class Projects:
         return {**self.histories[project].answer(report), "reading": bool(report.get("reading"))}
 
 
+def change_key(keys, level: str, owner: int, asked: dict, me: dict) -> None:
+    """Put an AI key in place ({"key"}), or take it away ({"remove": true}). Who may has been asked already."""
+    from . import ai_keys
+    try:
+        if asked.get("remove") is True and "key" not in asked:
+            keys.remove(level, owner)
+        else:
+            keys.put(level, owner, asked.get("key"), me)
+    except ai_keys.KeyRefused as e:
+        raise decide.Refused(str(e)) from None
+
+
+def membership(token: str, login: str, opener) -> dict:
+    """What GitHub says now of this person's own place in an organisation (GET /user/memberships/orgs/ORG)."""
+    req = urllib.request.Request(f"{review_gate.API}/user/memberships/orgs/{urllib.parse.quote(login, safe='')}",
+                                 headers={"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "factory"})
+    with opener(req, timeout=20) as came:
+        said = json.loads(came.read(1024 * 1024))
+    return said if isinstance(said, dict) else {}
+
+
 class Renewing:
     """How one signed-in person's readings reach GitHub: the ordinary way, and when GitHub answers that the token
     is no longer good (401), once more with a renewed one. `person.renewer(the token that was refused)` gives the
@@ -1707,6 +1786,7 @@ class Floors:
         # `listing_numbers`: each account's GitHub number, from the listing's own answer. `roles_held`: {number: (when, the
         # answer)}, this session's alone and in this memory alone, so gone with it at sign-out.
         self.roles, self.listing_numbers, self.roles_held, self.roles_lock = None, {}, {}, threading.Lock()
+        self.ai_keys = None                              # people's own AI keys (ai_keys.py), handed over by SignIns
         # What this server serves (served.Fixed: the projects given at start), handed over by SignIns. Floors made
         # without it (a maker of the caller's own, as in the tests) serve exactly the floors they were given.
         self._serving, self._given = serving, None
@@ -2250,6 +2330,55 @@ class Floors:
                 held = self.roles_held[number] = (self.clock(), found)
         return {"account": name, "role": held[1]}
 
+    def _key_owner(self, login: str | None) -> tuple:
+        """(level, number, who is asking, may they) for an organisation's AI key, or with no name (or their own) the person's. Whether they run
+        the organisation is asked of GitHub now, with their own access, every time."""
+        me = self.login() or {}
+        if type(me.get("id")) is not int or not isinstance(me.get("login"), str):
+            raise CannotAnswer("Who you are on GitHub could not be told just now. Try again in a moment.")
+        if not login or login.lower() == me["login"].lower():
+            return "person", me["id"], me, True
+        if not hoppers.LOGIN.fullmatch(login):
+            raise NotFound(login)
+        try:
+            said = membership(self.token, login, self.way())
+        except urllib.error.HTTPError as e:
+            if e.code in (403, 404):                     # not theirs, or an organisation the floor's GitHub App is not on
+                return "organisation", None, me, False
+            raise CannotAnswer("GitHub could not be read just now. Try again in a moment.") from e
+        except (urllib.error.URLError, OSError, ValueError) as e:
+            raise CannotAnswer("GitHub could not be read just now. Try again in a moment.") from e
+        of = said.get("organization") if isinstance(said, dict) and isinstance(said.get("organization"), dict) else {}
+        runs = said.get("state") == "active" and said.get("role") == "admin" and str(of.get("login") or "").lower() == login.lower() and type(of.get("id")) is int if of else False
+        return "organisation", of.get("id") if runs else None, me, runs
+
+    def keys(self, login: str | None = None) -> dict:
+        """An organisation's AI key, for somebody who runs it; or the person's own: {"here", "level", "key": ai_keys.shown or None, "may"}."""
+        if self.ai_keys is None or not self.deciding:
+            return {"here": False}
+        if self.ai_keys.given:
+            return {"here": False, "given": True}
+        from . import ai_keys
+        level, number, _, may = self._key_owner(login)
+        try:
+            return {"here": True, "level": level, "may": may, "key": self.ai_keys.look(level, number) if may else None}
+        except ai_keys.KeyRefused as e:
+            raise CannotAnswer(str(e)) from None
+
+    def set_key(self, asked: dict) -> dict:
+        if self.ai_keys is None or self.ai_keys.given:
+            raise decide.Refused(NO_KEYS)
+        if not self.deciding:
+            raise decide.Refused(WRITE_OFF)
+        of = asked.get("of")
+        if of is not None and not isinstance(of, str):
+            raise decide.Refused("Whose key is not known.")
+        level, number, me, may = self._key_owner(of)
+        if not may:
+            raise decide.Refused("Only an owner of this organisation can change its AI key.")
+        change_key(self.ai_keys, level, number, asked, me)
+        return self.keys(of)
+
     def _none_here(self) -> None:
         """(Listed.) A definite answer that nothing here is open to this person: the session is ended (`closer`), and
         NotServed says so, in words that do not say GitHub took their access away: the cause may as well be that
@@ -2536,7 +2665,7 @@ def answer(projects: Projects, path: str, headers, guide: str = SETUP_GUIDE, off
     if path == "/api/v1/me":
         me = (projects.login() or {}) if asker["where"] == "local" else {}      # on your own machine, you are whoever the GitHub access is
         return 200, {**asker, "login": asker["login"] or me.get("login"), "name": me.get("name"), "factory_version": __version__,
-                     "read_only": not getattr(projects, "deciding", False)}
+                     "read_only": not getattr(projects, "deciding", False), **({"ai_keys": True} if getattr(projects, "ai_keys", None) is not None else {})}
     if path == "/api/v1/repositories":
         # (0.144.0) What this person can reach where the floor's GitHub App is installed, set up here or not: only on
         # a floor that signs people in (Floors.available). Anywhere else there is no such thing here.
@@ -2561,6 +2690,15 @@ def answer(projects: Projects, path: str, headers, guide: str = SETUP_GUIDE, off
             return 404, {"error": "There is nothing at that address."}
         except SignedOut as e:
             return 401, {"error": str(e), "sign_in": True, "ended": e.ended}
+        except CannotAnswer as e:
+            return 503, {"error": str(e)}
+    if path == "/api/v1/keys":
+        # An organisation's AI key (`of`), or the person's own (ai_keys.py): never the key itself.
+        of = urllib.parse.parse_qs(query or "").get("of") or [None]
+        try:
+            return 200, projects.keys(of[0]) if isinstance(projects, Floors) else {"here": False, **({"given": True} if getattr(projects, "ai_keys", None) else {})}
+        except NotFound:
+            return 404, {"error": "There is nothing at that address."}
         except CannotAnswer as e:
             return 503, {"error": str(e)}
     if path == "/api/v1/projects":
@@ -2646,8 +2784,9 @@ def act(projects: Projects, path: str, headers, body: bytes) -> tuple[int, dict]
     asker = who(headers)
     if LOOK not in asker["may"]:
         return 403, {"error": "You may not do this."}
+    own = path.rstrip("/") == "/api/v1/keys"             # an organisation's AI key, or the person's own (Floors.set_key)
     route = ACT.fullmatch(path.rstrip("/"))
-    if not route or not PROJECT.fullmatch(route["project"]):
+    if not own and (not route or not PROJECT.fullmatch(route["project"])):
         return 404, {"error": "There is nothing at that address."}
     try:
         asked = json.loads(body.decode("utf-8")) if body else {}
@@ -2655,10 +2794,16 @@ def act(projects: Projects, path: str, headers, body: bytes) -> tuple[int, dict]
             raise ValueError
     except (ValueError, UnicodeDecodeError):
         return 400, {"error": "The request could not be read."}
-    name = route["project"]
     try:
+        if own:
+            if not isinstance(projects, Floors):
+                raise decide.Refused(NO_KEYS)
+            return 200, projects.set_key(asked)
+        name = route["project"]
         if isinstance(projects, Floors):
             projects, name = projects.opened(name)
+        if route["what"] == "keys":
+            return 200, projects.set_key(name, asked)
         return 200, projects.act(name, route["what"], asked)
     except NotFound:
         return 404, {"error": "This server does not answer for that project."}
@@ -2788,6 +2933,7 @@ class SignIns:
         # signs people in. Never the door's: on the fixed list `reaching` stays None and the door is as it was.
         self.listing = listing
         self.roles = None                                # (factory.roles' Roles, on a floor given FACTORY_ROLES: `build`)
+        self.ai_keys = None                              # (people's own AI keys, ai_keys.py: `build`)
         if self.listed:
             if type(serving) is not served.Listed or reaching is None or standing is not None or (project if isinstance(project, str) else list(project)):
                 raise ValueError("A listed floor is given its list (served.Listed) and the way to ask GitHub what a person can reach, and no projects, and asks the door itself.")
@@ -2840,8 +2986,12 @@ class SignIns:
             the person holds then, behind the project's Room."""
             mine = self.floors_for(token, door=bool(let_in), deciding=deciding)
             hub = lambda name, tok: kept.KeptHub(name, tok, kept.Store(), opener=Renewing(kept.Keepalive(), mine))      # noqa: E731
-            mine.maker = lambda name: Projects({name: mine.token}, deciding=deciding, whoami=mine.whoami, hub=hub, histories=lambda name: kept_history.History(), room=self.rooms.get(name),
-                                               **self.entry_for(name))
+            def make(name):
+                floor = Projects({name: mine.token}, deciding=deciding, whoami=mine.whoami, hub=hub, histories=lambda name: kept_history.History(), room=self.rooms.get(name),
+                                 **self.entry_for(name))
+                floor.ai_keys = self.ai_keys
+                return floor
+            mine.maker = make
             return self.up_front(mine)
         self.make = make or person
         # One click: only for a server at an https address of its own, given the app's secret. The secret is held
@@ -2883,6 +3033,7 @@ class SignIns:
         mine.reaching = self.reaching
         mine.listing_reach = self.listing                # (for the repositories listing alone)
         mine.roles = self.roles
+        mine.ai_keys = self.ai_keys
         return mine
 
     def entry_for(self, name: str) -> dict:
@@ -4097,6 +4248,9 @@ def build(argv: list[str] | None = None, sharing: dict | None = None, proxied: b
     parser.add_argument("--keep-sign-ins", metavar="KEY", default=os.environ.get("FACTORY_SESSIONS_KEY", ""), help="with --hosted and --keep: keep people signed in across a "
                         "restart. KEY is an AWS KMS key (its id, an alias, or its ARN). Each session's refresh token is then kept in the kept place, locked by that key; "
                         "no access token is. Without it nothing of a sign-in is kept, and a restart signs everybody out (docs/HOSTING.md)")
+    parser.add_argument("--ai-keys", metavar="KEY", default=os.environ.get("FACTORY_AI_KEYS", ""), help="with --store: an AWS KMS key (its id, alias or ARN) that locks the AI keys "
+                        "people put in here, each project's, organisation's or person's own (docs/REQUESTS.md, \"AI keys\"). Off unless given. Without AWS, give the one key this floor is to "
+                        "use as FACTORY_AI_KEY, or in the file FACTORY_AI_KEY_FILE names. Or FACTORY_AI_KEYS")
     parser.add_argument("--store", metavar="WHERE", default=os.environ.get("FACTORY_STORE", ""), help="with --hosted, --keep s3://… and --keep-sign-ins: dynamodb://TABLE, a DynamoDB "
                         "table that several copies of this server share, so that they behave as one. Sessions are then kept in the table, every token in it locked by the "
                         "KMS key; without it everything is as it always was, in this one copy's memory (docs/SERVERLESS.md)")
@@ -4303,6 +4457,20 @@ def build(argv: list[str] | None = None, sharing: dict | None = None, proxied: b
     if os.environ.get("FACTORY_READER") and copies is not None and told is not None:      # (without both there is nowhere to read from, or no switch: as if it were not given)
         from . import wake                               # noqa: PLC0415  loaded only by a server given one's name
         copies.wake = wake.made(os.environ, told.store, lambda text: print(text, file=sys.stderr, flush=True))
+    # People's own AI keys (ai_keys.py): kept in the floor's table, locked by a KMS key of their own; or, on a floor without AWS, the one
+    # key it was given. Loaded only by a server given either.
+    people_keys = None
+    if args.ai_keys or os.environ.get("FACTORY_AI_KEY") or os.environ.get("FACTORY_AI_KEY_FILE"):
+        from . import ai_keys                            # noqa: PLC0415
+        try:
+            people_keys = ai_keys.given(os.environ)
+            if args.ai_keys and (people_keys is not None or table is None):
+                raise ValueError("--ai-keys (or FACTORY_AI_KEYS) goes with --store, and not with FACTORY_AI_KEY or FACTORY_AI_KEY_FILE: people's keys are kept in that table.")
+            if args.ai_keys:
+                people_keys = ai_keys.Keys(table, kms.key(args.ai_keys, os.environ, "--ai-keys"), "https://" + site.host)
+        except ValueError as e:
+            print(f"{e} Nothing was started.", file=sys.stderr)
+            return 2
     asks_roles = None
     if args.roles:
         if not by_records:
@@ -4474,7 +4642,7 @@ def build(argv: list[str] | None = None, sharing: dict | None = None, proxied: b
             signins = shared.SignIns(args.sign_in, () if by_records else project if len(projects) == 1 else projects, table, locker, "https://" + site.host, deciding=args.decide,
                                      let_in=args.let_in, secret=secret, places=places, serving=serving, say=log_line,
                                      **({"listed": True, "reaching": reaching} if by_records else {}), **({"news": told} if told is not None else {}), **({"copies": copies} if copies is not None else {}), listing=listing, **(sharing or {}))
-            signins.roles = asks_roles
+            signins.roles, signins.ai_keys = asks_roles, people_keys
             if args.agents == "on":
                 from . import agents                     # noqa: PLC0415  loaded only by a floor that lets agents in
                 signins.agents = agents.Agents(signins, "https://" + site.host, guide=args.setup_guide, offers=offers, since=agents_since)
@@ -4482,9 +4650,13 @@ def build(argv: list[str] | None = None, sharing: dict | None = None, proxied: b
         if args.sign_in:
             signins = SignIns(args.sign_in, project if len(projects) == 1 else projects, args.decide, let_in=args.let_in if site.hosted else "", history=history, secret=secret,
                               address="https://" + site.host if site.hosted else "", staying=staying, serving=serving, listing=listing)
+            signins.ai_keys = people_keys
             return handler(None, page, signins, site, **({"door": intake.Door("", hosted=True)} if args.intake else {}), **how), signins
         door = {"door": intake.Door(project, intake.place_for(project, args.keep))} if args.intake else {}      # (made exactly as before without it)
-        return handler(Projects({project: token}, deciding=args.decide, **({"intake": True} if args.intake else {})), page, **door, **guide), None
+        mine = Projects({project: token}, deciding=args.decide, **({"intake": True} if args.intake else {}))
+        if people_keys is not None:
+            mine.ai_keys = people_keys
+        return handler(mine, page, **door, **guide), None
     return Built(args, site, projects, bool(secret), table is not None, make, later, serving=serving, listed=by_records, auto=auto)
 
 

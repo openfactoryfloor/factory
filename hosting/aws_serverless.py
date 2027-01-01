@@ -171,7 +171,7 @@ ASKS = {
 # The function's settings this tool gives, reads and sends back. Of any other it keeps the name alone, never the value.
 SETTINGS = ("FACTORY_HOSTED", "FACTORY_SIGN_IN", "GITHUB_REPOSITORY", "GITHUB_REPOSITORIES", "FACTORY_DECIDE", "FACTORY_LET_IN", "FACTORY_KEEP", floor.KEY_VAR, "FACTORY_STORE", "FACTORY_SIGN_IN_SECRET_FROM", floor.THEME_VAR,
             "FACTORY_SETUP_GUIDE", "FACTORY_PROJECTS", "FACTORY_NOT_SERVED_LINK", "FACTORY_SIGN_IN_AUTO", "FACTORY_BUILDER_COMMITS",
-            "FACTORY_MEASURE_READINGS", "FACTORY_APP_SLUG", "FACTORY_ACCOUNT", "FACTORY_GITHUB_NEWS", "FACTORY_CHECK_OFTEN", "FACTORY_COPY", "FACTORY_ROLES",
+            "FACTORY_MEASURE_READINGS", "FACTORY_APP_SLUG", "FACTORY_ACCOUNT", "FACTORY_GITHUB_NEWS", "FACTORY_CHECK_OFTEN", "FACTORY_COPY", "FACTORY_ROLES", "FACTORY_AI_KEYS",
             "FACTORY_AGENTS", "FACTORY_AGENTS_SINCE", "FACTORY_GITHUB_FEED", "FACTORY_FEED", "FACTORY_FEED_ACCOUNTS", "FACTORY_SIGN_UPS", "FACTORY_READER")       # (FACTORY_SETUP_GUIDE only ever put there by hand: the tool keeps it and sends it back, and never sets it)
 
 # A FLOOR THAT SIGNS PEOPLE IN BY ITSELF (`--sign-in-auto on`: docs/APP.md, "Signing in by itself"). Only with one click
@@ -241,6 +241,9 @@ ROLES, ROLES_SINCE = "FACTORY_ROLES", "0.151.0"
 SERVICE = re.compile(r"[A-Za-z0-9_-]{3,58}")     # what factory/roles.py FUNCTION takes before "-roles" (tests keep the two in step)
 MARKS = "signup|roleson/"                        # how a mark's name begins in the service's table (factory/roles.py SPACE, Roles.ask)
 ROLES_LEAVE = "read-role-marks"                  # as NEWS_LEAVE: `create` does not give it
+# PEOPLE'S OWN AI KEYS (`update NAME --ai-keys KEY|off`, from 0.160.31: docs/SERVERLESS.md, "People's own AI keys"). The floor locks what
+# people paste in with one KMS key that a person made for this alone: never the key its sign-ins are locked with. This tool makes no such key.
+AI_KEYS, AI_KEYS_SINCE, AI_KEYS_LEAVE = "FACTORY_AI_KEYS", "0.160.31", "lock-ai-keys"
 # LETTING PEOPLE'S AGENTS IN (`update NAME --agent-routes`, then `update NAME --agents on|off`: docs/YOUR_AGENTS.md). Agents
 # come by two routes of their own on the floor's API, each with a limit of its own, so that they cannot use up what the
 # whole floor may be asked. `--agent-routes` makes the two and nothing else. THEIR LIMITS ARE GIVEN BY HAND: the ask for
@@ -618,6 +621,32 @@ def feed_receiver(aws: Aws, name: str, feed: Feeding, receiver: dict) -> None:
         aws("lambda", "update-function-configuration", "--function-name", receiver["name"], "--environment", json.dumps({"Variables": env}))
 
 
+def ai_keys_fit(aws: Aws, one: dict, version: str, named, account: str, region: str) -> str | None:
+    """The whole name (ARN) of the key this floor is to lock people's AI keys with (`named`: its alias or ARN; None: none any more). Refused
+    here, before anything is changed. It only asks."""
+    name = one["name"]
+    if one["role"] != role_name(name) or role_there(aws, name, account) is None:
+        raise Stop(f"{name} does not run with the role this tool makes ({role_name(name)}). Nothing was changed.")
+    if named is None:
+        return None
+    if not one["address"]:
+        raise Stop(f"{name} has no address yet: it was stopped part-way through being made. Nothing was changed: finish it with `create` and the same words first.")
+    if version_of(version) is None or version_of(version) < version_of(AI_KEYS_SINCE):
+        raise Stop(f"{name} would run version {version}, which keeps no AI keys: that came with {AI_KEYS_SINCE}. Nothing was changed. Give --version {AI_KEYS_SINCE} or later as well.")
+    meta = (aws("kms", "describe-key", "--key-id", named, missing=("NotFoundException",)) or {}).get("KeyMetadata") or {}
+    whole = floor.KEY_ARN.fullmatch(meta.get("Arn") or "")
+    if not whole or (whole.group(2), whole.group(1)) != (account, region):
+        raise Stop(f"There is no key called {named} in this account and region. Nothing was changed.")
+    if not floor.of_our_kind(meta) or meta.get("KeyState") != "Enabled":
+        raise Stop(f"{named} is not a key for this: it must be symmetric, for locking and unlocking, of your own, in this one region, and switched on. Nothing was changed.")
+    if meta["Arn"] in (one["key"], alias_arn(aws, SHARED_ALIAS), alias_arn(aws, floor.key_alias(name))):
+        raise Stop(f"{named} is the key sign-ins are locked with. People's AI keys have one of their own. Nothing was changed.")
+    why = floor.key_opened(aws, meta["Arn"], account)
+    if why:
+        raise Stop(f"{named} is open to others: {why}. Nothing was changed.")
+    return meta["Arn"]
+
+
 def roles_fits(aws: Aws, one: dict, version: str, service, account: str, region: str) -> None:
     """May this floor ask this account service about roles (`service`: its function's name; None: stop asking)? Refused
     here, before anything is changed. It only asks, and says no setting's value."""
@@ -961,7 +990,7 @@ def function_there(aws: Aws, name: str) -> dict | None:
                    f"This tool does not handle secrets, so nothing was changed. Put the secret in Secrets Manager, take that setting off the function by hand, and give `update {name} --secret NAME`.")
     return {"name": name, "arn": config.get("FunctionArn"), "state": config.get("State") or "Active", "updating": config.get("LastUpdateStatus") or "Successful", "env": env, "others": others,
             "version": uri.rsplit(":", 1)[-1][:-len(SUFFIX)], "image": uri, "address": env.get("FACTORY_HOSTED"), "repos": floor.repos_of(env), "decide": env.get("FACTORY_DECIDE") == "1",
-            "stored": bool(env.get(PROJECTS)), "link": env.get(LINK) or None, "auto": env.get(AUTO) == "on", "measuring": env.get(MEASURE) == "1", "news": bool(env.get(NEWS)), "often": env.get(OFTEN) == "1", "copy": bool(env.get(COPY)), "feed": env.get(FEED) == "shadow", "roles": env.get(ROLES) or None, "agents": env.get(AGENTS) == "on", "slug": env.get(SLUG) or None, "account": env.get(ACCOUNT) or None, "builders": env.get(BUILDERS) or None,      # (any value at all counts as the records' kind: the app takes `store` and refuses to start with any other)
+            "stored": bool(env.get(PROJECTS)), "link": env.get(LINK) or None, "auto": env.get(AUTO) == "on", "measuring": env.get(MEASURE) == "1", "news": bool(env.get(NEWS)), "often": env.get(OFTEN) == "1", "copy": bool(env.get(COPY)), "feed": env.get(FEED) == "shadow", "roles": env.get(ROLES) or None, "ai_keys": env.get(AI_KEYS) or None, "agents": env.get(AGENTS) == "on", "slug": env.get(SLUG) or None, "account": env.get(ACCOUNT) or None, "builders": env.get(BUILDERS) or None,      # (any value at all counts as the records' kind: the app takes `store` and refuses to start with any other)
             "secret": env.get(SECRET_FROM) or None, "key": env.get(floor.KEY_VAR) or None, "theme": env.get(floor.THEME_VAR) or floor.plain_theme(uri.rsplit(":", 1)[-1][:-len(SUFFIX)]), "role": (config.get("Role") or "").rsplit("/", 1)[-1],
             "memory": config.get("MemorySize") or MEMORY, "arch": (config.get("Architectures") or ["x86_64"])[0], "timeout": config.get("Timeout"),
             "copies": (found.get("Concurrency") or {}).get("ReservedConcurrentExecutions")}
@@ -996,7 +1025,7 @@ def role_there(aws: Aws, name: str, account: str) -> dict | None:
         return None
     inline = aws("iam", "list-role-policies", "--role-name", role).get("PolicyNames") or []
     attached = aws("iam", "list-attached-role-policies", "--role-name", role).get("AttachedPolicies") or []
-    if attached or set(inline) - {*LEAVES, NEWS_LEAVE, COPY_LEAVE, FEED_LEAVE, ROLES_LEAVE}:
+    if attached or set(inline) - {*LEAVES, NEWS_LEAVE, COPY_LEAVE, FEED_LEAVE, ROLES_LEAVE, AI_KEYS_LEAVE}:
         raise Stop(f"There is already a role called {role} that allows other things. Nothing was changed: remove it, or choose another name for the floor.")
     said = (found.get("Role") or {}).get("AssumeRolePolicyDocument")
     if isinstance(said, str):                            # IAM itself answers with it packed for a web address; the aws command unpacks it
@@ -1731,7 +1760,7 @@ def at_own_address_last(aws: Aws, name: str, host: str, zone: str, cert: str, fo
 
 
 def update(aws: Aws, names: list[str], everything: bool, version: str | None, decide: bool | None, repos: list[str] | None = None, secret=KEEP, key=KEEP, theme=KEEP,
-           link=KEEP, auto=KEEP, builders=KEEP, measure=KEEP, slug=KEEP, setup_page=KEEP, told=KEEP, often=KEEP, copied=KEEP, roles=KEEP, agents=KEEP, feed=KEEP, reader=KEEP) -> int:
+           link=KEEP, auto=KEEP, builders=KEEP, measure=KEEP, slug=KEEP, setup_page=KEEP, told=KEEP, often=KEEP, copied=KEEP, roles=KEEP, agents=KEEP, feed=KEEP, reader=KEEP, ai_keys=KEEP) -> int:
     """`key`: "shared" or "own", to move the floors named from the key they lock with to the other kind. `theme`:
     the floor's own theme (the one its version has without the setting: the setting taken away). `link`: FACTORY_NOT_SERVED_LINK, on a floor that serves
     the records only (None: taken away); `repos` is refused on one. (`move_projects` is what changes a floor's kind.) `auto`: True or False to
@@ -1744,9 +1773,9 @@ def update(aws: Aws, names: list[str], everything: bool, version: str | None, de
     account service whose function for roles such a floor asks (FACTORY_ROLES), or None to ask none. `agents`: True or
     False for FACTORY_AGENTS, only where its API has the agents' routes with their limits (`agents_fit`). `feed`: a Feeding. `reader`: a Reading. Left out
     (KEEP), the floor keeps what it has, whatever else changes."""
-    if version is None and decide is None and repos is None and secret is KEEP and key is KEEP and theme is KEEP and link is KEEP and auto is KEEP and builders is KEEP and measure is KEEP and slug is KEEP and setup_page is KEEP and told is KEEP and often is KEEP and copied is KEEP and roles is KEEP and agents is KEEP and feed is KEEP and reader is KEEP:
+    if version is None and decide is None and repos is None and secret is KEEP and key is KEEP and theme is KEEP and link is KEEP and auto is KEEP and builders is KEEP and measure is KEEP and slug is KEEP and setup_page is KEEP and told is KEEP and often is KEEP and copied is KEEP and roles is KEEP and agents is KEEP and feed is KEEP and reader is KEEP and ai_keys is KEEP:
         raise Stop("Update what? Give --version, --decide on|off, --repo, --secret, --shared-key, --own-key, --theme, --not-served-link, --sign-in-auto on|off, --builder-commits, "
-                   "--measure-readings on|off, --app-slug, --account, --github-news on|off, --check-often on|off, --stored-copy on|off, --feed off|shadow, --reader, --roles on|off or --agents on|off.")
+                   "--measure-readings on|off, --app-slug, --account, --github-news on|off, --check-often on|off, --stored-copy on|off, --feed off|shadow, --reader, --roles on|off, --ai-keys or --agents on|off.")
     if slug is not KEEP and slug is not None and not slug_fits(slug):
         raise Stop(SLUG_WORDS + " `--no-app-slug` takes it away. Nothing was changed.")
     if setup_page is not KEEP and setup_page is not None and not account_fits(setup_page):
@@ -1767,7 +1796,7 @@ def update(aws: Aws, names: list[str], everything: bool, version: str | None, de
                         ("Signing people in by itself is turned on or off", auto is not KEEP), ("Measuring readings is turned on or off", measure is not KEEP),
                         ("The GitHub App's slug is set or taken away", slug is not KEEP), ("The account service's setup page is set or taken away", setup_page is not KEEP),
                         ("Being told by GitHub is turned on or off", told is not KEEP), ("Checking often is turned on or off", often is not KEEP),
-                        ("The stored copy is turned on or off", copied is not KEEP), ("Asking for roles is turned on or off", roles is not KEEP),
+                        ("The stored copy is turned on or off", copied is not KEEP), ("Asking for roles is turned on or off", roles is not KEEP), ("Keeping AI keys is turned on or off", ai_keys is not KEEP),
                         ("Letting agents in is turned on or off", agents is not KEEP), ("The feed is turned on or off", feed is not KEEP)):
         if given and everything:
             raise Stop(f"{what} for floors you name, never for --all.")
@@ -1778,6 +1807,7 @@ def update(aws: Aws, names: list[str], everything: bool, version: str | None, de
     if reader is not KEEP and (everything or len(chosen) != 1):
         raise Stop("--reader is for one floor: name that floor, and only that one.")
     account, region, copies, feeding = aws.account(), aws.region(), {}, (None, None)
+    ai_with = {}
     for one in chosen:                                   # all looked at before any is touched
         if one["state"] not in ("Active", "Inactive") or one["updating"] != "Successful":
             raise Stop(f"{one['name']} is {one['state'].lower()}, and its last change is {one['updating'].lower()}: nothing was changed. Try again when it is ready.")
@@ -1826,6 +1856,8 @@ def update(aws: Aws, names: list[str], everything: bool, version: str | None, de
         elif one["feed"] and not one["env"].get(FEED_ACCOUNTS) and (version_of(version or one["version"]) or (0,)) >= version_of(FEED_SINCE):
             raise Stop(f"{one['name']} takes the feed and has no list of its accounts: the app would refuse to start from {FEED_SINCE}. Nothing was changed. Give --feed shadow, --receiver and both lists (or --feed off) as well.")
         hears = reader_fits(aws, one, version or one["version"], reader) if reader is not KEEP else None
+        if ai_keys is not KEEP:
+            ai_with[one["name"]] = ai_keys_fit(aws, one, version or one["version"], ai_keys, account, region)
         if roles is not KEEP:
             roles_fits(aws, one, version or one["version"], roles, account, region)
         elif one["roles"] and version and (version_of(version) or (0,)) < version_of(ROLES_SINCE):
@@ -1915,6 +1947,10 @@ def update(aws: Aws, names: list[str], everything: bool, version: str | None, de
                 env.pop(setting, None)
         if reader is not KEEP:
             env = with_reader(env, reader)
+        if ai_keys is None:
+            env.pop(AI_KEYS, None)
+        elif ai_keys is not KEEP:
+            env[AI_KEYS] = ai_with[name]
         if roles is None:
             env.pop(ROLES, None)
         elif roles is not KEEP:
@@ -1946,6 +1982,8 @@ def update(aws: Aws, names: list[str], everything: bool, version: str | None, de
             forget_leave(aws, feeding[0]["role"], name, account, region)
         elif feed is not KEEP:                           # the receiver first: nothing more is kept from here on
             feed_receiver(aws, name, feed, feeding[0])
+        if ai_keys is not KEEP and ai_keys is not None:  # the leave before the setting: this one key, in this floor's own name
+            aws("iam", "put-role-policy", "--role-name", role, "--policy-name", AI_KEYS_LEAVE, "--policy-document", json.dumps(floor.key_leave(ai_with[name], one["address"])))
         if roles is not KEEP and roles is not None:      # the leave before the setting, as above
             aws("iam", "put-role-policy", "--role-name", role, "--policy-name", ROLES_LEAVE, "--policy-document", json.dumps(roles_policy(account, region, roles)))
         if env == one["env"] and not newer:
@@ -1957,6 +1995,8 @@ def update(aws: Aws, names: list[str], everything: bool, version: str | None, de
                 aws("iam", "delete-role-policy", "--role-name", role, "--policy-name", FEED_LEAVE, missing=("NoSuchEntity",))
             if copied is False:
                 aws("iam", "delete-role-policy", "--role-name", role, "--policy-name", COPY_LEAVE, missing=("NoSuchEntity",))
+            if ai_keys is None:
+                aws("iam", "delete-role-policy", "--role-name", role, "--policy-name", AI_KEYS_LEAVE, missing=("NoSuchEntity",))
             if roles is None:
                 aws("iam", "delete-role-policy", "--role-name", role, "--policy-name", ROLES_LEAVE, missing=("NoSuchEntity",))
             if told is False:
@@ -2002,6 +2042,8 @@ def update(aws: Aws, names: list[str], everything: bool, version: str | None, de
             aws("iam", "delete-role-policy", "--role-name", role, "--policy-name", FEED_LEAVE, missing=("NoSuchEntity",))
         if copied is False:                              # only once the floor no longer uses it
             aws("iam", "delete-role-policy", "--role-name", role, "--policy-name", COPY_LEAVE, missing=("NoSuchEntity",))
+        if ai_keys is None:                              # only once the floor no longer uses it
+            aws("iam", "delete-role-policy", "--role-name", role, "--policy-name", AI_KEYS_LEAVE, missing=("NoSuchEntity",))
         if roles is None:                                # only once the floor no longer asks
             aws("iam", "delete-role-policy", "--role-name", role, "--policy-name", ROLES_LEAVE, missing=("NoSuchEntity",))
         if told is False:                                # only once the floor no longer reads it
@@ -2028,6 +2070,7 @@ def update(aws: Aws, names: list[str], everything: bool, version: str | None, de
                                                                           f"to remove it now, aws dynamodb delete-table --table-name {feed_name(name)}. "
                                                                           f"A stored copy written for an account on the list keeps its twelve months until it is next written: a project nobody opens again keeps them"]),
                                           *([] if roles is KEEP else [f"it asks {roles}-roles what role a person holds" if roles else "it asks nobody for roles"]),
+                                          *([] if ai_keys is KEEP else ["people may keep their own AI keys on it" if ai_keys else "it keeps no more AI keys. Those it kept stay in its table, locked"]),
                                           *([] if agents is KEEP else ["people may connect their agents, which look and do nothing else" if agents else "it lets no agent in"]),
                                           *([] if auto is KEEP else ["it signs people in by itself when they arrive with no sign-in" if auto else "it shows the button to sign in, and begins nothing by itself"]),
                                           *trusts,
@@ -2181,7 +2224,7 @@ def show(aws: Aws) -> int:
             else "running" if f["state"] == "Active" else "asleep"
         key = "shared key" if shared and f["key"] == shared else "own key   "
         aws.say(f"{f['name']:<16} {f['version']:<9} {running:<10} {'decides' if f['decide'] else 'looks  '}  {'click' if f['secret'] else 'code '}  {key}  {f['address'] or '(no address yet)'}  ({STORED_WORDS if f['stored'] else floor.shown(f['repos'])})"
-                + ("  signs in by itself" if f["auto"] else "") + ("  measuring readings" if f.get("measuring") else "") + ("  told by GitHub" if f.get("news") else "") + ("  checks often" if f.get("often") else "") + ("  stored copy" if f.get("copy") else "") + ("  feed in shadow" if f.get("feed") else "") + (f"  asks {f['roles']}" if f.get("roles") else "") + ("  lets agents in" if f.get("agents") else "")
+                + ("  signs in by itself" if f["auto"] else "") + ("  measuring readings" if f.get("measuring") else "") + ("  told by GitHub" if f.get("news") else "") + ("  checks often" if f.get("often") else "") + ("  stored copy" if f.get("copy") else "") + ("  AI keys" if f.get("ai_keys") else "") + ("  feed in shadow" if f.get("feed") else "") + (f"  asks {f['roles']}" if f.get("roles") else "") + ("  lets agents in" if f.get("agents") else "")
                 + (f"  app {f['slug']}" if f.get("slug") else "") + (f"  sets up at {f['account']}" if f.get("account") else "") + (f"  trusts {len(f['builders'].split(','))} builder commit{'' if len(f['builders'].split(',')) == 1 else 's'}" if f["builders"] else ""))
     if any(not f["address"] for f in there):
         aws.say("A floor with no address yet was stopped part-way through being made: `create` with the same words carries on.")
@@ -2653,6 +2696,8 @@ def main(argv: list[str] | None = None, aws: Aws | None = None) -> int:
     up.add_argument("--feed-accounts", metavar="N,N", help="with --feed shadow: the GitHub accounts whose repositories they are of, by number. The floor is given this list too: only their projects have a feed, and a stored copy kept twelve months")
     up.add_argument("--roles", choices=("on", "off"), help="for floors named that serve the projects kept as records: `on`, with --service, has the floor ask that account service what role a person "
                     "holds in an organisation (docs/SERVERLESS.md, \"Roles\"). `off` takes it away. Needs version " + ROLES_SINCE + " or later")
+    up.add_argument("--ai-keys", metavar="KEY", help="for floors named: a KMS key you made for this alone, by its alias or ARN, to lock the AI keys people put in with; or `off` "
+                    "(docs/SERVERLESS.md, \"People's own AI keys\"). Needs version " + AI_KEYS_SINCE + " or later")
     up.add_argument("--service", metavar="NAME", help="with --roles on: the account service's own function, in this account and region")
     up.add_argument("--agent-routes", action="store_true", help="for one floor, by itself, and before --agents on: make the two routes agents come by on its API, and print how their limits are given by hand")
     up.add_argument("--agents", choices=("on", "off"), help="for floors named that serve the projects kept as records and sign in with one click: `on` lets people connect their own agents, to look and "
@@ -2717,6 +2762,8 @@ def main(argv: list[str] | None = None, aws: Aws | None = None) -> int:
                 raise Stop(LINK_WORDS + " `--not-served-link none` takes the link away. Nothing was changed.")
             if (args.roles == "on") != (args.service is not None) or args.service is not None and not SERVICE.fullmatch(args.service):
                 raise Stop("--roles on goes with --service NAME, the name of the account service's own function; --roles off goes without it. Nothing was changed.")
+            if args.ai_keys is not None and args.ai_keys != "off" and not (floor.KEY_ARN.fullmatch(args.ai_keys) or re.fullmatch(r"alias/[A-Za-z0-9/_-]{1,250}", args.ai_keys)):
+                raise Stop("--ai-keys takes a KMS key's alias (alias/NAME) or ARN, or off. Nothing was changed.")
             if args.reader is not None and (args.feed is not None or not args.reader):
                 raise Stop("--reader goes with the reader's name, or off, and not with --feed. Nothing was changed.")
             if (args.feed is None) != (args.receiver is None) and args.reader is None or args.receiver is not None and not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", args.receiver):
@@ -2738,7 +2785,8 @@ def main(argv: list[str] | None = None, aws: Aws | None = None) -> int:
                           KEEP if args.stored_copy is None else args.stored_copy == "on", KEEP if args.roles is None else args.service,
                           KEEP if args.agents is None else args.agents == "on",
                           KEEP if args.feed is None else Feeding(args.feed == "shadow", args.receiver, args.feed_installations, args.feed_accounts),
-                          KEEP if args.reader is None else Reading(None if args.reader == "off" else args.reader, args.receiver))
+                          KEEP if args.reader is None else Reading(None if args.reader == "off" else args.reader, args.receiver),
+                          KEEP if args.ai_keys is None else None if args.ai_keys == "off" else args.ai_keys)
         stored = args.projects == STORED
         builders = builders_fit(args.builder_commits) if args.builder_commits is not None else None
         if args.builder_commits is not None and builders is None:

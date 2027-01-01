@@ -24,6 +24,24 @@ On your project's factory floor, the **Request** button opens a small window, ma
 - **Bounds**, kept by the floor in its store: 10 conversations a person a project a day; 8 answers and 100,000 characters a conversation; a message 4,000 characters; an answer 20,000, in pieces of at most 2,000. Where the store cannot be read or written, nothing is done.
 - **The engine** is whatever answers. The floor hands it one reply at a time and takes back pieces (see `intake.Engine`): which engine (a run in the project's own Actions, or the floor itself with an API key) is still to be decided.
 
+## AI keys
+
+From 0.160.31. People bring their own AI key. Nobody is given one. Three levels, and the nearest that works is used:
+
+| Whose | Set at | By |
+|---|---|---|
+| The project's | Project settings | an admin of the project |
+| The organisation's | All projects | an owner of the organisation |
+| Your own | the menu by your name | you |
+
+- **Today:** Anthropic API keys (`sk-ant-api…`).
+- **Shown after that:** its kind, its last four characters, who set it and when. Never the key, to anybody.
+- **Kept** in the floor's own table, locked by one AWS KMS key made for this alone, and bound to its owner's number on GitHub: moved to another owner, it does not open.
+- **When one stops working**, the page says so, with the provider's own words, and the next level's key is used. Replace it, or use it again with success, and that goes. A service that is down is not held against a key.
+- **On a floor of your own, without AWS**, nothing is kept: give the floor one key as it starts, in `FACTORY_AI_KEY` or in a file named by `FACTORY_AI_KEY_FILE`. It is used for everybody there.
+
+To switch it on for a hosted floor: [People's own AI keys](SERVERLESS.md#peoples-own-ai-keys).
+
 **Finishing a job from the page** (from 0.130.0), with nothing on GitHub needed:
 
 - Each request with a change built for it says what **the builder says it** did, and what **it says it could not check**, and **what the review said**, in its own words: other people's words, shown as text. Where the factory file declares a check (0.134.0, [the builder](BUILDER.md#its-own-check-before-the-pull-request)), it also says whether **its own check passed before it was opened**, or still fails, with the check's last three lines as other people's words. Where the factory file asks for pictures (0.135.0), the row offers **its pictures, before and after**, fetched by the floor with your own access and labelled as the change's own. "See the change" opens the pull request, there to look at, never needed.

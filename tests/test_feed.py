@@ -1599,6 +1599,20 @@ class Compared(unittest.TestCase):
             with mock.patch.object(copied.Copies, "against", against):
                 self.assertEqual(self.same(self.moves(104, title="Another"))[0], counts)
 
+    def test_the_one_that_falls_off_the_end_of_a_full_list_is_not_counted(self):
+        floor = Floor(Busy(merged=100))
+        closed = [one for one in floor.busy.prs.values() if one["state"] == "closed"]
+        for one in closed:
+            one.update({name: mb.at(700 + one["number"]) for name in ("updated_at", "merged_at", "closed_at")})
+        floor.reading()
+        floor.said.clear()
+        path = next(path for path in floor.held() if path.startswith("pulls?state=closed"))
+        before = {one["number"] for one in of(floor.held(), path)}
+        self.moves(106, "closed", state="closed", merged_at="now", closed_at="now")(floor)
+        floor.reading()
+        self.assertEqual((len(before), len(before - {one["number"] for one in of(floor.held(), path)})), (100, 1))
+        self.assertRegex(floor.said[0], r"; same 1 \(change 1\) of rows, asked 0,")
+
     def test_with_no_copy_yet_nothing_is_said_to_have_been_quiet_or_sent_back(self):
         floor = Floor()
         floor.room.copies.feed.look(1, ACCOUNT, mb.SHOP)

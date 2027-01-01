@@ -761,12 +761,13 @@ def moved(held: dict, made: dict, path: str) -> dict:
     return {n: now.get(n) or was[n] for n in was.keys() | now.keys() if was.get(n) != now.get(n)}
 
 
-def right(held: dict, first: dict, asked: dict) -> dict:
+def right(held: dict, first: dict, asked: dict, named=None) -> dict:
     """{"change": how many, "request": how many} that would rightly have been shown before GitHub was asked: each once, however many
     answers it is in. One counts when a delivery changed it on the page as it would first be drawn (`first`, by `shown`: nothing of a number that waits for GitHub),
     and GitHub, asked after, agrees about it in EVERY answer that has it, the order of a list too. An answer that GitHub was not asked for again agrees with nothing.
     An answer the copy did not hold is looked at too (from 0.160.16): what it says of the thing must be as shown, in all that both tell. That it
-    does not have the thing says nothing: nobody knows here what it had before."""
+    does not have the thing says nothing: nobody knows here what it had before.
+    `named`: the numbers the deliveries told of, and no other counts (from 0.160.16): a full list loses its last one when another comes in above it."""
     found, wrong = {}, set()
     for path in [path for path in {**first, **asked} if place_of(path) in WORK and (path in held or path in first)]:
         made = {**held, **first}
@@ -787,7 +788,7 @@ def right(held: dict, first: dict, asked: dict) -> dict:
                 row = {name: value for name, value in real.items() if name in ours.get(n, {}) and (name != "body" or pulls == path.startswith("pulls"))}
                 if n in ours and not _agree(ours[n], row):
                     wrong.add(n)
-    return dict(collections.Counter(what for n, what in found.items() if n not in wrong))
+    return dict(collections.Counter(what for n, what in found.items() if n not in wrong and (named is None or n in named)))
 
 
 def compare(folded: Folded, asked: dict, read_at: float, said_at: dict | None = None, held: dict | None = None, behind: set | None = None, wrong: set | None = None,
@@ -863,7 +864,7 @@ def compare(folded: Folded, asked: dict, read_at: float, said_at: dict | None = 
                 verdicts = [TO_ASK]
         counts = out.setdefault(max(verdicts, key=OUTCOMES.index), {})
         counts[place_of(path)] = counts.get(place_of(path), 0) + 1
-    shown_right = right(held, first, asked) if held and first else {}
+    shown_right = right(held, first, asked, said_at.keys()) if held and first else {}
     if shown_right:
         out[SAME] = {**out.get(SAME, {}), **shown_right}
     return out, looked

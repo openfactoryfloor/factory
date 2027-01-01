@@ -25,7 +25,7 @@ import made_up_busy as mb  # noqa: E402
 import reader_settings as settings  # noqa: E402
 import test_batch_start as tbs  # noqa: E402
 from test_batch import C1, HEAD, LAST  # noqa: E402
-from factory import kept, reader, review_gate  # noqa: E402
+from factory import app, copied, kept, reader, review_gate, store  # noqa: E402
 
 NUMBER = 4242
 ONE, TWO = "ghs_" + "a" * 36, "ghs_" + "b" * 36         # made up
@@ -40,6 +40,8 @@ class Wire:
 
     def __init__(self, left=None, instead=None, tags_by_pass=False):
         self.github, self.sent, self.left, self.instead, self.tags_by_pass = mb.GitHub(mb.Busy()), [], left, instead, tags_by_pass
+        where, self.private, self.number = self.github.busy.where, False, NUMBER
+        self.github.busy.where = lambda: {**where(), "id": self.number, "private": self.private}
 
     def __call__(self, req, timeout):
         self.sent.append((req.get_method(), req.full_url, dict(req.header_items()), req.data, timeout))
@@ -76,50 +78,333 @@ def passes(*given, name=mb.SHOP):
 
 
 class Run:
-    def __init__(self, wire=None, pass_for=None, **more):
-        self.wire, self.pass_for, self.lines = wire or Wire(), pass_for or passes(), []
-        self.reader = reader.Reader(self.pass_for, say=self.lines.append, inner=lambda: self.wire, wall=lambda: mb.NOW.timestamp(), **more)
-        self.said = self.reader(NUMBER)
+    """Started three times, by default: now, a minute later, and when the first pass is too old. It goes no further than a start that is not "done"."""
 
-    def numbers(self, what):
-        line = next(one for one in self.lines if one.startswith(f"Reader {NUMBER}: questions {what}:"))
+    def __init__(self, wire=None, pass_for=None, readings=None, at=(0, 60, 51 * 60), **more):
+        self.wire, self.pass_for, self.lines, self.now, self.slept = wire or Wire(), pass_for or passes(), [], mb.NOW.timestamp(), []
+        self.table = store.Memory(clock=self.wall)
+        self.readings = readings or copied.Readings(self.table, clock=self.wall)
+        self.reader = reader.Reader(self.pass_for, self.readings, say=self.lines.append, inner=lambda: self.wire, wall=self.wall, **{"sleep": self.slept.append, **more})
+        for seconds in at:
+            self.said = self.again(seconds)
+            if self.said != "done":
+                break
+
+    def wall(self):
+        return self.now
+
+    def again(self, seconds=0):
+        self.now = mb.NOW.timestamp() + seconds
+        return self.reader(NUMBER)
+
+    def numbers(self, what, last=False):
+        line = [one for one in self.lines if one.startswith(f"Reader {NUMBER}: questions {what}:")][-1 if last else 0]
         return [int(n) for n in re.findall(r"(\d+) (?:asked|charged|free|failed|not on the list|wanted graphql)", line)]
 
+    def items(self):
+        return sorted(name for name in self.table.held if self.table.get(name) is not None or self.table.leased(name))
 
-class WhatItMeasures(unittest.TestCase):
-    def test_four_readings_two_passes_and_nothing_written(self):
-        run = Run()
+    def kept(self, of=(mb.SHOP, False)):
+        return self.readings.reading(NUMBER, list(of))
+
+
+READING, COPY, TURN, AGAIN = (f"reader/{kind}/{NUMBER}" for kind in ("reading", "copy", "turn", "again"))
+
+
+class WhatItKeeps(unittest.TestCase):
+    def test_a_reading_and_what_it_was_made_from_and_the_next_asks_only_what_moved(self):
+        reports, real = [], reader.status.gather
+        with mock.patch.object(reader.status, "gather", lambda *a, **k: reports.append(real(*a, **k)) or reports[-1]):
+            run = Run()
         self.assertEqual((run.said, run.pass_for.asked, run.wire.github.wrote, run.wire.github.unknown), ("done", [NUMBER, NUMBER], [], []))
+        self.assertEqual(run.items(), [COPY, READING])
+        self.assertEqual(run.kept(), json.loads(json.dumps(reports[-1])))      # all of it: nothing the page is drawn from is left out
         asked, charged, free, failed, unlisted, graphql = run.numbers("first")
-        self.assertEqual((asked, free, failed, unlisted, graphql), (charged, 0, 0, 0, 0))
         self.assertGreater(asked, 100)
-        for what in ("again, same pass", "again, another pass", "as a page does"):
-            asked, charged, free, failed, unlisted, _ = run.numbers(what)
-            self.assertEqual((charged, free, failed, unlisted), (1, asked - 1, 0, 0), what)      # (the factory file, which is read afresh)
-        self.assertLess(run.numbers("as a page does")[0], run.numbers("again, another pass")[0])
-        self.assertEqual(sum(": whole, " in one for one in run.lines), 4)
-        self.assertIn(f"Reader {NUMBER}: author access: answered.", run.lines)
-        self.assertEqual(run.lines[-1], f"Reader {NUMBER}: done: nothing was kept.")
+        self.assertEqual((asked, free, failed, unlisted, graphql), (charged, 0, 0, 0, 0))
+        asked, charged, free, *_ = run.numbers("as a page does")
+        self.assertEqual((charged, free), (1, asked - 1))       # (the factory file, which is read afresh)
+        self.assertLess(asked, run.numbers("first")[0])
+        self.assertEqual(self.item(run)["whole"], mb.NOW.timestamp())      # the third, after a quiet while, asked only what moved; the next asks everything
+        run.again(52 * 60)
+        self.assertEqual(self.item(run)["whole"], run.now)
 
-    def test_it_would_show_tags_that_end_with_their_pass(self):
-        run = Run(Wire(tags_by_pass=True))
-        self.assertEqual(run.numbers("again, same pass")[1], 1)
-        asked, charged, free, *_ = run.numbers("again, another pass")
-        self.assertEqual((charged, free), (asked, 0))
+    def item(self, run, name=COPY):
+        return run.table.get(name).value
 
-    def test_an_author_that_may_not_be_asked_about_is_one_line(self):
-        run = Run(Wire(instead=lambda req: review_gate.HTTPError(req.full_url, 403, "No", {}, io.BytesIO(b"")) if "/collaborators/" in req.full_url else None))
-        self.assertEqual(run.said, "done")
-        self.assertIn(f"Reader {NUMBER}: author access: github said 403.", run.lines)
+    def test_a_part_reading_leaves_when_it_was_last_whole(self):
+        run = Run(at=(0, 60))
+        said = self.item(run)
+        self.assertEqual((said["whole"], said["at"], said["of"]), (mb.NOW.timestamp(), mb.NOW.timestamp() + 60, [mb.SHOP, False]))
+        self.assertEqual((self.item(run, READING)["at"], run.kept()["as_of"]), (said["at"], "2026-03-10T12:21:00Z"))
 
+    def test_a_change_made_meanwhile_is_in_the_next(self):
+        run = Run(at=(0,))
+        pr = run.wire.github.busy.prs[100]
+        run.wire.github.busy.prs[100] = {**pr, "title": "Another title", "updated_at": "2026-03-10T12:20:30Z"}
+        run.again(60)
+        self.assertIn("Another title", [one["title"] for one in run.kept()["open"]])
+        self.assertLess(run.numbers("as a page does")[0], run.numbers("first")[0])
+
+    def test_they_end_fourteen_days_after_the_last(self):
+        run = Run(at=(0,))
+        self.assertEqual({run.table.get(name).until for name in run.items()}, {int(mb.NOW.timestamp()) + 14 * 86_400})
+
+    def test_only_the_parts_in_the_table_of_the_page_and_the_code(self):
+        """THE GUARD, D7: docs/READER.md says each part that is kept, and no other is; and every part a reading has today is one of them."""
+        said = re.findall(r"`([a-z_]+)`", PAGE[PAGE.index("| Of | Fields |"):PAGE.index("Beside it, GitHub's own answers")])
+        self.assertEqual(sorted(said), sorted([*copied.PARTS, *copied.OF_A_CHANGE]))
+        secret = {part: "x" for part in (*copied.PARTS, "secret")}
+        change = {name: 1 for name in (*copied.OF_A_CHANGE, "secret")}
+        kept_ = copied.parts_of({**secret, "open": [change], "accepted": [change], "closed": [change]})
+        self.assertEqual((tuple(sorted(kept_)), *(set(kept_[part][0]) for part in ("open", "accepted", "closed"))), (tuple(sorted(copied.PARTS)), *[set(copied.OF_A_CHANGE)] * 3))
+
+    def test_the_answers_kept_are_cut_to_their_fields(self):
+        """Nothing of a commit's message but the number of the change it merged, though GitHub gives all of it (D20)."""
+        for wire in (Wire(), Batching()):
+            run = Run(wire, at=(0,))
+            self.assertEqual(run.said, "done", run.lines)
+            answers = copied.unpack(self.item(run)["answers"])
+            for name, (_, text) in answers.items():
+                fields = copied.fields_of(name) or copied.fields_of(name.removeprefix("final "), copied.FINAL)
+                self.assertIsNotNone(fields, name)
+                self.assertEqual(json.loads(text), copied.pick(json.loads(text), fields), name)
+
+    def test_any_missing_answer_and_nothing_is_kept_and_the_last_stays(self):
+        run, failing = Run(at=(0,)), []
+        before, real = {name: run.table.get(name) for name in run.items()}, reader.status.gather
+        run.wire.instead = lambda req: review_gate.HTTPError(req.full_url, 502, "No", {}, io.BytesIO(b"")) if failing and failing[0] in req.full_url else None
+
+        def asks(*paths):
+            def gather(gh, *a, **k):
+                for path in paths:
+                    with contextlib.suppress(Exception):
+                        gh.get(path)
+                with contextlib.suppress(ValueError):
+                    if not paths:
+                        gh.graphql("query", {})
+                return real(gh, *a, **k)
+            return mock.patch.object(reader.status, "gather", gather)
+        failing.append("/pulls/111/commits")
+        with mock.patch.object(reader.time, "sleep"), asks("pulls/111/commits?per_page=7"):      # one that a part of a reading goes on without
+            self.assertEqual((run.again(60), run.lines[-1]), ("stopped", f"Reader {NUMBER}: stopped, an answer is missing."))
+        failing.clear()
+        for missing in (("git/labels",), ()):
+            with asks(*missing):
+                self.assertEqual((run.again(60), run.lines[-1]), ("stopped", f"Reader {NUMBER}: stopped, an answer is missing."))
+        self.assertEqual({name: run.table.get(name) for name in run.items()}, before)
+        with asks("pulls/99999"):                        # "not there" is an answer
+            self.assertEqual(run.again(60), "done")
+
+    def test_one_too_large_is_not_kept(self):
+        with mock.patch.object(copied, "PACKED", 1000):
+            run = Run()
+        self.assertEqual((run.said, run.lines[-1], run.items()), ("stopped", f"Reader {NUMBER}: stopped, not kept.", []))
+
+
+class WhoseItIs(unittest.TestCase):
+    """The number, the name and whether it is private are bound to what is kept (D8), by GitHub's own answers."""
+
+    def test_it_is_given_for_that_number_that_name_and_that_audience_alone(self):
+        run = Run(at=(0,))
+        self.assertIsNotNone(run.kept())
+        for of in (("example/other", False), (mb.SHOP, True), (mb.SHOP, None), (mb.SHOP, 0.5)):
+            self.assertIsNone(run.kept(of), of)
+        self.assertIsNone(run.readings.reading(NUMBER + 1, [mb.SHOP, False]))
+
+    def test_made_private_it_is_known_at_the_next_reading(self):
+        run = Run(at=(0,))
+        run.wire.private = True
+        self.assertEqual(run.again(60), "done")
+        self.assertEqual((run.kept(), run.kept((mb.SHOP, True))["repository"]), (None, mb.SHOP))
+
+    def test_another_projects_answers_are_never_kept(self):
+        wire = Wire()
+        wire.number = NUMBER + 1
+        run = Run(wire)
+        self.assertEqual((run.said, run.lines[-1], run.items()), ("stopped", f"Reader {NUMBER}: stopped, another project.", []))
+
+    def test_where_github_does_not_say_whose_it_is_nothing_is_kept(self):
+        wire = Wire()
+        wire.private = None
+        run = Run(wire)
+        self.assertEqual((run.said, run.lines[-1], run.items()), ("stopped", f"Reader {NUMBER}: stopped, whose it is was not said.", []))
+
+    def test_a_copy_from_before_it_had_another_name_is_not_used(self):
+        run = Run(at=(0,))
+        for name in (COPY, READING):
+            run.table.put(name, {**run.table.get(name).value, "of": ["example/old", False]})
+        self.assertEqual((run.again(60), run.numbers("first", last=True)[2]), ("done", 0))
+        self.assertIsNotNone(run.kept())
+
+
+class ItsTurn(unittest.TestCase):
+    def test_one_at_a_time_and_the_one_reading_reads_once_more(self):
+        said, real = [], reader.status.gather
+
+        def gather(*a, **k):
+            if len(said) < 2:                            # two more starts while the first is read, from another copy of the function
+                said.append(other(NUMBER))
+            return real(*a, **k)
+        run = Run(at=())
+        other = reader.Reader(passes(), run.readings, say=run.lines.append, inner=lambda: run.wire, wall=run.wall, sleep=run.slept.append)
+        with mock.patch.object(reader.status, "gather", gather):
+            self.assertEqual(run.again(), "done")
+        self.assertEqual((said, run.lines.count(f"Reader {NUMBER}: busy.")), (["busy", "busy"], 2))
+        self.assertEqual(sum(": whole, " in one for one in run.lines), 3)
+        self.assertEqual(run.items(), [COPY, READING])   # and the turn is given back
+
+    def test_one_begins_fifteen_seconds_after_the_last_at_the_soonest(self):
+        now = [0.0]
+        run = Run(at=(0,), clock=lambda: now[0])
+        self.assertEqual(run.slept, [2.0, 15.0])
+
+    def test_it_ends_in_time_however_often_it_is_asked(self):
+        now, run = [0.0], Run(at=())
+        again = reader.Reader(passes(), run.readings, say=run.lines.append, inner=lambda: run.wire, wall=run.wall, clock=lambda: now[0], sleep=lambda seconds: now.__setitem__(0, now[0] + seconds))
+        with mock.patch.object(run.readings, "asked_again", return_value=True):
+            self.assertEqual(again(NUMBER), "done")
+        self.assertLessEqual(now[0], reader.SECONDS)
+        self.assertEqual(sum(": whole, " in one for one in run.lines), 7)
+        self.assertLess(reader.SECONDS + reader.REQUEST_SECONDS, reader.TURN)
+        self.assertLess(reader.TURN, settings.TIMEOUT)
+
+    def test_it_is_given_back_whatever_goes_wrong(self):
+        with mock.patch.object(reader.status, "gather", side_effect=RuntimeError("x")):
+            run = Run()
+        self.assertEqual((run.said, run.items()), ("stopped", []))
+
+    def test_a_table_that_does_not_answer_is_one_word(self):
+        readings = copied.Readings(store.Memory())
+        with mock.patch.object(readings.store, "lease", side_effect=store.Unreachable("a secret")):
+            run = Run(readings=readings)
+        self.assertEqual((run.said, run.lines, run.wire.sent), ("stopped", [f"Reader {NUMBER}: stopped, the table."], []))
+
+
+class ThePassKept(unittest.TestCase):
+    def test_for_fifty_minutes_at_most_and_never_into_its_last(self):
+        run = Run(at=(0, 60, 49 * 60))
+        self.assertEqual(run.pass_for.asked, [NUMBER])
+        run.again(50 * 60)
+        self.assertEqual(run.pass_for.asked, [NUMBER] * 2)
+        now = [0.0]
+        short = reader.Passes(lambda number: reader.Pass(ONE, 600, mb.SHOP), wall=lambda: now[0])
+        short(1)
+        self.assertEqual((short.has(1), short.has(2)), (True, False))
+        now[0] = 600 - 2 * reader.SECONDS
+        self.assertFalse(short.has(1))
+        self.assertEqual(reader.PASS_SECONDS, 3000)
+
+    def test_each_project_has_its_own(self):
+        asked = []
+        held = reader.Passes(lambda number: asked.append(number) or reader.Pass(ONE, 3600, f"example/p{number}"), wall=lambda: 0.0)
+        self.assertEqual([held(n).name for n in (1, 2, 1, 2)], ["example/p1", "example/p2"] * 2)
+        self.assertEqual((asked, "ghs_" in repr(held) + repr(vars(held))), ([1, 2], False))
+
+    def test_one_github_no_longer_takes_is_asked_for_afresh_once(self):
+        for code in (401, 403, 404):
+            run = Run(at=(0,))
+            run.wire.instead = lambda req: review_gate.HTTPError(req.full_url, code, "No", {}, io.BytesIO(b"")) if req.get_header("Authorization") == "Bearer " + ONE else None
+            with mock.patch.object(reader.time, "sleep"):
+                self.assertEqual((run.again(60), run.pass_for.asked), ("done", [NUMBER] * 2), code)
+                run.wire.instead = lambda req: review_gate.HTTPError(req.full_url, code, "No", {}, io.BytesIO(b""))
+                run.pass_for.asked.clear()
+                with mock.patch.object(run.reader.passes, "pass_for", passes(ONE, TWO)) as more:
+                    self.assertEqual((run.again(120), more.asked, run.lines[-1]), ("stopped", [NUMBER], f"Reader {NUMBER}: stopped, github said {code}."))
+            self.assertEqual(run.items(), [COPY, READING])      # GitHub's "not there" alone takes nothing away
+
+
+class WhatItForgets(unittest.TestCase):
+    def test_at_the_offices_no(self):
+        """GitHub's word takes the floor's own copy too; our own list's does not; and nothing else takes anything (D25)."""
+        for word in reader.NOES:
+            run = Run(at=(0,))
+            for number in (NUMBER, NUMBER + 1):
+                run.table.put(f"copy/{number}", {"x": 1})
+            run.table.put(f"reader/copy/{NUMBER + 1}", {"x": 1})
+            others = [f"copy/{NUMBER + 1}", f"reader/copy/{NUMBER + 1}"]
+            run.reader.passes.pass_for = passes(reader.NoPass(word))
+            run.again(51 * 60)
+            self.assertEqual(run.lines[-1], f"Reader {NUMBER}: no pass, {word}.")
+            self.assertEqual(run.items(), sorted(others + ([] if word in ("not installed", "suspended") else [f"copy/{NUMBER}"] if word == "not listed" else [f"copy/{NUMBER}", COPY, READING])), word)
+            self.assertEqual(f"Reader {NUMBER}: forgotten." in run.lines, word in ("not installed", "suspended", "not listed"))
+        self.assertEqual((reader.GONE, reader.UNLISTED), (("not installed", "suspended"), "not listed"))
+
+    def test_a_pass_that_ends_because_the_app_is_gone_is_found_out_at_once(self):
+        run = Run(at=(0,))
+        run.reader.passes.pass_for = passes(reader.NoPass("not installed"))
+        run.wire.instead = lambda req: review_gate.HTTPError(req.full_url, 401, "No", {}, io.BytesIO(b""))
+        self.assertEqual((run.again(60), run.items()), ("no pass", []))
+
+    def test_taken_off_by_hand_all_of_it_goes(self):
+        run = Run(at=(0,))
+        run.table.put(f"copy/{NUMBER}", {"x": 1})
+        copied.remove(run.table, NUMBER)
+        self.assertEqual(run.items(), [])
+
+    def test_a_reading_under_way_when_its_turn_is_taken_from_it_leaves_nothing(self):
+        for at in (1, 2):                                # before it is written, and while it is
+            run, left, real = Run(at=()), [at], store.Memory.leased
+            run.table.leased = lambda key: left.__setitem__(0, left[0] - 1) or (left[0] > 0 and real(run.table, key))
+            run.again()
+            del run.table.leased
+            self.assertEqual((run.lines[-1], run.items()), (f"Reader {NUMBER}: stopped, not kept.", []), at)
+
+
+class TheAllowance(unittest.TestCase):
+    """Half is for the builder and the merger. Whichever says less is left: GitHub's lowest in the hour, or our own count (D24)."""
+
+    def hour(self):
+        now = [1000.0]
+        return now, reader.Hour(wall=lambda: now[0])
+
+    def said(self, left, resets=4000):
+        return {"limit": 100, "remaining": left, "resets": resets}
+
+    def test_githubs_lowest(self):
+        now, hour = self.hour()
+        self.assertFalse(hour.half())
+        hour.note(self.said(51), False)
+        self.assertFalse(hour.half())
+        hour.note(self.said(50), False)
+        hour.note(self.said(90), False)                  # one that arrives late raises nothing
+        self.assertTrue(hour.half())
+        now[0] = 4000
+        self.assertFalse(hour.half())                    # the hour has ended
+        hour.note(self.said(99, 7600), True)
+        self.assertEqual((hour.half(), hour.lowest, hour.ours), (False, 99, 1))
+
+    def test_our_own_count(self):
+        _, hour = self.hour()
+        for n in range(50):
+            self.assertFalse(hour.half(), n)
+            hour.note(self.said(99), True)
+            hour.note(self.said(99), False)
+        self.assertTrue(hour.half())
+
+    def test_it_is_carried_from_one_reading_to_the_next_for_one_account(self):
+        run = Run()
+        (owner, hour), = run.reader.hours.items()
+        self.assertEqual((owner, hour.ours), ("example", sum(int(re.search(r"(\d+) charged", one).group(1)) for one in run.lines if "charged" in one)))
+        sent, hour.lowest = len(run.wire.sent), 2500
+        self.assertEqual((run.again(52 * 60), run.lines[-1], len(run.wire.sent)), ("stopped", f"Reader {NUMBER}: stopped, half the allowance.", sent))
+
+    def test_a_question_that_failed_is_counted(self):
+        wire = Wire()
+        hub = reader.Hub(mb.SHOP, reader.Way(reader.Pass(ONE, int(time.time()) + 3000, mb.SHOP), time.monotonic() + 60, time.monotonic, wire))
+        with self.assertRaises(urllib.error.HTTPError):
+            hub.get("pulls/99999")
+        self.assertEqual((hub.hour.ours, hub.lost), (1, 0))
+
+
+class AsAPageIs(unittest.TestCase):
     def test_they_are_read_as_a_page_is(self):
         """The same call as the page's own reading (shared.Projects._through_the_copy): seven days, events kept."""
         seen, real = [], reader.status.gather
         with mock.patch.object(reader.status, "gather", lambda *a, **k: seen.append((a[2], sorted(k), len(k["remembered"]))) or real(*a, **k)):
             Run()
-        self.assertEqual([(days, names) for days, names, _ in seen], [(7, ["keep_events", "now", "remembered"])] * 4 + [(7, ["keep_events", "remembered"])])
-        self.assertEqual([n for *_, n in seen][:3], [0, 0, 0])
-        self.assertGreater(seen[3][2], 1)                # only the page's goes by what was settled
+        self.assertEqual([(days, names) for days, names, _ in seen], [(7, ["keep_events", "now", "remembered"])] * 3)
+        self.assertEqual((seen[0][2], seen[1][2] > 1), (0, True))
 
     def test_a_project_read_in_full_asks_nothing_that_is_not_on_the_list(self):
         """With lessons kept, a release line watched and a builder whose jobs are noted, as the made-up project's own factory file has not."""
@@ -128,12 +413,16 @@ class WhatItMeasures(unittest.TestCase):
         real = wire.github.busy.answer
         wire.github.busy.answer = lambda path: (more.encode() if path == "contents/factory.yml" else {"type": "file", "path": "docs/LESSONS.md", "encoding": "base64", "size": 11, "content": base64.b64encode(b"- a lesson\n").decode()} if path.startswith("contents/docs/LESSONS") else
                                                 [{"commit": {"committer": {"date": mb.at(50)}}}] if path.startswith("commits?path=") else real(path))
-        run = Run(wire)
+        reports, gather = [], reader.status.gather
+        with mock.patch.object(reader.status, "gather", lambda *a, **k: reports.append(gather(*a, **k)) or reports[-1]):
+            run = Run(wire, at=(0,))
         self.assertEqual(run.said, "done", run.lines[-3:])
         self.assertEqual(run.numbers("first")[4], 0)
-        for word in ("lessons file", "lessons changed"):
-            self.assertTrue(any(f"kind first: {word} 1 asked" in one for one in run.lines), word)
-        self.assertTrue(any("actions/workflows/smoke.yml/runs?status=failure" in url for _, url, *_ in wire.sent))
+        self.assertEqual(run.kept(), json.loads(json.dumps(reports[0])))
+        self.assertEqual((run.kept()["lessons"]["count"], "a lesson" in json.dumps(run.kept())), (1, False))
+        asked = [url for _, url, *_ in wire.sent]
+        for part in ("contents/docs/LESSONS.md", "commits?path=docs/LESSONS.md", "actions/workflows/smoke.yml/runs?status=failure"):
+            self.assertTrue(any(part in url for url in asked), part)
 
 
 class WhatItMayAsk(unittest.TestCase):
@@ -236,17 +525,6 @@ class WhatItMayAsk(unittest.TestCase):
         with mock.patch.object(reader.urllib.request, "getproxies", return_value={}), mock.patch("http.client.HTTPSConnection.connect", side_effect=ConnectionRefusedError("x")):
             with self.assertRaises(urllib.error.URLError):
                 way(urllib.request.Request("https://api.github.com/x"), timeout=1)
-        self.assertEqual(way.opened, 0)
-
-    def test_the_connections_opened_are_counted_once_each(self):
-        way = reader.Straight()
-
-        def connect(conn):
-            conn.sock = mock.Mock()
-        with mock.patch("http.client.HTTPSConnection.connect", connect):
-            way._connection("https", "api.github.com", 3)
-            way._connection("https", "api.github.com", 3)
-        self.assertEqual(way.opened, 1)
 
 
 class WhenItStops(unittest.TestCase):
@@ -261,7 +539,7 @@ class WhenItStops(unittest.TestCase):
         now = [0.0]
 
         def clock():
-            now[0] += 0.5
+            now[0] += 2
             return now[0]
         run = Run(clock=clock)
         self.assertEqual((run.said, run.lines[-1]), ("stopped", f"Reader {NUMBER}: stopped, time."))
@@ -293,11 +571,8 @@ class WhenItStops(unittest.TestCase):
 
     def test_at_any_no_from_the_office(self):
         for word in reader.NOES:
-            for before in ((), (ONE,)):
-                run = Run(pass_for=passes(*before, reader.NoPass(word)))
-                self.assertEqual(run.said, "no pass")
-                self.assertEqual(run.lines[-1], f"Reader {NUMBER}: no pass, {word}{': nothing was kept of it' if word in reader.GONE else ''}.")
-                self.assertEqual(bool(run.wire.sent), bool(before))
+            run = Run(pass_for=passes(reader.NoPass(word)))
+            self.assertEqual((run.said, run.lines[-1], run.wire.sent), ("no pass", f"Reader {NUMBER}: no pass, {word}.", []))
 
     def test_at_what_goes_wrong_and_says_it_in_its_own_words(self):
         loud = "ghs_secret example/private a title"
@@ -312,7 +587,7 @@ class WhenItStops(unittest.TestCase):
 class WhatIsNotOnTheList(unittest.TestCase):
     """It is never sent, the reading goes on without it, and the log says its shape and nothing of the project's."""
 
-    def asking(self, *paths, accept=reader.JSON):
+    def asking(self, *paths, accept=reader.JSON, starts=4):
         real = reader.status.gather
 
         def gather(gh, *a, **k):
@@ -321,25 +596,26 @@ class WhatIsNotOnTheList(unittest.TestCase):
                     gh._request("GET", path, accept=accept)
             return real(gh, *a, **k)
         with mock.patch.object(reader.status, "gather", gather):
-            return Run()
+            run = Run()
+            for _ in range(starts - 1):                  # (none is kept, so each asks everything)
+                run.again()
+        return run
 
-    def test_all_four_readings_are_made_and_it_is_never_sent(self):
+    def test_the_rest_is_read_it_is_never_sent_and_nothing_is_kept(self):
         run = self.asking("contents/src/app.py", "git/trees/" + SHA)
-        self.assertEqual((run.said, run.lines[-1]), ("done", f"Reader {NUMBER}: done: nothing was kept."))
-        self.assertEqual(sum(": whole, " in one for one in run.lines), 4)
-        for what in ("first", "again, same pass", "again, another pass", "as a page does"):
-            self.assertEqual(run.numbers(what)[4], 2, what)
-            self.assertIn(f"Reader {NUMBER}: not on the list {what}: 1 of contents/*.", run.lines)
-            self.assertIn(f"Reader {NUMBER}: not on the list {what}: 1 of git/trees/SHA.", run.lines)
+        self.assertEqual((run.said, run.lines[-1], run.items()), ("stopped", f"Reader {NUMBER}: stopped, an answer is missing.", []))
+        self.assertGreater(run.numbers("first")[0], 100)
+        for form in ("contents/*", "git/trees/SHA"):
+            self.assertEqual(run.lines.count(f"Reader {NUMBER}: not on the list first: 1 of {form}."), 4)
         self.assertEqual([url for _, url, *_ in run.wire.sent if "app.py" in url or "/git/" in url], [])
 
-    def test_a_lessons_file_kept_elsewhere_is_taken_as_not_there_and_the_rest_is_read(self):
+    def test_a_lessons_file_kept_elsewhere_is_said_and_nothing_is_kept(self):
         more = mb.RULES + "lessons:\n  file: docs/OTHER.md\n"
         wire = Wire()
         real = wire.github.busy.answer
         wire.github.busy.answer = lambda path: more.encode() if path == "contents/factory.yml" else real(path)
         run = Run(wire)
-        self.assertEqual((run.said, run.numbers("first")[4]), ("done", 1))
+        self.assertEqual((run.said, run.numbers("first")[4], run.items()), ("stopped", 1, []))
         self.assertIn(f"Reader {NUMBER}: not on the list first: 1 of contents/*.", run.lines)
 
     def test_each_time_is_counted_and_it_has_our_own_word(self):
@@ -362,7 +638,7 @@ class WhatIsNotOnTheList(unittest.TestCase):
         self.assertEqual(reader.PARAMETERS, {"branch", "created", "creator", "direction", "event", "filter", "head", "labels", "page", "path", "per_page", "ref", "sha", "since", "sort", "state", "status"})
 
     def test_many_shapes_are_said_by_how_many_more(self):
-        run = self.asking(*(f"{a}/{b}" for a in ("git", "tags", "rules", "releases") for b in ("labels", "merge", "refs", "heads")), "git/labels")
+        run = self.asking(*(f"{a}/{b}" for a in ("git", "tags", "rules", "releases") for b in ("labels", "merge", "refs", "heads")), "git/labels", starts=1)
         said = [one.partition(": ")[2] for one in run.lines if "not on the list first" in one]
         self.assertEqual((len(said), said[0], said[-1]), (reader.SHAPES + 1, "not on the list first: 2 of git/labels.", "not on the list first: and 4 more shapes."))
 
@@ -418,19 +694,16 @@ class Batched:
 
 class HowABatchStands(unittest.TestCase):
     """What the first real run met (1 January 2027): how a batch stands begins at the releasing branch's tip (waiting.report)."""
-    EVERY = ("first", "again, same pass", "again, another pass", "as a page does")
-
     def run_it(self, wire):
         reports, real = [], reader.status.gather
         with mock.patch.object(reader.status, "gather", lambda *a, **k: reports.append(real(*a, **k)) or reports[-1]):
             run = Run(wire)
         return run, [next(line for line in one["lines"] if line["line"] == "api")["batch"] for one in reports]
 
-    def test_it_is_read_whole_each_time_and_nothing_is_missing(self):
+    def test_it_is_read_each_time_and_nothing_is_missing(self):
         run, batches = self.run_it(Batching())
         self.assertEqual((run.said, run.wire.github.unknown, run.wire.github.wrote), ("done", [], []))
-        self.assertEqual([run.numbers(what)[3:5] for what in self.EVERY], [[0, 0]] * 4)
-        self.assertEqual([(one.get("waiting"), [c["number"] for c in one.get("changes") or []], one.get("error")) for one in batches], [(2, [12, 14], None)] * 5)      # (and when it is drawn again)
+        self.assertEqual([(one.get("waiting"), [c["number"] for c in one.get("changes") or []], one.get("error")) for one in batches], [(2, [12, 14], None)] * 3)
         asked = [url.split(mb.SHOP + "/", 1)[1] for _, url, *_ in run.wire.sent]
         self.assertEqual({path for path in asked if "branches/" in path or "?ref=" in path or "creator=" in path},
                          {"branches/main", "contents/factory.yml?ref=" + HEAD, "issues?state=open&creator=github-actions%5Bbot%5D&per_page=100&page=1"})
@@ -439,11 +712,11 @@ class HowABatchStands(unittest.TestCase):
 
     def test_the_branch_is_the_one_the_factory_file_names(self):
         run, batches = self.run_it(Batching(Batching.RULES.replace("branch: main", "branch: release-1.x"), "release-1.x"))
-        self.assertEqual((run.said, [run.numbers(what)[4] for what in self.EVERY], [one.get("waiting") for one in batches]), ("done", [0] * 4, [2] * 5))
+        self.assertEqual((run.said, [one.get("waiting") for one in batches]), ("done", [2] * 3))
 
-    def test_a_branch_with_a_slash_is_not_asked_and_the_rest_is_read(self):
+    def test_a_branch_with_a_slash_is_not_asked_and_nothing_is_kept(self):
         run, batches = self.run_it(Batching(Batching.RULES.replace("branch: main", "branch: release/one"), "release/one"))
-        self.assertEqual((run.said, [run.numbers(what)[4] for what in self.EVERY]), ("done", [1] * 4))
+        self.assertEqual((run.said, run.numbers("first")[4], run.items()), ("stopped", 1, []))
         self.assertIn(f"Reader {NUMBER}: not on the list first: 1 of branches/*.", run.lines)
         self.assertEqual([url for _, url, *_ in run.wire.sent if "/branches/" in url], [])
         self.assertTrue(all(one.get("error") for one in batches))
@@ -554,9 +827,15 @@ class TheOffice(unittest.TestCase):
 
 
 class TheHandler(unittest.TestCase):
+    @staticmethod
+    def named(where, environ, space, real=store.named):
+        real(where, environ, space)                      # (what it refuses is refused)
+        return store.Memory()
+
     def call(self, event, **env):
         out, err = io.StringIO(), io.StringIO()
-        with mock.patch.dict(os.environ, {"AWS_REGION": "eu-west-2", "FACTORY_READ_OFFICE": "x-example-reads", **env}), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        with mock.patch.dict(os.environ, {"AWS_REGION": "eu-west-2", "FACTORY_READ_OFFICE": "x-example-reads", "FACTORY_COPY": "dynamodb://made-up-copy", "FACTORY_HOSTED": "https://floor.example.com", **env}), \
+                mock.patch.dict(reader.READY, clear=True), mock.patch.object(copied.stores, "named", self.named), mock.patch.object(reader.time, "sleep"), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             said = reader.handler(event, None)
         return said, out.getvalue() + err.getvalue()
 
@@ -570,7 +849,7 @@ class TheHandler(unittest.TestCase):
         for side in (None, RuntimeError(ONE)):
             with mock.patch.object(reader.Reader, "__call__", return_value="done", side_effect=side):
                 self.assertEqual(self.call({"read": NUMBER}), ({"reader": "stopped" if side else "done"}, ""))
-        for env in ({"FACTORY_READ_OFFICE": ""}, {"AWS_REGION": "x.example"}):
+        for env in ({"FACTORY_READ_OFFICE": ""}, {"AWS_REGION": "x.example"}, {"FACTORY_COPY": ""}, {"FACTORY_COPY": "factory-copy"}, {"FACTORY_HOSTED": ""}, {"FACTORY_HOSTED": "http://floor.example.com"}):
             self.assertEqual(self.call({"read": NUMBER}, **env), ({"reader": "stopped"}, "Reader: stopped, its settings.\n"))
 
     def test_what_it_calls_prints_nothing_into_the_log(self):
@@ -584,8 +863,16 @@ class TheHandler(unittest.TestCase):
         with mock.patch.object(reader, "Office", return_value=passes()), mock.patch.object(reader, "Straight", lambda: wire), mock.patch.object(reader.status, "gather", loud):
             said, log = self.call({"read": NUMBER})
         self.assertEqual(said, {"reader": "done"})
-        self.assertIn(f"Reader {NUMBER}: began.", log)
+        self.assertIn(f"Reader {NUMBER}: reading first: whole, ", log)
         self.assertNotIn("title", log)
+
+
+    def test_what_it_holds_in_memory_stays_while_the_copy_does(self):
+        with mock.patch.dict(reader.READY, clear=True), mock.patch.dict(os.environ, {"AWS_REGION": "eu-west-2", "FACTORY_READ_OFFICE": "x-example-reads", "FACTORY_COPY": "dynamodb://made-up-copy", "FACTORY_HOSTED": "https://floor.example.com"}), \
+                mock.patch.object(reader.Reader, "__call__", autospec=True, side_effect=lambda me, number: str(id(me))):
+            self.assertEqual(len({reader.handler({"read": n})["reader"] for n in (1, 2, 1)}), 1)
+            (one,) = reader.READY.values()
+            self.assertEqual((one.readings.store.space, one.readings.store.table), (app.Site("https://floor.example.com").host, "made-up-copy"))      # as the floor names its own
 
 
 class TheLog(unittest.TestCase):
@@ -605,15 +892,33 @@ class TheLog(unittest.TestCase):
         for never in ("example", "shop", "alice", "bob", "carol", "ghs_", "http", "Change 1", "deploy", "cafe"):
             self.assertNotIn(never, text)
 
-    def test_nothing_else_writes_and_nothing_is_kept(self):
+    def test_it_writes_by_one_way_its_own_items_alone_and_nothing_else(self):
+        """THE GUARD (D26): the reader prints in three places, writes through copied.Readings and by no other way, and Readings writes four kinds of item, all its own."""
         tree = ast.parse(SOURCE)
         prints = [ast.unparse(one) for one in ast.walk(tree) if isinstance(one, ast.Call) and getattr(one.func, "id", "") == "print"]
         self.assertEqual(sorted(prints), ["print('Reader: refused.', file=sys.stderr, flush=True)", "print('Reader: stopped, its settings.', file=sys.stderr, flush=True)",
                                           "print(line, file=out, flush=True)"])
         calls = {getattr(one.func, "attr", getattr(one.func, "id", "")) for one in ast.walk(tree) if isinstance(one, ast.Call)}
-        self.assertEqual(calls & {"open", "write", "write_text", "put", "put_if", "put_new", "named", "Copies", "store_for", "keeper", "system", "Popen", "run", "basicConfig", "getLogger", "print_exc"}, set())
+        self.assertEqual(calls & {"open", "write", "write_text", "put", "put_if", "put_new", "delete", "wipe", "remove", "lease", "release", "named", "Copies", "store_for", "keeper", "system", "Popen", "run", "basicConfig", "getLogger", "print_exc"}, set())
         loaded = {name.name for one in ast.walk(tree) if isinstance(one, (ast.Import, ast.ImportFrom)) for name in one.names}
         self.assertEqual(loaded & {"store", "logging", "traceback", "subprocess", "shared", "app", "decide"}, set())
+        self.assertEqual({one.attr for one in ast.walk(tree) if isinstance(one, ast.Attribute) and isinstance(one.value, ast.Attribute) and one.value.attr == "readings"},
+                         {"take_turn", "end_turn", "asked_again", "copy", "reading", "keep", "forget"})
+        self.assertEqual({one.attr for one in ast.walk(tree) if isinstance(one, ast.Attribute) and isinstance(one.value, ast.Name) and one.value.id == "copied"}, {"Readings", "Reading", "due", "stores"})
+        self.assertEqual(SOURCE.count("copied.stores"), SOURCE.count("copied.stores.StoreError"))
+        way = next(one for one in ast.walk(ast.parse((ROOT / "factory" / "copied.py").read_text(encoding="utf-8"))) if isinstance(one, ast.ClassDef) and one.name == "Readings")
+        self.assertEqual({one.func.attr for one in ast.walk(way) if isinstance(one, ast.Call) and isinstance(one.func, ast.Attribute) and ast.unparse(one.func.value) == "self.store"}, {"get", "put", "delete", "lease", "leased", "release"})
+        run, asked = Run(at=()), []
+        for name in ("put", "delete", "lease"):
+            setattr(run.table, name, lambda key, *a, real=getattr(run.table, name), name=name, **k: asked.append((name, key)) or real(key, *a, **k))
+        run.again()
+        run.readings.take_turn(NUMBER, "a", 60)
+        run.readings.take_turn(NUMBER, "b", 60)
+        run.readings.asked_again(NUMBER)
+        run.readings.forget(NUMBER, floors_too=True)
+        self.assertEqual({key for name, key in asked if name != "delete"}, {READING, COPY, TURN, AGAIN})
+        self.assertEqual({key for name, key in asked if name == "delete"}, {READING, COPY, AGAIN, f"copy/{NUMBER}"})
+        self.assertEqual(set(run.table.held), {TURN})
 
 
 class WhereThePassGoes(unittest.TestCase):
@@ -652,16 +957,21 @@ class ThePage(unittest.TestCase):
         self.assertIn("--role arn:aws:iam::ACCOUNT:role/factory-floor-NAME-reader-lambda ", PAGE)
 
     def test_the_policies_whole(self):
-        policies = settings.policies("ACCOUNT", "REGION", "NAME", "OFFICE")
-        self.assertEqual(list(policies), ["ask-the-read-office", "write-own-log"])
+        policies = settings.policies("ACCOUNT", "REGION", "NAME", "OFFICE", "HOST")
+        self.assertEqual(list(policies), ["ask-the-read-office", "keep-its-readings", "write-own-log"])
         for name, policy in policies.items():
             self.assertEqual(self.given(name), policy)
             self.assertIn(f"--role-name {settings.role_name('NAME')} --policy-name {name} --policy-document file://{name}.json", PAGE)
             self.assertIn(f"delete-role-policy --role-name {settings.role_name('NAME')} --policy-name {name}\n", PAGE)
-        self.assertEqual(PAGE.count("aws iam put-role-policy"), 2)
-        self.assertEqual(json.dumps(policies).count("*"), 1)       # the log's own streams
+        self.assertEqual(PAGE.count("aws iam put-role-policy"), 3 + 1)      # (the one more: from a version that kept nothing)
+        self.assertEqual(json.dumps(policies).count("*"), 3)       # the log's own streams, and the projects' numbers
+        own, floors = policies["keep-its-readings"]["Statement"]
+        self.assertEqual((own["Action"], own["Condition"]["ForAllValues:StringLike"]), (["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:DeleteItem"], {"dynamodb:LeadingKeys": ["HOST|reader/*"]}))
+        self.assertEqual((floors["Action"], floors["Condition"]["ForAllValues:StringLike"]), ("dynamodb:DeleteItem", {"dynamodb:LeadingKeys": ["HOST|copy/*"]}))
+        for one in (own, floors):
+            self.assertEqual((one["Resource"], one["Condition"]["Null"]), ("arn:aws:dynamodb:REGION:ACCOUNT:table/factory-floor-NAME-copy", {"dynamodb:LeadingKeys": "false"}))
         self.assertEqual(self.given("trust")["Statement"], [{"Effect": "Allow", "Principal": {"Service": "lambda.amazonaws.com"}, "Action": "sts:AssumeRole"}])
-        self.assertEqual(self.given("environment"), {"Variables": settings.environment("OFFICE")})
+        self.assertEqual(self.given("environment"), {"Variables": settings.environment("OFFICE", "NAME", "HOST")})
 
     def test_the_function(self):
         for said in (f"--function-name {settings.function_name('NAME')} ", f'{{"Command": ["{settings.HANDLER}"]}}', "--architectures arm64 ",
@@ -672,7 +982,7 @@ class ThePage(unittest.TestCase):
         self.assertTrue(callable(getattr(sys.modules[module], name)))
 
     def test_every_word_it_may_stop_with_is_explained(self):
-        for word in (*reader.NOES, "half the allowance", "time", "not on the list", "github not reached", "factory file", "a fault"):
+        for word in (*reader.NOES, "half the allowance", "time", "not on the list", "github not reached", "factory file", "an answer is missing", "whose it is was not said", "another project", "not kept", "the table", "a fault"):
             self.assertRegex(PAGE, rf"(?:`|stopped, ){re.escape(word)}`")
 
 

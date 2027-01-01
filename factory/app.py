@@ -2275,6 +2275,8 @@ class Floors:
                     continue
                 allowed = {"standing": floor.standing, "archived": None, "may": [LOOK]}
             found.append({"id": name, "standing": allowed["standing"], "archived": allowed["archived"], "may": allowed["may"]})
+            if hasattr(floor, "begin"):                  # (a project never read yet is read now, before it is opened: shared.Projects.begin)
+                floor.begin(name)
         return found
 
     def opened(self, project: str) -> tuple[Projects, str]:

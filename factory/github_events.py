@@ -67,7 +67,7 @@ AND FOR WHAT IS TAKEN AWAY:
 
 AND FOR THE READER (docs/READER.md), which is not started without it:
 
-    FACTORY_READER                 the name of the floor's reader. It is started, for a project it is switched on for, when
+    FACTORY_READER                 the name of the floor's reader. It is started, unless it is switched off, when
                                    something happened there
 
 AND FOR THE FEED, which is off without them:

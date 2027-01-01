@@ -1,8 +1,11 @@
 """What starts the reader (reader.py, docs/READER.md), and the one switch for it. The floor and what hears from GitHub start it by this;
 the reader looks at the switch itself. It asks for no pass and can name no read office: only a function called a floor's reader.
 
-THE SWITCH is one item, `reader/on`, in the table of marks (news.py), which all three may read: {"projects": [GitHub's numbers]}.
-Not there, or not to be read, it is off for every project."""
+IT IS ON FOR EVERY PROJECT THE FLOOR SERVES, with nothing to set for each: the floor starts it for a project only past its own door, and
+what hears from GitHub only for one with a record here. So a project added has it, and one taken off loses it.
+
+THE SWITCH is for the whole floor: one item, `reader/on`, in the table of marks (news.py), which all three may read. {"on": false} is off.
+Not there, it is on; not to be read, off."""
 from __future__ import annotations
 
 import hashlib
@@ -19,13 +22,13 @@ TIMEOUT = 5
 
 
 def switched_on(store, numbers) -> list:
-    """Of these projects, those it is on for."""
+    """Of these projects, those it is on for: all, or none."""
     try:
         found = store.get(SWITCH) if numbers else None
-        named = found.value.get("projects") if found is not None else None
+        on = found is None or found.value.get("on", True) is True      # (until 0.160.22 the item named projects: that says nothing now)
     except Exception:  # noqa: BLE001
         return []
-    return [n for n in dict.fromkeys(numbers) if type(n) is int and n in named] if isinstance(named, list) else []
+    return [n for n in dict.fromkeys(numbers) if type(n) is int] if on else []
 
 
 def switch(environ, space: str):
@@ -56,7 +59,7 @@ class Wake:
         return bool(switched_on(self.store, [number]))
 
     def __call__(self, numbers) -> None:
-        """Start it for each of these that it is switched on for, and wait for none. It never raises: whoever calls goes on as if there were no reader.
+        """Start it for each of these, unless it is switched off, and wait for none. It never raises: whoever calls goes on as if there were no reader.
 
             POST https://lambda.REGION.amazonaws.com/2015-03-31/functions/FUNCTION/invocations        X-Amz-Invocation-Type: Event        {"read": NUMBER}"""
         for number in switched_on(self.store, numbers):

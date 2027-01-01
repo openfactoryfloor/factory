@@ -22,6 +22,10 @@ their fixed paths, and never another; never an archive, a run's log, or git's ow
 https://api.github.com about that one repository, with no body, and no redirect is followed (`Way`). There is no way here to
 write to GitHub, and none to ask in GraphQL.
 
+A QUESTION THAT IS NOT ON THE LIST is never sent. While the reader only measures, the reading goes on without its answer, as where GitHub says
+"not there", and the log says its shape (`shape`), so that a real run can say what the list lacks. (What would have been asked only after its
+answer is not seen.) A reading that is ever to be shown may not go on like this: what it lacks would look like something that is not there.
+
 IT STOPS at half of what GitHub allows the installation in an hour, by GitHub's own headers, for the builder and the merger share
 it; after SECONDS in all; and at any "no" from the office.
 
@@ -96,12 +100,33 @@ def question(path, accept: str = JSON) -> str | None:
     return word if accept == JSON or word == "factory file" else None
 
 
+# The names a question's parameters have on GitHub, as far as this knows them. Any other is `*`.
+PARAMETERS = frozenset(("branch", "created", "creator", "direction", "event", "filter", "head", "labels", "page", "path", "per_page", "ref", "sha", "since", "sort", "state", "status"))
+SHAPES = 12                                              # shapes said of one reading, the commonest first; and then how many more there were
+
+
+def shape(path, accept: str = JSON) -> str:
+    """What a question looks like, for the log: GitHub's own words, `N` for a number, `SHA` for a commit's id and `*` for anything else
+    (kept.path_kind), with the names of its parameters and none of their values. Nothing of the project's is in it."""
+    if not isinstance(path, str):
+        return "*"
+    names = [name if name in PARAMETERS else "*" for name in (one.partition("=")[0] for one in path.partition("?")[2].split("&") if one)]
+    return kept.path_kind(path) + ("?" + "&".join(names[:SHAPES]) if names else "") + ("" if accept == JSON else " as written" if accept == RAW else " in another form")
+
+
 class NoPass(Exception):
     """No pass. The message is one of NOES."""
 
 
 class Stop(Exception):
     """The reading goes no further. The message is a fixed word of ours."""
+
+
+class Unlisted(review_gate.HTTPError, Stop):
+    """A question that is not on the list: it was not sent. A reading takes it as GitHub's "not there", and goes on without."""
+
+    def __init__(self):
+        super().__init__("", 404, "not on the list", {}, io.BytesIO(b""))
 
 
 class NotAsked(ValueError):
@@ -222,7 +247,7 @@ class Hub(kept.KeptHub):
     def __init__(self, name: str, way: Way):
         super().__init__(name, STAND_IN, kept.Store(), opener=way, sleep=lambda seconds: time.sleep(max(0.0, min(seconds, way.until - way.clock()))))
         self.kinds = self.spent = None                   # (this counts for itself, by words of its own)
-        self.told, self.unlisted, self.graphqls, self.shut, self.ended = {}, 0, 0, False, None
+        self.told, self.unlisted, self.graphqls, self.shut, self.ended = {}, collections.Counter(), 0, False, None
 
     def half(self) -> bool:
         """Has the installation half of its hour's allowance left, or less? The rest is the builder's and the merger's."""
@@ -245,9 +270,8 @@ class Hub(kept.KeptHub):
         word = question(path, accept)
         if word is None:
             with self.tally:
-                self.unlisted += 1
-            self.ended = "not on the list"
-            raise Stop(self.ended)
+                self.unlisted[shape(path, accept)] += 1
+            raise Unlisted()
         if self.half():
             self.ended = "half the allowance"
             raise Stop(self.ended)
@@ -274,7 +298,7 @@ class Done(collections.namedtuple("Done", "hub reading cfg report")):
 def _why(e: BaseException) -> str:
     """Our own word for what went wrong: never any of its."""
     if isinstance(e, Stop):
-        return str(e)
+        return "not on the list" if isinstance(e, Unlisted) else str(e)
     if isinstance(e, urllib.error.HTTPError):
         return f"github said {e.code}" if type(e.code) is int else "github"
     return ("github not reached" if isinstance(e, (urllib.error.URLError, TimeoutError, OSError)) else "factory file" if isinstance(e, config.ConfigError) else
@@ -346,10 +370,14 @@ class Reader:
             asked, charged, free, failed, seconds, size = (sum(one[n] for one in told) for n in range(6))
             say(f"reading {what}: {'whole' if ended else 'cut short'}, {wall:.2f} s, processor {time.process_time() - cpu:.2f} s, {looked or 0:.2f} s to what was held")
             say(f"questions {what}: {asked} asked, {charged} charged, {free} free, {failed} failed, {seconds:.2f} s added up, {size} characters, "
-                f"{hub.unlisted} not on the list, {hub.graphqls} wanted graphql")
+                f"{sum(hub.unlisted.values())} not on the list, {hub.graphqls} wanted graphql")
             say(f"connections {what}: {getattr(way.inner, 'opened', 0) - opened} opened, {getattr(way.inner, 'seconds', 0.0) - connecting:.2f} s added up")
             for word, (asked, charged, free, failed, seconds, size) in sorted(hub.told.items(), key=lambda kv: -kv[1][4]):
                 say(f"kind {what}: {word} {asked} asked, {charged} charged, {free} free, {failed} failed, {seconds:.2f} s, {size} characters")
+            for form, times in hub.unlisted.most_common(SHAPES):
+                say(f"not on the list {what}: {times} of {form}")
+            if len(hub.unlisted) > SHAPES:
+                say(f"not on the list {what}: and {len(hub.unlisted) - SHAPES} more shapes")
             if hub.allowance:
                 say(f"allowance {what}: {hub.allowance['remaining']} of {hub.allowance['limit']} left")
 

@@ -1234,6 +1234,9 @@ OUTDATED_OR_UNKNOWN = ("Your project's builder needs updating before requests ca
                        "update the floor.")
 FIRST_SAFE = "d544a89b5e0f4cf50880fe72f8a62634b2918ee1"   # v0.127.0: a pinned commit is new enough when this is in its history
 BUILDER_COMMITS = "FACTORY_BUILDER_COMMITS"             # the floor's setting: the builder commits it is told are new enough
+# (0.160.28) The same list in the floor's own table, {"commits": [...]}: it gains one with nearly every release, and a
+# function's settings may hold 4 KB in all. Where it is there, it is what counts; the setting is for where it is not.
+COMMITS_ITEM, COMMITS_SECONDS = "settings/builder-commits", 300
 BUILDER_USES = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/\.github/workflows/builder(?:-with-pass|-with-identity)?\.yml@([0-9a-f]{40})")
 COMMIT = re.compile(r"[0-9a-f]{40}")
 CHECKOUT = pathlib.Path(__file__).resolve().parent.parent    # the floor's own copy of Open Factory Floor
@@ -1256,8 +1259,9 @@ class Page(Door):
     way is refused), what was sent in the last PAGE_AGAIN seconds (so that a press GitHub's list does not show yet is
     still "already sent"), and the door's one-minute reading of the builder's limits (Door._builder_limit)."""
 
-    def __init__(self, project: str, clock=time.time, environ=os.environ, run=subprocess.run):
+    def __init__(self, project: str, clock=time.time, environ=os.environ, run=subprocess.run, store=None):
         super().__init__(project, None, False, clock)
+        self.store, self._told = store, None             # the table the floor's copies share, or None; (when it was read, the list it gave or None)
         self.environ, self.run, self.known = environ, run, {}       # known: pinned commit -> new enough, asked of this floor's own copy
         self._writers: dict = {}                         # person's id -> (when, may write): for the conversation's readers, a minute
         self.sleep = time.sleep
@@ -1372,13 +1376,29 @@ class Page(Door):
         return pins
 
     def trusted(self) -> set[str] | None:
-        """The commits this floor is told are new enough (FACTORY_BUILDER_COMMITS: full commit ids, separated by commas or
-        spaces), or None when it is told none. Told something that is not all full commit ids: an empty set, so that
-        nothing is taken as new enough on a mistake."""
-        said = str(self.environ.get(BUILDER_COMMITS) or "").replace(",", " ").split()
-        if not said:
+        """The commits this floor is told are new enough (in its table, COMMITS_ITEM; where there is none,
+        FACTORY_BUILDER_COMMITS: full commit ids, separated by commas or spaces), or None when it is told none. Told
+        something that is not all full commit ids: an empty set, so that nothing is taken as new enough on a mistake."""
+        kept = self._kept_commits()
+        said = kept if kept is not None else str(self.environ.get(BUILDER_COMMITS) or "").replace(",", " ").split()
+        if not said and kept is None:
             return None
-        return set(said) if all(COMMIT.fullmatch(c) for c in said) else set()
+        return set(said) if all(isinstance(c, str) and COMMIT.fullmatch(c) for c in said) else set()
+
+    def _kept_commits(self) -> list | None:
+        """The list in the floor's table, read at most every COMMITS_SECONDS; None where there is no table or no list. A
+        table that cannot be read just now gives what it last gave."""
+        if self.store is None:
+            return None
+        if self._told is None or self.clock() - self._told[0] >= COMMITS_SECONDS:
+            from . import store as stores
+            try:
+                found = self.store.get(COMMITS_ITEM)
+            except stores.StoreError:
+                return self._told[1] if self._told else None
+            commits = found.value.get("commits") if found is not None else None
+            self._told = (self.clock(), None if found is None else commits if isinstance(commits, list) else [])
+        return self._told[1]
 
     def _in_own_copy(self, commit: str) -> str:
         """Without a set: is v0.127.0 (FIRST_SAFE) in the history of `commit`, as this floor's own copy of Open Factory

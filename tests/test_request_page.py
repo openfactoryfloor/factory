@@ -350,6 +350,31 @@ class OldBuilders(unittest.TestCase):
                 self.assertFalse(self.page({intake.BUILDER_COMMITS: told}).new_enough(WORKFLOW))
         self.assertTrue(self.page({intake.BUILDER_COMMITS: OLD + ", " + SAFE}).new_enough(WORKFLOW))
 
+    def test_the_list_in_the_floors_table_counts_before_the_setting(self):
+        from factory import store
+        now, table = [NOW], store.Memory()
+        page = intake.Page(PROJECT, clock=lambda: now[0], environ={intake.BUILDER_COMMITS: OLD}, store=table)
+        self.assertEqual(page.trusted(), {OLD})                          # none there: the setting
+        table.put(intake.COMMITS_ITEM, {"commits": [SAFE, "c" * 40]})
+        self.assertEqual(page.trusted(), {OLD})                          # read a moment ago
+        now[0] += intake.COMMITS_SECONDS
+        self.assertEqual(page.trusted(), {SAFE, "c" * 40})
+        now[0] += intake.COMMITS_SECONDS
+        with mock.patch.object(table, "get", side_effect=store.Unreachable("no")):
+            self.assertEqual(page.trusted(), {SAFE, "c" * 40})           # what it last gave
+            self.assertEqual(intake.Page(PROJECT, clock=lambda: NOW, environ={intake.BUILDER_COMMITS: OLD}, store=table).trusted(), {OLD})
+        for wrong in ({"commits": [SAFE, "main"]}, {"commits": SAFE}, {"commits": []}, {"commits": [7]}, {}):
+            table.put(intake.COMMITS_ITEM, wrong)
+            self.assertEqual(intake.Page(PROJECT, environ={intake.BUILDER_COMMITS: OLD}, store=table).trusted(), set(), wrong)      # trusts nothing on a mistake
+
+    def test_a_floor_gives_the_page_the_table_its_copies_share(self):
+        from factory import store
+        made = app.Projects({PROJECT: "t"})
+        self.assertIsNone(made._page(PROJECT).store)                     # run by one person: the setting, or their own copy
+        shared = app.Projects({PROJECT: "t"})
+        shared.talk_store = store.Memory()
+        self.assertIs(shared._page(PROJECT).store, shared.talk_store)
+
     def test_without_a_set_the_floors_own_copy_says_and_anything_unknown_is_no(self):
         asked = []
 

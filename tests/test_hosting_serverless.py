@@ -184,6 +184,9 @@ class Cloud:
         if what == "dynamodb list-tags-of-resource":
             return Done({"Tags": self.tables[arg("--resource-arn").rsplit("/", 1)[1]]["tags"]})
         name = arg("--table-name")
+        if what == "dynamodb put-item":
+            self.items = {**getattr(self, "items", {}), name: json.loads(arg("--item"))}
+            return Done({})
         if what == "dynamodb create-table":
             if name in self.tables:
                 return no("ResourceInUseException")
@@ -963,7 +966,7 @@ class ItsOwnHand(unittest.TestCase):
     def test_the_lists_hold_nothing_that_reads_what_is_kept_or_opens_what_is_locked(self):
         every = {f"{service} {ask}" for service, asks in tool.ASKS.items() for ask in asks}
         self.assertEqual({service: len(asks) for service, asks in tool.ASKS.items()},
-                         {"sts": 1, "ecr": 4, "s3api": 9, "secretsmanager": 1, "kms": 8, "lambda": 14, "dynamodb": 5, "iam": 8, "logs": 4, "cloudwatch": 1,
+                         {"sts": 1, "ecr": 4, "s3api": 9, "secretsmanager": 1, "kms": 8, "lambda": 14, "dynamodb": 6, "iam": 8, "logs": 4, "cloudwatch": 1,
                           "acm": 5, "apigatewayv2": 15, "route53": 3, "apprunner": 3})      # every one of them, and no service else
         self.assertFalse([one for one in every if one.split()[1].endswith("-object") or one.startswith(("s3 ", "ec2 ", "ssm "))])      # (it asks whether the bucket holds anything; never for a thing in it)
         for never in ("invoke", "get-item", "scan", "query", "get-log-events", "delete-table", "delete-log-group", "attach-role-policy", "remove-permission"):
@@ -2832,37 +2835,77 @@ class TheListingsLinks(unittest.TestCase):
 
 
 class BuilderCommits(unittest.TestCase):
-    """`--builder-commits` (FACTORY_BUILDER_COMMITS, 0.127.2): the builder commits a floor's Request page may trust. Checked
-    by the app's own rule before anything is changed, shown by `list`, and held by every other change."""
+    """`--builder-commits` (0.127.2; in the floor's own table since 0.160.28): the builder commits a floor's Request page may
+    trust. Checked by the app's own rule before anything is changed, written to the table before the setting they were in
+    is taken away, and kept by every other change."""
 
     ONE, TWO = "0123456789abcdef" * 2 + "01234567", "fedcba9876543210" * 2 + "76543210"
-    IMAGES = ("0.127.1-lambda", "0.127.2-lambda")
+    IMAGES = ("0.127.1-lambda", "0.127.2-lambda", "0.160.28-lambda", "0.160.29-lambda")
+
+    def kept(self, cloud):
+        """The list as the floor reads it: the item's name, and what it says."""
+        from factory import intake
+        item = cloud.items[TABLE]
+        self.assertEqual(item["name"]["S"], HERE[len("https://"):] + "|" + intake.COMMITS_ITEM)
+        return json.loads(item["value"]["S"])["commits"]
 
     def test_it_is_set_kept_by_every_other_change_and_taken_away(self):
-        cloud = Cloud(images=self.IMAGES).function(version="0.127.1")
-        before = dict(env_of(cloud))
-        code, said = run(cloud, "update", "shop", "--version", "0.127.2", "--builder-commits", f"{self.ONE}, {self.TWO} {self.ONE}")
+        cloud = Cloud(images=self.IMAGES).function(version="0.127.2", FACTORY_BUILDER_COMMITS=self.ONE)
+        without = {k: v for k, v in env_of(cloud).items() if k != "FACTORY_BUILDER_COMMITS"}
+        code, said = run(cloud, "update", "shop", "--version", "0.160.28", "--builder-commits", f"{self.ONE}, {self.TWO} {self.ONE}")
         self.assertEqual(code, 0, said)
-        self.assertEqual(env_of(cloud), {**before, "FACTORY_BUILDER_COMMITS": f"{self.ONE},{self.TWO}"})      # commas between, each once
+        self.assertEqual(did(cloud), ["dynamodb put-item", "lambda update-function-code", "lambda update-function-configuration"])      # the item, then the version that reads it, then the setting gone
+        self.assertEqual((env_of(cloud), self.kept(cloud)), (without, [self.ONE, self.TWO]))      # each once
         self.assertIn(f"its Request page trusts the builder at 2 commits: {self.ONE},{self.TWO}", said)
-        self.assertIn("FACTORY_BUILDER_COMMITS", tool.SETTINGS)
-        lines = {line.split()[0]: " ".join(line.split()) for line in run(cloud, "list")[1].splitlines()}
+        self.assertIn("FACTORY_BUILDER_COMMITS", tool.SETTINGS)          # a floor that still has the setting keeps it
+        held = Cloud(images=self.IMAGES).function(version="0.127.2", FACTORY_BUILDER_COMMITS=f"{self.ONE},{self.TWO}")
+        lines = {line.split()[0]: " ".join(line.split()) for line in run(held, "list")[1].splitlines()}
         self.assertTrue(lines["shop"].endswith("trusts 2 builder commits"), lines["shop"])
-        for argv in (("--decide", "on"), ("--theme", "control-room"), ("--version", "0.127.1")):
+        for argv in (("--decide", "on"), ("--theme", "control-room"), ("--version", "0.160.29")):
+            since = len(cloud.did)
             code, said = run(cloud, "update", "shop", *argv)
             self.assertEqual(code, 0, said)
-            self.assertEqual(env_of(cloud)["FACTORY_BUILDER_COMMITS"], f"{self.ONE},{self.TWO}", argv)      # an update without it keeps it
+            self.assertNotIn("dynamodb put-item", did(cloud)[since:], argv)      # an update without it keeps it, in the table...
+            self.assertEqual(run(held, "update", "shop", *argv)[0], 0)
+            self.assertEqual(env_of(held)["FACTORY_BUILDER_COMMITS"], f"{self.ONE},{self.TWO}", argv)      # ...and in the setting
         since = len(cloud.did)
-        code, said = run(cloud, "update", "shop", "--builder-commits", f"{self.ONE},{self.TWO}")
-        self.assertEqual((code, cloud.did[since:]), (0, []))
-        self.assertIn("already so, left alone", said)
         code, said = run(cloud, "update", "shop", "--builder-commits", "none")
-        self.assertEqual(code, 0, said)
-        self.assertNotIn("FACTORY_BUILDER_COMMITS", env_of(cloud))
+        self.assertEqual((code, did(cloud)[since:], self.kept(cloud)), (0, ["dynamodb put-item"], []))      # nothing but the item: no setting is there to change
         self.assertIn("trusts no builder commit, so it sends from no project", said)
         code, said = run(cloud, "update", "--all", "--builder-commits", self.ONE)              # the same set for every floor: --all is fine
-        self.assertEqual(code, 0, said)
-        self.assertEqual(env_of(cloud)["FACTORY_BUILDER_COMMITS"], self.ONE)
+        self.assertEqual((code, self.kept(cloud)), (0, [self.ONE]), said)
+
+    def test_a_floor_that_would_not_read_the_table_is_left_as_it_is(self):
+        for version, argv, words in (("0.127.2", (), "only 0.160.28 or later reads"), ("0.160.28", ("--version", "0.127.2"), "would run version 0.127.2"), ("dev", (), "cannot be told")):
+            cloud = Cloud(images=self.IMAGES).function(version=version, FACTORY_BUILDER_COMMITS=self.ONE)
+            code, said = run(cloud, "update", "shop", "--builder-commits", self.TWO, *argv)
+            self.assertEqual((code, cloud.did), (2, []), version)
+            self.assertIn(words, said)
+            self.assertIn("Nothing was changed", said)
+        code, said = run(Cloud(images=self.IMAGES).function(version="0.160.28"), "update", "shop", "--version", "0.127.2")      # moved back: said, since the table cannot be looked at
+        self.assertEqual(code, 0)
+        self.assertIn("does not read builder commits from the table", said)
+        stopped = Cloud(images=self.IMAGES).function(version="0.160.28", FACTORY_BUILDER_COMMITS=self.ONE)
+        stopped.refuses = {"dynamodb put-item"}
+        self.assertEqual(run(stopped, "update", "shop", "--builder-commits", self.TWO)[0], 2)
+        self.assertEqual(env_of(stopped)["FACTORY_BUILDER_COMMITS"], self.ONE)      # not written: the setting stays
+
+    def test_the_tool_writes_that_one_item_in_a_floors_own_table_and_nothing_else(self):
+        ran = []
+        aws = tool.Aws(run=lambda *a, **k: ran.append(a) or Done({}), say=lambda text: None)
+        host = HERE[len("https://"):]
+        good = tool.commits_ask(TABLE, host, [self.ONE])
+        item = json.loads(good[5])
+        other = lambda **k: (*good[:5], json.dumps({**item, **k}))      # noqa: E731
+        for asked in (good[:2], good[:4], tool.commits_ask("someone-elses", host, []), *(tool.commits_ask(TABLE + end, host, []) for end in ("-inbox", "-copy", "-feed")),
+                      other(name={"S": host + "|project/example/shop"}), other(name={"S": "settings/builder-commits"}), other(name={"S": host + "|session/x|settings/builder-commits"}),
+                      other(until={"N": "1"}), other(value={"S": json.dumps({"commits": ["main"]})}), other(value={"S": json.dumps({"commits": [self.ONE], "more": 1})}),
+                      tool.commits_ask(TABLE, host, ["main"]), (*good, "--return-values", "ALL_OLD")):
+            with self.assertRaises(tool.Stop, msg=asked):
+                aws(*asked)
+        self.assertEqual(ran, [])
+        aws(*good)
+        self.assertEqual(len(ran), 1)
 
     def test_anything_but_full_commit_ids_is_refused_before_anything_is_touched(self):
         for bad in ("", "main", "v0.127.0", self.ONE[:12], self.ONE.upper(), self.ONE + "0", f"{self.ONE},main", f"{self.ONE};{self.TWO}", ","):
@@ -2882,14 +2925,16 @@ class BuilderCommits(unittest.TestCase):
 
     def test_a_floor_is_made_with_it(self):
         cloud = Cloud(images=self.IMAGES)
-        made = (*CREATE[:-1], "0.127.2")
+        made = (*CREATE[:-1], "0.160.28")
         code, said = run(cloud, *made, "--builder-commits", self.ONE)
         self.assertEqual(code, 0, said)
-        self.assertEqual(env_of(cloud)["FACTORY_BUILDER_COMMITS"], self.ONE)
+        self.assertEqual(self.kept(cloud), [self.ONE])
+        self.assertNotIn("FACTORY_BUILDER_COMMITS", env_of(cloud))
+        self.assertLess(did(cloud).index("dynamodb put-item"), did(cloud).index("lambda add-permission"))      # before anybody can call it
         code, said = run(cloud, *made, "--builder-commits", self.TWO)
         self.assertEqual(code, 0, said)
         self.assertIn("so --builder-commits was not used", said)
-        self.assertEqual(env_of(cloud)["FACTORY_BUILDER_COMMITS"], self.ONE)
+        self.assertEqual(self.kept(cloud), [self.ONE])
 
 
 # A FLOOR THAT SERVES THE PROJECTS KEPT AS RECORDS IN ITS STORE (`create --projects store`).

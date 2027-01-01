@@ -302,6 +302,21 @@ def did(cloud, since=0):
     return [" ".join(d[:2]) for d in cloud.did[since:]]
 
 
+class WhatAwsSays(unittest.TestCase):
+    def test_a_refusal_is_said_whole_with_account_numbers_and_settings_left_out(self):
+        said = ("\nAn error occurred (InvalidParameterValueException) when calling the UpdateFunctionConfiguration operation: Lambda was unable to configure your environment variables "
+                "because the environment variables you have provided exceeded the 4KB limit for arn:aws:lambda:x:123456789012:function:y. String measured: {\"A\":\"made-up-value\"}\n\nAdditional error details:\nType: User\n")
+        aws = floor.Aws(run=lambda *a, **k: Done("", 254, said), say=lambda text: None)
+        with self.assertRaises(floor.Stop) as stopped:
+            aws("sts", "get-caller-identity")
+        words = str(stopped.exception)
+        self.assertIn("exceeded the 4KB limit for arn:aws:lambda:x:************:function:y.", words)
+        self.assertNotIn("made-up-value", words)
+        self.assertEqual(floor.refusal("An error occurred (AccessDenied) when calling X: no\n\nAdditional error details:\nType: User"),
+                         "An error occurred (AccessDenied) when calling X: no Additional error details: Type: User")
+        self.assertEqual((floor.refusal("usage: aws\n\nUnknown options: --x"), floor.refusal(" \n")), ("Unknown options: --x", "no reason given"))
+
+
 class Lists(unittest.TestCase):
     def test_only_floors_are_listed_with_what_matters_about_each(self):
         code, said = run(Cloud(service("shop"), service("trial", FACTORY_DECIDE="1")), "list")

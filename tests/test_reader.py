@@ -261,14 +261,25 @@ class WhenItStops(unittest.TestCase):
         real = reader.status.gather
 
         def gather(gh, *a, **k):
-            with contextlib.suppress(Exception):
-                gh.get("contents/src/app.py")
+            with mock.patch.object(reader.Hub, "half", return_value=True), contextlib.suppress(Exception):
+                gh.get("pulls/100")
             return real(gh, *a, **k)
         with mock.patch.object(reader.status, "gather", gather):
             run = Run()
-        self.assertEqual((run.said, run.lines[-1]), ("stopped", f"Reader {NUMBER}: stopped, not on the list."))
-        self.assertTrue(any("1 not on the list" in one and "cut short" not in one for one in run.lines))
+        self.assertEqual((run.said, run.lines[-1]), ("stopped", f"Reader {NUMBER}: stopped, half the allowance."))
         self.assertTrue(any("reading first: cut short" in one for one in run.lines))
+
+    def test_no_question_is_waited_for_longer_than_its_limit_or_than_what_is_left(self):
+        for left, given, waited in ((100.0, None, reader.REQUEST_SECONDS), (100.0, 60, reader.REQUEST_SECONDS), (100.0, 3, 3), (5.0, 60, 5.0), (5.0, None, 5.0)):
+            wire = Wire()
+            way = reader.Way(reader.Pass(ONE, int(time.time()) + 3000, mb.SHOP), 1000.0 + left, lambda: 1000.0, wire)
+            hub = reader.Hub(mb.SHOP, way)
+            if given is None:
+                hub.get("pulls/100")                     # (as a reading asks: with the hub's own patience, which is longer)
+            else:
+                way(urllib.request.Request(f"https://api.github.com/repos/{mb.SHOP}/pulls/100", headers={"Accept": reader.JSON, "Authorization": "Bearer " + reader.STAND_IN}), timeout=given)
+            self.assertEqual([timeout for *_, timeout in wire.sent], [waited], (left, given))
+        self.assertEqual(reader.REQUEST_SECONDS, 20.0)
 
     def test_at_any_no_from_the_office(self):
         for word in reader.NOES:
@@ -286,6 +297,76 @@ class WhenItStops(unittest.TestCase):
                 run = Run(Wire(instead=lambda req, error=error: error))
             self.assertEqual((run.said, run.lines[-1]), ("stopped", f"Reader {NUMBER}: stopped, {said}."))
             self.assertNotIn("secret", "".join(run.lines))
+
+
+class WhatIsNotOnTheList(unittest.TestCase):
+    """It is never sent, the reading goes on without it, and the log says its shape and nothing of the project's."""
+
+    def asking(self, *paths, accept=reader.JSON):
+        real = reader.status.gather
+
+        def gather(gh, *a, **k):
+            for path in paths:
+                with contextlib.suppress(urllib.error.HTTPError):
+                    gh._request("GET", path, accept=accept)
+            return real(gh, *a, **k)
+        with mock.patch.object(reader.status, "gather", gather):
+            return Run()
+
+    def test_all_four_readings_are_made_and_it_is_never_sent(self):
+        run = self.asking("contents/src/app.py", "git/trees/" + SHA)
+        self.assertEqual((run.said, run.lines[-1]), ("done", f"Reader {NUMBER}: done: nothing was kept."))
+        self.assertEqual(sum(": whole, " in one for one in run.lines), 4)
+        for what in ("first", "again, same pass", "again, another pass", "as a page does"):
+            self.assertEqual(run.numbers(what)[4], 2, what)
+            self.assertIn(f"Reader {NUMBER}: not on the list {what}: 1 of contents/*.", run.lines)
+            self.assertIn(f"Reader {NUMBER}: not on the list {what}: 1 of git/trees/SHA.", run.lines)
+        self.assertEqual([url for _, url, *_ in run.wire.sent if "app.py" in url or "/git/" in url], [])
+
+    def test_a_line_that_releases_in_batches_wants_its_branch_and_the_rest_is_read(self):
+        """What the first real run met (1 January 2027): how a batch stands begins at the releasing branch's tip (waiting.report)."""
+        more = mb.RULES.replace("    stations:\n", "    batch: {}\n    stations:\n")
+        wire = Wire()
+        real = wire.github.busy.answer
+        wire.github.busy.answer = lambda path: more.encode() if path == "contents/factory.yml" else real(path)
+        run = Run(wire)
+        self.assertEqual((run.said, [run.numbers(what)[4] for what in ("first", "again, same pass", "again, another pass", "as a page does")]), ("done", [1, 1, 1, 1]))
+        self.assertEqual([one.partition(": ")[2] for one in run.lines if "not on the list first" in one], ["not on the list first: 1 of branches/*."])
+        self.assertEqual([url for _, url, *_ in wire.sent if "/branches/" in url], [])
+
+    def test_a_shape_holds_nothing_of_the_projects(self):
+        """THE GUARD: GitHub's own words, N, SHA and *, and the names of GitHub's own parameters, whatever is asked."""
+        for path, accept, said in (("branches/alice-secret", reader.JSON, "branches/*"), ("branches/a/b?secret=1", reader.JSON, "branches/*?*"), ("contents/docs/SECRET.md?ref=alice", reader.JSON, "contents/*?ref"),
+                                   ("contents/factory.yml?ref=" + SHA, reader.RAW, "contents/*?ref as written"), ("pulls/7", "application/vnd.github.diff", "pulls/N in another form"),
+                                   ("actions/runs/7/jobs?per_page=100&filter=all", reader.JSON, "actions/runs/N/jobs?per_page&filter"), ("actions/workflows/alice.yml/runs?actor=alice", reader.JSON, "actions/workflows/*/runs?*"),
+                                   ("issues?state=open&creator=alice&per_page=100", reader.JSON, "issues?state&creator&per_page"), ("collaborators/alice/permission", reader.RAW, "collaborators/* as written"),
+                                   ("compare/alice...bob", reader.JSON, "compare/*"), (f"commits/{SHA}/pulls", reader.JSON, "commits/SHA/pulls"), ("alice/secret/SHOP", reader.JSON, "*"), ("", reader.JSON, "(the repository)"),
+                                   ("pulls?alice", reader.JSON, "pulls?*"), (None, reader.JSON, "*"), ("x?" + "&".join(f"secret{n}=1" for n in range(40)), reader.JSON, "*?" + "&".join("*" * 12))):
+            self.assertEqual(reader.shape(path, accept), said)
+        words = kept.PATH_WORDS | reader.PARAMETERS | {"N", "SHA", "*"}
+        self.assertNotIn("secret", words)
+        self.assertEqual(reader.PARAMETERS, {"branch", "created", "creator", "direction", "event", "filter", "head", "labels", "page", "path", "per_page", "ref", "sha", "since", "sort", "state", "status"})
+
+    def test_many_shapes_are_said_by_how_many_more(self):
+        run = self.asking(*(f"{a}/{b}" for a in ("git", "tags", "rules", "releases") for b in ("labels", "merge", "refs", "heads")), "git/labels")
+        said = [one.partition(": ")[2] for one in run.lines if "not on the list first" in one]
+        self.assertEqual((len(said), said[0], said[-1]), (reader.SHAPES + 1, "not on the list first: 2 of git/labels.", "not on the list first: and 4 more shapes."))
+
+    def test_every_line_with_a_shape_is_a_shape_and_nothing_else(self):
+        """THE GUARD, of the lines a run has only where something was not on the list."""
+        run = self.asking("contents/src/alice.py", "branches/bob", "issues?creator=carol&state=open")
+        said = [one for one in run.lines if ": not on the list " in one]
+        self.assertEqual(len(said), 12)
+        for one in said:
+            self.assertRegex(one, rf"\AReader {NUMBER}: not on the list (?:first|again, same pass|again, another pass|as a page does): \d+ of [A-Za-z_*()/&?,-]+(?: as written| in another form)?\.\Z")
+        for never in ("alice", "bob", "carol", "src", "shop"):
+            self.assertNotIn(never, "\n".join(run.lines))
+
+    def test_refused_at_the_last_check_it_still_ends_everything(self):
+        """Where the pass is put on, a question off the list is a fault of ours, and no reading goes on past it."""
+        with mock.patch.object(reader, "question", lambda path, accept=reader.JSON, real=reader.question: None if path.startswith("issues/comments/") and sys._getframe(1).f_code.co_name == "__call__" else real(path, accept)):
+            run = Run()
+        self.assertEqual((run.said, run.lines[-1]), ("stopped", f"Reader {NUMBER}: stopped, not on the list."))
 
 
 class TheOffice(unittest.TestCase):

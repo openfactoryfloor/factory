@@ -1141,6 +1141,8 @@ The times are GitHub's answers alone, not the floor's own work or AWS's. "Not mo
 
 The list of fields is `FIELDS` in `factory/copied.py`; an answer not on it is not kept.
 
+What does not fit is left out, the largest first and the lists of changes and requests last, and is asked of GitHub in full at every reading. From 0.160.14 the floor's log says so when the number changes: `Stored copy of 1: 12 answers left out, too large.` Before that version an answer over 2 MB was never in the copy, which a list of a hundred changes can be.
+
 **Who is shown it.** GitHub is asked first whether the person is still let in, as for everything on the floor, and the copy is looked for under the number GitHub gives them. Only people who may write to the project read it or add to it. One made while the repository had another name, or could be seen by other people, is not used.
 
 **Nothing is decided from it.** A deciding press reads GitHub at that moment, by a way the copy is never put in.
@@ -1193,14 +1195,15 @@ The last makes the table, gives the floor's role and the function's leave to get
 
 **The line in the floor's log**, found with the filter `"Feed of"`. It holds fixed words and numbers, the project by GitHub's number for it:
 
-`Feed of 1, part: told 3 (change 2, request 1), rows 3, missed 0; same 1 (changes 1), asked 0, later 0, behind 0, untold 1 (requests 1), different 0; better 0; saw labels 1.`
+`Feed of 1, part: told 3 (change 2, request 1), rows 3, missed 0; same 1 (change 1) of rows, asked 0, later 0, behind 0, untold 1 (requests 1), different 0; better 0; saw labels 1.`
 
 | Word | Says |
 |---|---|
 | `whole`, `part` | Whether that reading asked GitHub everything |
 | `told`, `rows`, `missed` | The deliveries since the last reading, how many rows they left, and whether any may be missing: past a limit, or (from 0.160.0) the feed was made anew |
-| `same`, `different` | What the feed says as GitHub does, and what it does not, or lost. **`different` should be 0**: each needs a cause. From 0.160.2 `different runs 123456`, after `better`, names each by GitHub's number for it, 30 at most. A list in another order, and a branch, have none |
-| `asked` | What would not have been shown until GitHub had answered |
+| `same` | From 0.160.14, each change and request once, however many lists it is on: one that the page would have shown from its delivery before GitHub was asked, and that GitHub then said the same of in every answer that has it. Nothing that waits for GitHub counts (a change just opened, a new version, a label). Beside them, a branch's tip, a merged commit and a record taken away, each by its answer. ` of rows` says that it was counted so: a line without it counted whole answers, and its `same` is left out of the sum |
+| `different` | What the feed says and GitHub does not, or what it lost. **`different` should be 0**: each needs a cause. From 0.160.2 `different runs 123456`, after `better`, names each by GitHub's number for it, 30 at most. A list in another order, and a branch, have none |
+| `asked` | What would not have been shown until GitHub had answered, right or not |
 | `later` | What changed on GitHub again before the reading, after the last delivery about it |
 | `behind` | From 0.160.0: GitHub's answer was older than its own delivery, by GitHub's own times. What its answer does not list has no time, and is `different`. `behind 104, 107`, after `better`, gives GitHub's numbers for them. The same number in two readings more than a minute apart needs a cause: the script below lists those |
 | `untold` | What changed with no delivery to say so. From 0.160.3 also what GitHub says otherwise with no later time, where the feed changed nothing and no delivery told of the thing. GitHub does that by itself: it takes a merged change off its runs |
@@ -1253,7 +1256,7 @@ From 0.160.5. **Refused until a shadow has shown enough**, and only for a floor 
 
 **Nothing is decided from it.** A deciding press reads GitHub at that moment. A merge reads the change, its review status, its records and its tests, at the version the page showed, and is sent only when all of them pass then. Every floor does the same from 0.160.9, whether this is `on` or not.
 
-**The proof.** The last line of `hosting/feed_count.py` is what `FACTORY_FEED_PROOF` takes. The floor refuses `on` unless it says, of this version's way of reading deliveries (`fold`): 100 lines, 5 of them `whole`; 48 hours; 30 deliveries each of changes, requests, pushes, comments, statuses, check suites and runs; and, from 0.160.6, 30 answers that were the `same`, ten of them a change's or a request's or a list of them (`samework`). (`BAR` in `factory/feed.py`.) `better` is written as it was counted. It must be 0, or `late` the same number: whoever has read the written cause of each [late delivery](#the-feed) puts that there, never `better=0` by hand. The floor takes three lines of it at most (`betterlines`), and no two of one project within a day (`sameday`). It also refuses while `explained` is not the number of `doubts`: every `different`, every line with `missed`, every line that could not be compared or read, and every number `behind` in two readings more than a minute apart. The script always writes `explained=0`; whoever has read a written cause for each puts the number there. It is your word: the floor cannot see the log. What no number says, have somebody read: that each kind of happening was seen, and that no other account is on the list.
+**The proof.** The last line of `hosting/feed_count.py` is what `FACTORY_FEED_PROOF` takes. The floor refuses `on` unless it says, of this version's way of reading deliveries (`fold`): 100 lines, 5 of them `whole`; 48 hours; 30 deliveries each of changes, requests, pushes, comments, statuses, check suites and runs; and, from 0.160.6, 30 that were the `same`, ten of them changes or requests (`samework`). From 0.160.14 those are counted one by one, and the count of `same` starts again; no other does. (`BAR` in `factory/feed.py`.) `better` is written as it was counted. It must be 0, or `late` the same number: whoever has read the written cause of each [late delivery](#the-feed) puts that there, never `better=0` by hand. The floor takes three lines of it at most (`betterlines`), and no two of one project within a day (`sameday`). It also refuses while `explained` is not the number of `doubts`: every `different`, every line with `missed`, every line that could not be compared or read, and every number `behind` in two readings more than a minute apart. The script always writes `explained=0`; whoever has read a written cause for each puts the number there. It is your word: the floor cannot see the log. What no number says, have somebody read: that each kind of happening was seen, and that no other account is on the list.
 
 **Turning it on**, by hand, on the floor's function: `FACTORY_FEED=on` and `FACTORY_FEED_PROOF`. The function that takes the deliveries stays at `shadow`. **Back:** `FACTORY_FEED=shadow`. Do that at once if `better` is ever above 0, or a wrong thing is seen.
 

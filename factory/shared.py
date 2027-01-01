@@ -1584,6 +1584,7 @@ class Room(app.Room):
         self.say, self.told = say or (lambda text: None), None      # the server's log, and what was last said there (`tell`)
         self.measure = None          # what to say of the reading that has just ended, once its lease is given back; only where readings are measured (measure.py)
         self.compare = None          # what is left to do of the reading that has just ended, after its lease too: hold the feed against it (feed.py)
+        self.left_out = 0            # how many answers the stored copy had no room for, as last said in the log
         self.unwritten = False       # the last try at writing the stored copy failed (said in the log once)
         self.owed = 0.0              # seconds of the readings' share that readings here used and the store would not write down (`Projects._charge`)
         self.copies = None           # copied.Copies, on a floor that keeps the stored copy (0.155.0)
@@ -2042,8 +2043,11 @@ class Projects(app.Projects):
             answers, written = reading.next_copy(), True
             if not part or late or answers != held or shows and (seen.fed.rows or seen.fed.needs):      # (then also to say when: what was there by then has been drawn)
                 try:
-                    room.copies.write(self, project, answers, whole if part else now, now)
+                    wrote = room.copies.write(self, project, answers, whole if part else now, now)
                     room.unwritten = False
+                    if wrote is not None and wrote[1] != room.left_out:      # (said when it changes, and not at every reading)
+                        room.left_out = wrote[1]
+                        room.say(f"Stored copy of {wrote[0]}: {wrote[1]} answers left out, too large.")
                 except Exception as e:  # noqa: BLE001  (this reading stands; the next asks everything again)
                     if not room.unwritten:
                         room.say(f"The stored copy of {project} could not be written ({type(e).__name__}): until it can, a reading asks GitHub more than it need.")

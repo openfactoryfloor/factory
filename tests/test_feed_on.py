@@ -101,6 +101,16 @@ class ShownFirst(unittest.TestCase):
         self.assertRegex(floor.said[1], r"^Feed of 1, part: told 3 .* different 0; better 0")      # [L8] held against GitHub all the same
         self.assertLess(len(asked), 25, asked)
 
+    def test_it_is_there_first_on_a_project_whose_lists_are_large(self):
+        """A list GitHub answers with too many bytes to keep whole is in the copy all the same: without it nothing could be drawn."""
+        with mock.patch.object(kept, "MAX_BODY", 3_000):
+            floor = On()
+            when = floor.when()
+            floor.busy.prs[106].update(state="closed", closed_at=when, updated_at=when)
+            floor.comes(*change(floor.busy, 106, "closed"))
+            first, report, _ = floor.looked()
+        self.assertEqual(([one["number"] for one in first["closed"]], first["reading"], bare(first)), ([106], True, bare(report)))
+
     def test_nothing_that_happened_is_written_down_before_github_has_said_it(self):
         floor = On()
         steps, seen, when = dict(floor.room.history.steps), [], floor.when()

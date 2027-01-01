@@ -25,10 +25,11 @@ SAW = ("merged", "sent back", "new version", "released", "branch renamed", "reco
 FOLD = 1                         # feed.FOLD of the version whose lines these are: raised with it, and lines from before are left out with --since
 WHEN = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}(?::[0-9]{2})?")
 BEFORE = re.compile(r"([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(?:\.[0-9]{1,6})?(?:Z|\+00:00)? (?:[0-9]{4}/[0-9]{2}/[0-9]{2}/[A-Za-z0-9_.$\[\]-]{1,200} )?(?=Feed of )")
+OF_ROWS = " of rows"             # after `same`, from 0.160.14: changes and requests are counted one by one. A line without it counted whole answers (feed.OF_ROWS)
 WRONG_SAID = 30                  # names of what was different, at most, in one line (feed.WRONG_SAID)
 NUMBER = r"(?:0|[1-9][0-9]{0,8})"
 COUNTED = rf"({NUMBER})(?: \(([a-z ]+ [0-9]+(?:, [a-z ]+ [0-9]+)*)\))?"
-LINE = re.compile(rf"Feed of ([1-9][0-9]{{0,17}}), (whole|part): told {COUNTED}, rows ({NUMBER}), missed ([01]); " + ", ".join(f"{name} {COUNTED}" for name in OUTCOMES).replace(f"behind {COUNTED}, ", f"(?:(behind) {COUNTED}, )?")
+LINE = re.compile(rf"Feed of ([1-9][0-9]{{0,17}}), (whole|part): told {COUNTED}, rows ({NUMBER}), missed ([01]); " + ", ".join(f"{name} {COUNTED}" + (f"(?:{OF_ROWS})?" if name == "same" else "") for name in OUTCOMES).replace(f"behind {COUNTED}, ", f"(?:(behind) {COUNTED}, )?")
                   + rf"; better ({NUMBER})(?:; behind ([1-9][0-9]{{0,8}}(?:, [1-9][0-9]{{0,8}})*))?(?:; different ([a-z]+ [1-9][0-9]{{0,17}}(?:, [a-z]+ [1-9][0-9]{{0,17}})*))?(?:; saw ([a-z0-9, ]+))?\.( It could not be taken out, and is folded again\.)?")
 FAILED = re.compile(r"Feed of [1-9][0-9]{0,17}: could not be compared \([A-Za-z_][A-Za-z0-9_]{0,99}\)\.")
 
@@ -61,7 +62,10 @@ def read(line: str) -> dict | None:
             or which != sorted(set(which)) or len(which) > WRONG_SAID or not {place for place, _ in which} <= set(by.get("different") or {}) \
             or late and not any(by[name] for name in ("behind", "untold", "different")):      # (an answer counts once, by the worst in it: what was behind may be counted in a later one)
         return None
-    return {"project": number, "whole": whole == "whole", "told": told, "rows": int(rows), "missed": int(missed), "by": {name: {"all": sum(of.values()), **of} for name, of in by.items()},
+    things = f"{OF_ROWS}, asked " in line
+    if old and things:                                   # (none was ever written so)
+        return None
+    return {"things": things, "project": number, "whole": whole == "whole", "told": told, "rows": int(rows), "missed": int(missed), "by": {name: {"all": sum(of.values()), **of} for name, of in by.items()},
             "better": int(better), "saw": saw, "again": bool(again), "old": old, "late": late, "which": wrong or ""}
 
 
@@ -75,7 +79,7 @@ def dated(line: str) -> tuple[str, str]:
 
 
 def total(lines, since: str = "", until: str = "") -> dict:
-    out = {"lines": 0, "whole": 0, "with deliveries": 0, "missed": 0, "better": 0, "folded again": 0, "failed": 0, "not read": 0, "twice": 0, "old": 0, "first": None, "last": None,
+    out = {"lines": 0, "whole": 0, "with deliveries": 0, "missed": 0, "better": 0, "folded again": 0, "failed": 0, "not read": 0, "twice": 0, "old": 0, "same before": 0, "first": None, "last": None,
            "projects": set(), "late": {}, "which": {}, "each": [], "told": collections.Counter(), "by": {name: collections.Counter() for name in OUTCOMES}, "saw": collections.Counter()}
     before = set()
     for line in lines:
@@ -113,7 +117,10 @@ def total(lines, since: str = "", until: str = "") -> dict:
         for n in one["late"]:
             out["late"].setdefault((one["project"], n), []).append(when)
         for name, found in one["by"].items():
-            out["by"][name].update(found)
+            if name == "same" and not one["things"]:
+                out["same before"] += bool(found["all"])
+            else:
+                out["by"][name].update(found)
         out["first"], out["last"] = min(out["first"] or when, when), max(out["last"] or when, when)
     return out
 
@@ -136,13 +143,14 @@ def followed(found: dict) -> list[tuple]:
 def words(found: dict) -> str:
     says = lambda one: f"{one[1]} different {one[2]}, better {one[3]}, missed {one[4]}, told " + (", ".join(f"{kind} {one[5][kind]}" for kind in KINDS if kind in one[5]) or "0") + (f", old {one[6]}" if one[6] else "")      # noqa: E731
     out = [f"{found['lines']} lines ({found['whole']} whole, {found['with deliveries']} with deliveries), {len(found['projects'])} projects, {found['first'] or 'no date'} to {found['last'] or 'no date'}",
-           f"deliveries compared: {sum(found['told'].values())}", *(f"  {kind}: {found['told'][kind]}" for kind in KINDS), "outcomes, in answers:"]
+           f"deliveries compared: {sum(found['told'].values())}", *(f"  {kind}: {found['told'][kind]}" for kind in KINDS), "outcomes, in answers (but `same`, which counts each change and request once):"]
     out += [f"  {name}: {by['all']}" + (f" ({', '.join(f'{place} {by[place]}' for place in PLACES if by[place])})" if by["all"] else "") for name, by in found["by"].items()]
     out += [f"better: {found['better']}", f"missed: {found['missed']}", f"folded again: {found['folded again']}", f"could not be compared: {found['failed']}", f"lines that could not be read: {found['not read']}",
             f"behind in two readings more than a minute apart: {len(repeats(found))}", *(f"  number {n} of project {project}: {first} to {last}" for project, n, first, last in repeats(found)),
             f"lines with `different` or `better`: {len(followed(found))}", *(f"  project {one[0]}: {says(one)}; next: {says(after) if after else 'none yet'}" for one, after in followed(found)),
             "what was different, by GitHub's numbers:", *(f"  project {project}: {when} {which}" for (project, when), which in sorted(found["which"].items()) if which),
             f"lines given twice, counted once: {found['twice']}", f"lines of before 0.160.0, left out: {found['old']} (they count another way: what is `behind` was `different`, and less was found)",
+            f"lines of before 0.160.14 whose `same` is left out: {found['same before']} (it counted whole answers; all else in them is counted)",
             "seen:", *(f"  {word}: {found['saw'][word]}" for word in SAW),
             "not in these lines: a project renamed, made private, or taken away and put back; and a delivery sent again within a day (GitHub gives it the same number, and it is dropped before the feed: the receiver's log says so)"]
     return "\n".join(out)
@@ -160,7 +168,7 @@ def proof(found: dict) -> str:
     """What FACTORY_FEED_PROOF is given (feed.short_of). `doubts`: what needs a cause written down and read, each `different`,
     each line with `missed`, each that could not be compared or read, and each number `behind` in two readings a minute apart. Whoever has read the causes writes as many after
     `explained`: this says 0, and never anything else. `better` is said as counted, with how many lines had any (`betterlines`) and
-    how many of those within a day of another of the same project (`sameday`); `late` is the same: 0 here. `same`: the answers the feed changed that were what GitHub says, and `samework`, those of a change or a request:
+    how many of those within a day of another of the same project (`sameday`); `late` is the same: 0 here. `same`: the changes and requests a delivery would have shown rightly before GitHub was asked, with the tips and the like that were right, and `samework`, the changes and requests alone:
     with none, nothing was shown wrong, and nothing would have been shown sooner."""
     same = found["by"]["same"]
     doubts = found["by"]["different"]["all"] + found["missed"] + found["failed"] + found["not read"] + len(repeats(found))

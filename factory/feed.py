@@ -745,17 +745,55 @@ def better(ours, theirs) -> bool:
                 _at(ours, "head", "sha") != _at(theirs, "head", "sha")))
 
 
+def _rows(text: str | None) -> dict:
+    """The changes or requests of an answer, each by its number."""
+    return {_at(row, "number"): row for row in _things(json.loads(text)).values() if _number(_at(row, "number"))} if text is not None else {}
+
+
+def _listing(text: str, path: str, of) -> list:
+    """What a list is sorted by, of these numbers, in the order it has them."""
+    return [Listed(path).order(row)[0] for row in json.loads(text) if _at(row, "number") in of]
+
+
+def moved(held: dict, made: dict, path: str) -> dict:
+    """{number: its row, before or after} of the changes and requests that are not in `made`'s answer as they were in the held one."""
+    was, now = _rows(held[path][1]) if path in held else {}, _rows(made[path][1])
+    return {n: now.get(n) or was[n] for n in was.keys() | now.keys() if was.get(n) != now.get(n)}
+
+
+def right(held: dict, first: dict, asked: dict) -> dict:
+    """{"change": how many, "request": how many} that would rightly have been shown before GitHub was asked: each once, however many
+    answers it is in. One counts when a delivery changed it on the page as it would first be drawn (`first`, by `shown`: nothing of a number that waits for GitHub),
+    and GitHub, asked after, agrees about it in EVERY answer that has it, the order of a list too. An answer that GitHub was not asked for again agrees with nothing."""
+    found, wrong = {}, set()
+    for path in [path for path in {**first, **asked} if place_of(path) in WORK and (path in held or path in first)]:
+        made = {**held, **first}
+        changed = moved(held, first, path) if path in first else {}
+        found.update({n: "change" if path.startswith("pulls") or row.get("pull_request") is not None else "request" for n, row in changed.items()})
+        if path not in asked:
+            wrong |= changed.keys()
+            continue
+        ours, real = _rows(made[path][1]), _rows(asked[path][1])
+        agreed = {n for n in ours.keys() & real.keys() if _agree(ours[n], real[n])}
+        wrong |= (ours.keys() | real.keys()) - agreed
+        if changed and "?" in path and _listing(made[path][1], path, agreed) != _listing(asked[path][1], path, agreed):      # (among those it agrees about: another that has moved moves no more than itself)
+            wrong |= changed.keys()
+    return dict(collections.Counter(what for n, what in found.items() if n not in wrong))
+
+
 def compare(folded: Folded, asked: dict, read_at: float, said_at: dict | None = None, held: dict | None = None, behind: set | None = None, wrong: set | None = None,
-            told_of: frozenset = frozenset()) -> tuple[dict, int]:
+            told_of: frozenset = frozenset(), first: dict | None = None) -> tuple[dict, int]:
     """({outcome: {what of: how many answers}}, how many things would have looked better than GitHub says). `asked`: the
     answers GitHub gave after the feed was read, {question: [tag, text]}. An answer the feed did not change, and GitHub
     did not either, is not counted. `said_at`: the newest time a row gives for each change and request, by its number.
     `held`: the copy's answers before the fold. `behind`, when given, is filled with the numbers of what was behind, and `wrong`
     with (what of, number) of what was different and has a number of its own: an order has none, nor has a branch's tip.
-    `told_of`: the questions a row told the answer to (a branch's tip, a merged commit). Each of the others is one of:
+    `told_of`: the questions a row told the answer to (a branch's tip, a merged commit). `first`: the answers the page would have been
+    drawn with before GitHub was asked (`shown`). Changes and requests that are `same` are counted one by one, by `right`, and not by answers
+    (from 0.160.14). Each of the other answers is one of:
 
-        same         what the feed made is what GitHub says
-        asked        it is not, and GitHub would have been asked before it was shown
+        same         what the feed made is what GitHub says (a branch's tip, a merged commit, a record taken away)
+        asked        it is not, or it is but of a change or a request held back: GitHub would have been asked before it was shown
         later        GitHub's own time for it is after the feed was read, and after every row about it: its delivery had not come yet
         behind       GitHub's own time for it is before the row's: its answer had not caught up with its delivery. Never said of
                      what GitHub's answer does not list: that has no time to go by
@@ -810,8 +848,15 @@ def compare(folded: Folded, asked: dict, read_at: float, said_at: dict | None = 
                 verdicts += [WRONG if path in folded.patched or said_at.keys() & ours.keys() else UNTOLD] if [order(row)[0] for row in said] != [order(row)[0] for row in theirs] else []
             if verdicts == [SAME] and path not in folded.patched:
                 continue
+            if verdicts == [SAME] and place_of(path) in WORK:      # right: each thing in it is counted by itself below, but for those that would have waited
+                if held and first is not None and path in first and not moved(held, folded.answers, path).keys() - moved(held, first, path).keys():
+                    continue
+                verdicts = [TO_ASK]
         counts = out.setdefault(max(verdicts, key=OUTCOMES.index), {})
         counts[place_of(path)] = counts.get(place_of(path), 0) + 1
+    shown_right = right(held, first, asked) if held and first else {}
+    if shown_right:
+        out[SAME] = {**out.get(SAME, {}), **shown_right}
     return out, looked
 
 
@@ -819,7 +864,7 @@ def saw(fed: Fed, held: dict, at: float, asked: dict, read_at: float) -> dict:
     """{one of SAW: how many} of what this reading's rows, and what GitHub then answered, show to have happened. For counting
     alone: nothing else goes by it."""
     out, view = collections.Counter(), _View(held)
-    if read_at - at >= DAY:
+    if at and read_at - at >= DAY:                       # (0: there was no copy, and nobody knows how long it was quiet)
         out["after a quiet day"] = 1
     for n, row in {(row["kind"], row["value"]["number"]): row for row in fed.rows if "value" in row}.items():      # (the last of each)
         new, was = row["value"], view.held("pulls" if row["kind"] == "change" else "issues", n[1])
@@ -834,7 +879,7 @@ def saw(fed: Fed, held: dict, at: float, asked: dict, read_at: float) -> dict:
     gone = {row["n"] for row in gone_in(held, fed) if row["what"] == "comment"}
     for path, (_, text) in asked.items():
         place, new, was = place_of(path), _things(json.loads(text)), _things(view.get(path))
-        if place == "comments" and path not in held or place not in ("comments", "statuses", "runs"):
+        if place == "comments" and path not in held or place == "statuses" and not at or place not in ("comments", "statuses", "runs"):
             continue
         if place == "comments":
             out["record deleted"] += len({n for n in gone & was.keys() if n not in new})
@@ -847,6 +892,7 @@ def saw(fed: Fed, held: dict, at: float, asked: dict, read_at: float) -> dict:
     return {word: out[word] for word in SAW if out[word]}
 
 
+OF_ROWS = " of rows"             # after `same`: how it has counted since 0.160.14. What a line without it says is the `same` is another count
 BEHIND_SAID = 30                 # numbers of what was behind, at most, in one line
 WRONG_SAID = 30                  # and of what was different
 
@@ -858,7 +904,7 @@ def line(number: int, fed: Fed, found: dict, looked: int, whole: bool, seen: dic
     def counted(of):
         return f"{sum(of.values())}" + (f" ({', '.join(f'{name} {n}' for name, n in sorted(of.items()))})" if of else "")
     return f"Feed of {number}, {'whole' if whole else 'part'}: told {counted(fed.told)}, rows {len(fed.rows)}, missed {int(fed.missed is not None)}; " \
-        + ", ".join(f"{outcome} {counted(found.get(outcome, {}))}" for outcome in OUTCOMES) + f"; better {looked}" \
+        + ", ".join(f"{outcome} {counted(found.get(outcome, {}))}{OF_ROWS if outcome == SAME else ''}" for outcome in OUTCOMES) + f"; better {looked}" \
         + (f"; behind {', '.join(str(n) for n in sorted(behind)[:BEHIND_SAID])}" if behind else "") \
         + (f"; different {', '.join(f'{place} {n}' for place, n in sorted(wrong)[:WRONG_SAID])}" if wrong else "") \
         + (f"; saw {', '.join(f'{word} {n}' for word, n in seen.items())}" if seen else "") + "."
@@ -1039,7 +1085,7 @@ class Feed:
         behind, wrong = set(), set()
         told_of = frozenset("branches/" + urllib.parse.quote(row["branch"], safe="") if row["kind"] == "tip" else "final commits/" + commit
                             for row in seen.fed.rows if row["kind"] in ("tip", "merged") for commit, _ in row.get("commits") or [(None, None)])
-        found, looked = compare(folded, asked, seen.at, said_at, held, behind, wrong, told_of)
+        found, looked = compare(folded, asked, seen.at, said_at, held, behind, wrong, told_of, shown(held, at, seen.fed, seen.known(held)))
         rows_, needs = open_still(seen, held, asked, whole) if seen.on else ([], set())      # (only held against GitHub: every reading takes out all it has compared, as it always did)
         done = self.taken(seen, [*rows_, *([] if whole else folded.gone)], needs, frozenset() if whole or not seen.on else seen.dropped or frozenset())
         return line(seen.number, seen.fed, found, looked, whole, saw(seen.fed, held, at, asked, seen.at), behind, wrong) + ("" if done else " It could not be taken out, and is folded again.")

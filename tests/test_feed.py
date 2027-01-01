@@ -1487,6 +1487,103 @@ class Compared(unittest.TestCase):
         self.assertRegex(line, r", untold 0, different 0; better 0\.$")
         self.assertEqual((floor.there().rows, floor.there().needs, floor.there().told), ([], {}, {}))
 
+    def same(self, *happens, on=False, lost=()):
+        """What the line says is the `same`, and the whole line, after these happened one after another and a reading."""
+        floor = Floor()
+        floor.room.copies.feed.on = on
+        floor.reading()
+        floor.said.clear()
+        floor.at[0] += 90
+        for one in happens:
+            one(floor)
+            floor.at[0] += 5
+        if lost:
+            item = floor.table.get(tc.KEY)
+            floor.table.put(tc.KEY, {**item.value, "answers": copied.pack({path: said for path, said in floor.held().items() if not path.startswith(lost)})})
+        floor.reading()
+        line = next(said for said in floor.said if said.startswith("Feed of 1"))
+        return re.search(r"; same (.*?) of rows, asked", line).group(1), line
+
+    @staticmethod
+    def moves(n, action="edited", **more):
+        """A change or a request moves on GitHub, and its delivery comes."""
+        def happens(floor):
+            now = {name: floor.when() if value == "now" else value for name, value in more.items()}
+            of_ = floor.busy.prs if n in floor.busy.prs else floor.busy.issues
+            of_[n].update(**now, updated_at=floor.when())
+            floor.comes(*(change(floor.busy, n, action) if of_ is floor.busy.prs else request(floor.busy, n, action, closed_at=of_[n].get("closed_at"))))
+        return happens
+
+    @staticmethod
+    def recorded(n=104):
+        """A review record on a change: it moves the change, and only the record is told of."""
+        def happens(floor):
+            said = {**floor.busy.comments[n][0], "id": 7000 + n, "created_at": floor.when(), "updated_at": floor.when()}
+            floor.busy.comments[n].append(said)
+            floor.busy.prs[n]["updated_at"] = floor.when()
+            floor.comes(*delivery(floor.busy, "issue_comment", "created", issue={"number": n}, comment=said))
+        return happens
+
+    def test_the_same_is_counted_by_the_change_or_request_and_once_for_each(self):
+        moves, merged = self.moves, self.moves(106, "closed", state="closed", merged_at="now", closed_at="now", merge_commit_sha="a" * 40)
+        closed, asked = self.moves(11, "closed", state="closed", closed_at="now"), self.moves(12, title="Another request")
+        for name, happens, right in (
+                ("merged", [merged], "1 (change 1)"), ("closed", [moves(106, "closed", state="closed", closed_at="now")], "1 (change 1)"), ("another title", [moves(104, title="Another")], "1 (change 1)"),
+                ("another title, twice", [moves(104, title="Another"), moves(104, title="A third")], "1 (change 1)"), ("a request closed", [closed], "1 (request 1)"), ("a request edited", [asked], "1 (request 1)"),
+                ("four of them", [merged, moves(104, title="Another"), closed, asked], "4 (change 2, request 2)"), ("merged, and a record on another of the same lists", [merged, self.recorded()], "1 (change 1)"),
+                ("another title, and a change opened above it", [moves(104, title="Another"), lambda floor: (opens(floor), floor.comes(*change(floor.busy, 130, "opened")))], "1 (change 1)")):
+            for on in (False, True):
+                with self.subTest(name, on=on):
+                    found, line = self.same(*happens, on=on)
+                    self.assertEqual(found, right, line)
+                    self.assertRegex(line, r"different 0; better 0[.;]")
+
+    def test_what_waits_for_github_is_never_the_same(self):
+        """Right as it is, nothing of it would have been shown before GitHub had answered."""
+        moves = self.moves
+        for name, happens in (("opened", [lambda floor: (opens(floor), floor.comes(*change(floor.busy, 130, "opened")))]), ("a new version", [moves(104, "synchronize", head={"sha": "9" * 40, "ref": "change-104", "repo": {"full_name": mb.SHOP}})]),
+                              ("a label", [moves(104, "labeled", labels=[{"name": "x"}])]), ("a request's label", [moves(11, "labeled", labels=[{"name": "feature"}, {"name": "x"}])]), ("a record", [self.recorded()]),
+                              ("another title, then a record on it", [moves(104, title="Another"), self.recorded()]), ("closed by somebody not known to write", [moves(106, "closed", state="closed", closed_at="now", user={"login": "mallory", "type": "User", "id": 66})]),
+                              ("a request reopened", [moves(11, "reopened", state="open")])):
+            with self.subTest(name):
+                found, line = self.same(*happens)
+                self.assertEqual(found, "0", line)
+                self.assertRegex(line, r"asked [1-9]")
+
+    def test_and_github_must_agree_in_every_answer_that_has_it(self):
+        moves = self.moves
+        silent = lambda floor: floor.busy.prs[106].update(title="Changed again, and nobody said so", updated_at=floor.when())      # noqa: E731
+        merged = moves(106, "closed", state="closed", merged_at="now", closed_at="now")
+        self.assertEqual(self.same(merged, silent)[0], "0")
+        self.assertEqual(self.same(merged, moves(104, title="Another"), silent)[0], "1 (change 1)")
+        real, lists = feed._View.place, []
+        for what in ("pulls", "issues"):                 # the feed has it wrong in one list, and right in all else
+            with mock.patch.object(feed._View, "place", lambda one, where, n, value, what=what: real(one, where, n, {**value, "title": "Wrong"} if where == what and n == 104 else value)):
+                found, line = self.same(merged, moves(104, title="Another"))
+                lists.append(found)
+                self.assertRegex(line, r"different [1-9]")
+        self.assertEqual(lists, ["1 (change 1)"] * 2)
+        row = lambda n, title="T", at="2026-03-10T08:00:00Z": {"number": n, "title": title, "state": "open", "labels": [], "created_at": at, "updated_at": at}      # noqa: E731
+        path, one = "pulls?state=open", "pulls/5"
+        said = lambda *rows_: ["", json.dumps(list(rows_))]      # noqa: E731
+        held, first = {path: said(row(6), row(5)), one: ["", json.dumps(row(5))]}, {path: said(row(6), row(5, "New")), one: ["", json.dumps(row(5, "New"))]}
+        self.assertEqual(feed.right(held, first, dict(first)), {"change": 1})
+        for name, asked in (("one not asked again", {path: first[path]}), ("it is not there", {**first, path: said(row(6))}), ("nothing asked", {}),
+                            ("as it was", dict(held)), ("one of the two as it was", {**first, one: held[one]})):
+            self.assertEqual(feed.right(held, first, asked), {}, name)
+        early, late = row(5, "New"), row(6, at="2026-03-10T09:00:00Z")
+        self.assertEqual([feed.right({path: said(late, row(5))}, {path: said(late, early)}, {path: said(*order)}) for order in ((late, early), (early, late))], [{"change": 1}, {}])      # the same rows, in another order
+        for others in ((row(6, "Otherwise"), row(5, "New")), (row(5, "New"), row(6, "Otherwise", "2026-03-10T07:00:00Z")), (row(7), row(6), row(5, "New")), (row(5, "New"),)):      # another thing in the same list is another thing
+            self.assertEqual(feed.right(held, first, {**first, path: said(*others)}), {"change": 1})
+
+    def test_with_no_copy_yet_nothing_is_said_to_have_been_quiet_or_sent_back(self):
+        floor = Floor()
+        floor.room.copies.feed.look(1, ACCOUNT, mb.SHOP)
+        for _ in range(2):
+            floor.comes(*request(floor.busy, 11, updated_at=floor.when()))
+        floor.reading()
+        self.assertRegex(floor.said[-1], r"^Feed of 1, whole: told 2 \(request 2\), rows 2, missed 1; same 0 of rows, .* better 0\.$")
+
     def test_a_feed_made_anew_says_that_something_was_missed_until_a_reading_has_taken_it_out(self):
         """One is made anew after a delete as well (`leave`: a second look that failed), and what was deleted is not known."""
         floor = Floor()
@@ -1839,6 +1936,16 @@ class AddedUp(unittest.TestCase):
         self.assertIsNone(count.followed(count.total([self.GOOD, self.GOOD.replace("Feed of 1,", "Feed of 2,").replace("08:00:01", "08:00:09")]))[0][1])      # another project's is no next
         none = "2026-03-10T08:00:03 Feed of 1, part: told 0, rows 0, missed 0; same 0, asked 0, later 0, behind 0, untold 0, different 0; better 0."
         self.assertIsNone(count.followed(count.total([self.GOOD, none]))[0][1])      # nor is one that told of nothing
+
+    def test_the_same_of_a_line_that_counted_answers_is_left_out_and_all_else_of_it_counts(self):
+        count, new = self.script(), self.GOOD.replace("same 2 (changes 1, requests 1)", "same 2 (change 1, request 1) of rows").replace("08:00:01", "08:00:02")
+        found = count.total([self.GOOD, new])
+        self.assertEqual((found["lines"], found["told"]["change"], found["by"]["same"]["all"], found["by"]["different"]["all"], found["same before"]), (2, 4, 2, 10, 1))
+        self.assertIn(" same=2 samework=2 ", count.proof(found))
+        self.assertIn("lines of before 0.160.14 whose `same` is left out: 1 ", count.words(found))
+        self.assertEqual(count.OF_ROWS, feed.OF_ROWS)
+        for bad in (new.replace(" of rows", " of  rows"), new.replace(" of rows", " of rows of rows"), self.GOOD.replace("asked 0", "asked 0 of rows"), new.replace(" behind 0,", "")):
+            self.assertEqual(count.total([bad])["not read"], 1, bad)
 
     def test_a_line_of_before_is_left_out_and_said(self):
         count, old = self.script(), self.GOOD.replace(" behind 0,", "")

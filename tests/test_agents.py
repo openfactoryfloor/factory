@@ -574,7 +574,7 @@ class Looking(Case):
             theirs, its = self.ask("GET", "/api/v1/" + path, mine=self.mine)[:2], self.look(path, key)
             its[1].pop("link", None)
             theirs[1].pop("github", None)                # (what the reading cost the person whose it was: theirs alone)
-            for one in theirs[1].get("projects") or []:
+            for one in [*(theirs[1].get("projects") or []), *(its[1].get("projects") or [])]:
                 one.pop("summary", None)                 # (what this copy happens to hold for them already)
             if theirs[0] == 200:                         # and what the person may do beyond looking is never said of the agent
                 theirs = (200, agents.only_looks({"projects": "list_projects"}.get(path, path.rpartition("/")[2]), theirs[1]))

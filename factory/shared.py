@@ -2172,6 +2172,19 @@ class Projects(app.Projects):
     def _known(self, project: str):
         return super()._known(project) or self._behind(project, self.room.glance())
 
+    def last_reading(self, project: str) -> dict | None:
+        """(0.160.30) The reading the project's page would open from, whichever copy of the server made it: the reader's, everybody's or this
+        person's own, the latest. Until then the list knew only what this copy had in its memory, which begins empty."""
+        room = self.room
+        try:
+            said, found = room.look(), room.copies.behind(self, project) if room.copies is not None else None
+        except (app.CannotAnswer, stores.StoreError):
+            return None
+        report = found[0] if found is not None else None
+        if said.get("history") and (report is None or later_of(report, said.get("newest")) is not report):
+            room.history.catch_up(said["history"])
+        return later_of(later_of(report, room.history.reading), app.kept_reading(self))
+
     def _behind(self, project: str, said: dict) -> dict | None:
         """The last reading the reader (reader.py) kept, for somebody who may write, where it is switched on. It is for SHOWING, as all that
         is kept is: a press reads GitHub. The reader is started when something came since, or nothing was checked for READER_QUIET, and

@@ -124,6 +124,7 @@ const THEMES = [{"name": "classic", "label": "Classic", "drawing": "factory"}, {
   [data-drawing="transit"] .loading #history { position: relative; }
   .loading #log:empty { height: 300px; }
   .loading #log:empty::before { content: ""; position: absolute; inset: 12px; background: repeating-linear-gradient(to bottom, color-mix(in srgb, currentColor 16%, transparent) 0 12px, transparent 12px 30px); }
+  .sk-rows .sk { display: block; height: 14px; margin: 14px 0; } .sk-rows .sk:nth-child(3n + 2) { width: 82%; } .sk-rows .sk:nth-child(3n) { width: 64%; } .pills .sk { width: 6em; }
   .tr-board .sk { width: 3em; } .tr-board .sk.sk-label { width: 14em; }
   @media (max-width: 900px) { [data-drawing="transit"] .sk-stage { margin: 0 16px; } }
   /* How far a reading that is being made has got, beside the words that say one is. Words that change while one is made are laid in one cell over hidden copies of every wording they may take (`.room`): the cell is the size of the longest of them at whatever width there is, and wraps like any words, so nothing moves when one is said, changes or goes, and nothing reaches past the window. */
@@ -931,6 +932,12 @@ function notReady(got) {
   return [el("p", null, got.why), go];
 }
 let asksAgain = null;
+// (0.160.30) What is still to come in a section: grey rows, in the one loading style (`.sk`), until the answer takes their place.
+function waitRows(n) {
+  const box = el("div", "sk-rows"); box.setAttribute("aria-hidden", "true");
+  for (let i = 0; i < n; i++) box.append(el("span", "sk"));
+  return box;
+}
 function showAsk() {
   const d = drawer("Request a change", []), top = el("div", "ask-top"), form = el("div", "act"), chat = el("div", "talk"), list = el("div");
   d.append(top, form, chat, list);
@@ -942,6 +949,7 @@ function showAsk() {
   go.type = "button"; said.setAttribute("role", "status");
   add(form, tl, title, wl, what, go, said);
   form.hidden = true;
+  top.append(waitRows(4)); list.append(waitRows(6));
   let timer = null, sending = false, last = null, talking = null;
   // What was sent from this window, from each send's own answer: shown at once, until a reading of the list has it
   // (GitHub's list of issues can take a moment to show a new one), for ten minutes at most.
@@ -1058,7 +1066,7 @@ function showAsk() {
     if (!d.isConnected) return;
     let got;
     try { got = await api("projects/" + project + "/my-requests"); }
-    catch (e) { if (e.signIn) return askToSignIn(); if (d.isConnected) { top.replaceChildren(el("p", "warn", String(e.message || e))); later(); } return; }
+    catch (e) { if (e.signIn) return askToSignIn(); if (d.isConnected) { top.replaceChildren(el("p", "warn", String(e.message || e))); if (!last) list.replaceChildren(); later(); } return; }
     if (!d.isConnected) return;
     fill(got); if (switchingOn(got)) later(15000); else if (moving(withSent(got))) later(); else clearTimeout(timer);
   };
@@ -1142,7 +1150,6 @@ function showAsk() {
     });
     draw(); poll();
   }
-  top.append(el("p", "quiet", "Reading your requests…"));
   read();
   return d;
 }
@@ -3649,7 +3656,7 @@ async function startAgain() {
   // The repositories you can reach on GitHub changed while the list was being shown (the server said `restart`):
   // the list is asked for again from the first page, in place of what was loaded. The floor shown stays shown.
   try {
-    const listed = await api("projects");
+    const listed = await api("projects"); listing = false;
     const first = listed.projects || [];
     floors = first.some(f => f.id === project) || !project ? first : [floors.find(f => f.id === project) || {id: project}].concat(first.filter(f => f.id !== project));
     floorsNext = nextOf(listed);
@@ -3658,6 +3665,7 @@ async function startAgain() {
     if (!listedQuietly) sayMore("Your repositories changed: listed again.");
   } catch (e) {
     if (e.signIn) { askToSignIn(); return; }
+    if (listing) { listing = false; if (section === "home") drawSection(); }
     sayMore("Could not list more projects: " + String(e.message || e));
   }
 }
@@ -3889,6 +3897,7 @@ async function read(again) {
   if (!unset.hidden) { unset.hidden = true; document.getElementById("stage").hidden = false; }      // asked again: perhaps it has been set up since
   try {
     if (!project && given) {
+      listing = true;
       const one = given.access;
       floors = [{id: one.project, standing: one.standing, archived: one.archived, may: one.may}];
       if (named()) history.replaceState(null, "", "#" + one.project);      // its record's own spelling
@@ -4405,12 +4414,14 @@ function stopLoading() {
   document.body.classList.remove("loading");
   for (const e of document.querySelectorAll("[aria-busy]")) e.removeAttribute("aria-busy");
   for (const e of document.querySelectorAll(".sk-stage")) e.remove();
+  if (section !== "floor" && !document.body.classList.contains("ready")) drawSection();      // (a section's own grey rows go)
   document.getElementById("history").hidden = !past;
   document.getElementById("logbox").hidden = !(past && past.steps.length);
   if (!shape) { const below = document.getElementById("transit-below"); below.replaceChildren(); below.hidden = true; document.getElementById("key").hidden = true; }
   else if (tr && tr.board && tr.board.querySelector(".sk")) tr.board.replaceChildren();      // no reading came: as before, an empty board
 }
 startLoading();
+queueMicrotask(drawSection);                              // (when the address has been read, at the foot of this script) the section's heading and its grey rows
 (async () => {
   opened = await openAtOnce();
   if (opened) me = opened.me; else try { me = await api("me"); } catch (e) { /* an older or broken server: read as before */ }
@@ -4759,7 +4770,7 @@ function sectionHome() {
   const plain = (x, act) => add(el("div", "s-row two"), named(x, x.pushed), act);
   list("Factories", factories, x => {
     const s = x.factory !== "open" ? null : x.id === project && state ? summaryNow() : (floors.find(f => f.id === x.id) || {}).summary;
-    const pills = !s ? [pill("idle", "Not read yet")] : [...(s.merge ? [pill("wait", s.merge + " to merge")] : []), ...(s.review ? [pill("wait", s.review + " to review")] : []),
+    const pills = !s ? (listing || (document.body.classList.contains("loading") && !floors.length) ? [el("span", "sk")] : []) : [...(s.merge ? [pill("wait", s.merge + " to merge")] : []), ...(s.review ? [pill("wait", s.review + " to review")] : []),
       ...(s.held ? [pill("wait", s.held + " held")] : []), ...(s.building ? [pill("idle", s.building + " building")] : [])];
     if (s && !pills.length) pills.push(add(el("span", "pill go"), icon("check", "Nothing waiting")));
     // (v0.141.0) counts older than a day are said to be, from the reading's own time
@@ -4859,6 +4870,7 @@ function listSections() {
     return s.id === "home" ? [heading(o), li] : s.id === "floor" || s.id === "setup" ? [heading((bare || project).split("/")[1]), li] : [li]; }));
 }
 let shownAt = null;              // the address last given to a section (another organisation's home is another address)
+let listing = false;                                        // (0.160.30) is the list of projects still to come, behind a project opened at once?
 let drawnSection = null;          // the project and section last drawn from a reading, so a new reading redraws it in place rather than afresh
 function drawSection() {
   const panel = document.getElementById("panel");
@@ -4867,7 +4879,10 @@ function drawSection() {
   drawFloorBits();
   const ready = document.body.classList.contains("ready");
   drawnSection = ready ? project + "/" + section : null;
-  if (section === "floor" || (!ready && section !== "setup" && !(orgWide(section) && (project || repos || reposWhy)))) return;      // All projects needs only the listing; Set up, nothing
+  if (section === "floor" || (!ready && section !== "setup" && !(orgWide(section) && (project || repos || reposWhy)))) {
+    if (section !== "floor" && document.body.classList.contains("loading")) add(panel, sectionHead(section === "home" ? org || "" : SECTIONS.find(x => x.id === section).label), add(card(null), waitRows(9)));
+    return;
+  }      // All projects needs only the listing; Set up, nothing
   sectionHost = panel;
   try { SECTIONS.find(x => x.id === section).show(); } finally { sectionHost = null; }
 }

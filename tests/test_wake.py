@@ -160,6 +160,25 @@ class ThePage(unittest.TestCase):
         self.floor.projects.begin(mb.SHOP)
         self.assertEqual(self.floor.starts, [])
 
+    def test_the_list_of_projects_says_what_waits_in_a_reading_this_copy_never_made(self):
+        self.keeps()
+        people = app.Floors.__new__(app.Floors)
+        people.floors = {mb.SHOP: self.floor.projects}
+        self.assertIsNone(app.kept_reading(self.floor.projects))      # nothing in this copy's memory
+        listed = app.with_summaries(people, {"projects": [{"id": mb.SHOP}]})
+        self.assertEqual(listed["projects"][0]["summary"], app.summary_of(self.floor.readings.reading(1, [mb.SHOP, self.floor.projects.repository[1] is True])))
+        self.assertEqual(self.floor.wire.asked, [])
+
+    def test_with_no_reader_the_list_says_it_from_the_kept_history(self):
+        self.floor.switch(False)
+        self.floor.shown()
+        floor = self.floor.projects
+        del floor.kept[(mb.SHOP, "report")]
+        self.floor.room.newest = None
+        self.floor.wire.asked.clear()
+        self.assertEqual(app.summary_of(floor.last_reading(mb.SHOP))["merge"], app.summary_of(Floor.made)["merge"])
+        self.assertEqual(self.floor.wire.asked, [])
+
     def test_something_came_since_the_reader_is_started_once_and_the_page_says_so(self):
         self.keeps()
         self.floor.told(changes=[1])

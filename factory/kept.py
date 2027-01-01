@@ -34,7 +34,7 @@ import urllib.request
 from . import review_gate
 
 FLOOR = 0.1                      # the part of the hourly allowance this will not spend
-MAX_BODY = 2_000_000             # an answer larger than this is not kept (bytes)
+MAX_BODY = 2_000_000             # an answer larger than this is not kept here, whole as GitHub gave it (bytes)
 MAX_KEPT = 6000                  # answers kept for one project; the least lately used go first
 FORMAT = 1
 
@@ -318,7 +318,8 @@ class KeptHub(review_gate.GitHub):
 
     def conditional(self, path: str, accept: str = "application/vnd.github+json") -> tuple[bytes, bool, str | None]:
         """(the answer, whether GitHub said anything new, GitHub's tag for that very answer): False when it answered
-        "not modified" to the tag kept, and the tag is then the one kept with the answer handed back."""
+        "not modified" to the tag kept, and the tag is then the one kept with the answer handed back. An answer too large to keep
+        here (MAX_BODY) has its tag all the same: the stored copy keeps the few fields of it that it needs (copied.py)."""
         return self._conditional(path, accept) if self.spent is None else self._timed(path_kind(path), lambda: self._conditional(path, accept))
 
     def _conditional(self, path: str, accept: str) -> tuple[bytes, bool, str | None]:
@@ -343,7 +344,7 @@ class KeptHub(review_gate.GitHub):
                             self.store.put(key, tag, raw.decode("utf-8"))
                         except UnicodeDecodeError:
                             pass                         # not text: asked for again next time
-                    return raw, True, tag if tag and len(raw) <= MAX_BODY else None
+                    return raw, True, tag or None
             except urllib.error.HTTPError as e:
                 if e.code == 304 and held:               # nothing changed: free, and what was kept is the answer
                     self._note(e.headers, free=True, path=path)

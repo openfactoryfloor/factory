@@ -58,6 +58,7 @@ from . import store as stores
 from .fields import CHANGE, DAYS, OTHER, REQUEST, TITLE, change_bones, merges, pick, request_bones
 
 OFF, SHADOW, ON = MODES = ("off", "shadow", "on")        # (`on` is the floor's alone: the receiver writes the same under `shadow`)
+COUNT = 3                        # how `same` is counted: one more whenever that changes (1: whole answers; 2, 0.160.14: each change and request; 3, 0.160.16: only those a delivery told of)
 FOLD = 1                         # one more whenever `fold`, or what is kept of a delivery, changes: what was counted before then proves nothing of it
 # The least a shadow must have shown before `on`, on a floor whose accounts are all its owner's own: hosting/feed_count.py adds it up from the floor's log
 BAR = {"lines": 100, "whole": 5, "hours": 48, "same": 30, "samework": 10, "change": 30, "request": 30, "push": 30, "comment": 30, "status": 30, "suite": 30, "run": 30}
@@ -117,14 +118,14 @@ LATE_LINES = 3                   # lines of a proof whose `better` may be a deli
 
 
 def short_of(proof: str) -> list[str]:
-    """What the shadow's proof (FACTORY_FEED_PROOF, as hosting/feed_count.py writes it: "fold=1 lines=120 ...") lacks of BAR;
+    """What the shadow's proof (FACTORY_FEED_PROOF, as hosting/feed_count.py writes it: "fold=1 count=3 lines=120 ...") lacks of BAR;
     [] when it is all there. `better`, as it was counted, must be 0, or all of it `late`: each a close whose delivery was only late, proved
     by hand (docs/SERVERLESS.md), in LATE_LINES lines at most (`betterlines`) and no two of one project within a day (`sameday`). Each of the `doubts` (`different`, `missed`, and what could
     not be compared or read) must be `explained`, by somebody who has written its cause down. It is the owner's word, held to numbers: what no count can say is a person's to have read."""
     said = dict(re.findall(r"([a-z]+)=([0-9]{1,9})(?= |$)", proof))
     better, late, lines, sameday = (int(said.get(name, -1)) for name in ("better", "late", "betterlines", "sameday"))
     right = better == late and sameday == 0 and (better > 0) == (lines > 0) and 0 <= lines <= min(LATE_LINES, better)
-    return (["fold"] if said.get("fold") != str(FOLD) else []) + ([] if right else ["better"]) + (["explained"] if "doubts" not in said or said.get("explained") != said["doubts"] else []) + [name for name, least in BAR.items() if int(said.get(name, 0)) < least]
+    return (["fold"] if said.get("fold") != str(FOLD) else []) + (["count"] if said.get("count") != str(COUNT) else []) + ([] if right else ["better"]) + (["explained"] if "doubts" not in said or said.get("explained") != said["doubts"] else []) + [name for name, least in BAR.items() if int(said.get(name, 0)) < least]
 
 
 # ── the form of a row ─────────────────────────────────────────────────────────────────────────────────────────────
@@ -755,6 +756,16 @@ def _listing(text: str, path: str, of) -> list:
     return [Listed(path).order(row)[0] for row in json.loads(text) if _at(row, "number") in of]
 
 
+def fell_off(was: dict, ours: dict, real: dict, path: str, heard) -> set:
+    """The numbers that GitHub's full list lost at its end because others came in above them, in this very reading [M11]. All must hold: the list
+    was full and is; what came in was told of by a row (`heard`) and had been held back from `ours`; what left is the last of `ours`, in the list's own order; and no more
+    left than came in. Only for a list of one page."""
+    if "?" not in path or Listed(path).page is not None or not len(was) == len(ours) == len(real) == Listed(path).size:
+        return set()
+    came = [n for n in real.keys() - ours.keys() - was.keys() if n in heard]
+    return set(sorted(ours, key=lambda n: Listed(path).order(ours[n]))[:len(came)]) - real.keys()
+
+
 def moved(held: dict, made: dict, path: str) -> dict:
     """{number: its row, before or after} of the changes and requests that are not in `made`'s answer as they were in the held one."""
     was, now = _rows(held[path][1]) if path in held else {}, _rows(made[path][1])
@@ -808,7 +819,8 @@ def compare(folded: Folded, asked: dict, read_at: float, said_at: dict | None = 
         behind       GitHub's own time for it is before the row's: its answer had not caught up with its delivery. Never said of
                      what GitHub's answer does not list: that has no time to go by
         untold       GitHub says something new that no delivery told of; or something else, with no later time, in an answer the
-                     feed did not change and of a thing no row told of: the feed made nothing, and GitHub changed its own answer
+                     feed did not change and of a thing no row told of: the feed made nothing, and GitHub changed its own answer. Or the last
+                     of a full list, gone off its end as another came in (`fell_off`)
         different    the feed made something that GitHub does not say, or lost something that was there or that a row told of"""
     out, looked, late, said_at = {}, 0, _stamp(read_at - 10), said_at or {}
     numbers = folded.needs["changes"] | folded.needs["requests"] | folded.needs["comments"]
@@ -831,6 +843,7 @@ def compare(folded: Folded, asked: dict, read_at: float, said_at: dict | None = 
         else:
             said, theirs, verdicts = json.loads(folded.answers[path][1]), json.loads(text), [SAME]
             ours, real, was = _things(said), _things(theirs), _things(json.loads(held[path][1])) if held and path in held else {}
+            fell = fell_off(was, ours, real, path, said_at) if place_of(path) in WORK else set()
             for n in ours.keys() | real.keys():
                 mine, row = ours.get(n), real.get(n)
                 if n in ours and n in real and _agree(mine, row):
@@ -840,7 +853,7 @@ def compare(folded: Folded, asked: dict, read_at: float, said_at: dict | None = 
                 if told(path, n):
                     verdicts.append(TO_ASK)
                 elif n not in real:
-                    verdicts.append(fault)
+                    verdicts.append(UNTOLD if n in fell and not heard else fault)
                 elif at(row) <= heard:                   # GitHub's answer has nothing in it later than what was told: whatever is not the same is its lag, or our fault
                     verdicts.append(BEHIND if at(row) < heard else fault)
                 elif n not in ours and n in was and at(was[n]) >= at(row):
@@ -902,7 +915,7 @@ def saw(fed: Fed, held: dict, at: float, asked: dict, read_at: float) -> dict:
     return {word: out[word] for word in SAW if out[word]}
 
 
-OF_ROWS = " of rows"             # after `same`: how it has counted since 0.160.14. What a line without it says is the `same` is another count
+OF_ROWS = " of told rows"        # after `same`: how it has counted since 0.160.16. What a line without it says is the `same` is another count (" of rows": that of 0.160.14)
 BEHIND_SAID = 30                 # numbers of what was behind, at most, in one line
 WRONG_SAID = 30                  # and of what was different
 

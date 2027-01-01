@@ -616,7 +616,7 @@ class InSeconds(unittest.TestCase):
 
 class Proven(unittest.TestCase):
     """`on` is a setting, refused until the shadow's numbers are there."""
-    WHOLE = "fold=1 lines=100 whole=5 hours=48 same=30 samework=10 better=0 late=0 betterlines=0 sameday=0 doubts=2 explained=2 change=30 review=0 request=30 push=30 comment=30 status=30 suite=30 run=30"
+    WHOLE = "fold=1 count=3 lines=100 whole=5 hours=48 same=30 samework=10 better=0 late=0 betterlines=0 sameday=0 doubts=2 explained=2 change=30 review=0 request=30 push=30 comment=30 status=30 suite=30 run=30"
     refused = tl.Settings.refused
 
     def test_each_number_that_is_short_refuses_it(self):
@@ -625,7 +625,11 @@ class Proven(unittest.TestCase):
                           *((kind, f"{kind}=29") for kind in feed.BAR if kind not in ("lines", "whole", "hours", "same", "samework"))):
             for text in (re.sub(rf"\b{name}=\d+", bad, self.WHOLE), re.sub(rf"\b{name}=\d+ ?", "", self.WHOLE)):
                 self.assertEqual(feed.short_of(text), [name], text)
-        self.assertEqual(len(feed.short_of("yes")), len(feed.BAR) + 3)
+        self.assertEqual(len(feed.short_of("yes")), len(feed.BAR) + 4)
+
+    def test_it_says_which_count_made_it(self):
+        for count in ("", "count=2 ", "count=4 ", "count=33 "):
+            self.assertEqual(feed.short_of(self.WHOLE.replace("count=3 ", count)), ["count"], count)
 
     def test_a_better_is_taken_only_as_counted_and_all_of_it_late(self):
         """[M6]"""

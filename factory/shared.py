@@ -61,10 +61,12 @@ import calendar
 import hashlib
 import hmac
 import json
+import os
 import random
 import secrets
 import threading
 import time
+import traceback
 import urllib.error
 
 from . import app, config, decide, keep, kept, kms, signin, stay
@@ -139,6 +141,20 @@ def kind_of(e: BaseException) -> str:
     if isinstance(e, keep.KeepError):
         return "it could not be kept"
     return type(e).__name__
+
+
+def placed(e: BaseException) -> str:
+    """`kind_of`, and for a failure known only by its class, where in the factory's own code it came from: "TypeError,
+    at status.py:361", the last of this package's files it passed through. Those are this repository's names and
+    numbers, never a project's; the exception's words are still never given, for the reason `kind_of` gives."""
+    sort, e = kind_of(e), e.__cause__ if isinstance(e, app.CannotAnswer) and e.__cause__ is not None else e
+    if sort != type(e).__name__:
+        return sort
+    here, at = os.path.dirname(os.path.abspath(__file__)), ""
+    for frame, line in traceback.walk_tb(e.__traceback__):
+        folder, name = os.path.split(os.path.abspath(frame.f_code.co_filename))
+        at = f", at {name}:{line}" if folder == here else at
+    return sort + at
 
 
 def later_of(one, other):
@@ -1610,7 +1626,7 @@ class Room(app.Room):
     def finish(self, kind: str, why: str | None = None, by=None, sort: str = "why is said to whoever asked", **more) -> None:
         """The job is done, or could not be: it is no longer left to be done, and why it failed is kept a while.
         A reading's failure is kept for the person whose reading it was (`by`), and said to nobody else. `sort`: what
-        sort of failure, for the server's log (`kind_of`, or fixed words): the log is never given `why`."""
+        sort of failure, for the server's log (`placed`, `kind_of`, or fixed words): the log is never given `why`."""
         now = self.clock()
 
         def done(said):
@@ -2250,9 +2266,9 @@ class Projects(app.Projects):
                     took, to_draw, self.to_draw = clock.took(), self.to_draw, None
                     room.measure = lambda: measure.reading(room.say, project, took, self.hubs[project], to_draw() if to_draw is not None else None)
             except app.CannotAnswer as e:
-                why, sort = str(e), kind_of(e)
+                why, sort = str(e), placed(e)
             except Exception as e:  # noqa: BLE001  a reading left to be done must not take the server down
-                why, sort = f"The factory could not work that out ({type(e).__name__}).", kind_of(e)
+                why, sort = f"The factory could not work that out ({type(e).__name__}).", placed(e)
             finally:
                 if progress is not None:
                     progress.close()

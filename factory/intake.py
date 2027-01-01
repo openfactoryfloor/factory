@@ -1229,9 +1229,9 @@ NEWER = "This change has a newer version: look again."
 # The builder a project's factory-builder.yml calls must be new enough for the page: one that holds a request by who
 # stands behind it, records who merges it, and takes a start named by its item (v0.127.0 and later). Judged by the
 # commits that file pins, never by anything else in it.
-OUTDATED = "Your project's builder needs updating before requests can be sent from here."
-OUTDATED_OR_UNKNOWN = ("Your project's builder needs updating before requests can be sent from here, or this floor does not know that builder version yet: "
-                       "update the floor.")
+NOT_SWITCHED_ON = "Requests aren't switched on for this project yet."
+OUTDATED = "This project's factory needs updating before requests can be sent."
+OUTDATED_OR_UNKNOWN = "This project's factory, or this floor, needs updating before requests can be sent."
 FIRST_SAFE = "d544a89b5e0f4cf50880fe72f8a62634b2918ee1"   # v0.127.0: a pinned commit is new enough when this is in its history
 BUILDER_COMMITS = "FACTORY_BUILDER_COMMITS"             # the floor's setting: the builder commits it is told are new enough
 # (0.160.28) The same list in the floor's own table, {"commits": [...]}: it gains one with nearly every release, and a
@@ -1320,7 +1320,7 @@ class Page(Door):
 
     @staticmethod
     def setup(cfg: dict) -> tuple[dict | None, dict, str]:
-        """(the hopper the page files into, the factory file's hoppers, what is missing in plain words). The page sends
+        """(the hopper the page files into, the factory file's hoppers, why not in plain words). The page sends
         nothing unless the factory file names all three: a hopper with id PAGE_HOPPER that says `pick_up: agent`,
         a go-ahead label (builder.go) and the bin's label. Nothing is made up where one is missing."""
         try:
@@ -1328,13 +1328,9 @@ class Page(Door):
         except hoppers.HopperError:
             wanted = {}
         hopper = next((h for h in wanted.get("hoppers") or [] if h["id"] == PAGE_HOPPER), None)
-        missing = [*([] if hopper and hopper.get("pick_up") == "agent" and not hopper.get("lessons") else
-                     [f"a hopper with id `{PAGE_HOPPER}` and `pick_up: agent`"]),
-                   *([] if ((wanted.get("builder") or {}).get("go")) else ["a go-ahead label (`builder.go`)"]),
-                   *([] if ((wanted.get("bin") or {}).get("label")) else ["the bin's label (`bin.label`)"])]
-        if missing:
-            return None, wanted, ("Requests can be sent from here once this project's factory has its builder. Its factory.yml still needs "
-                                  + ", ".join(missing) + ".")
+        if not (hopper and hopper.get("pick_up") == "agent" and not hopper.get("lessons")
+                and (wanted.get("builder") or {}).get("go") and (wanted.get("bin") or {}).get("label")):
+            return None, wanted, NOT_SWITCHED_ON
         return hopper, wanted, ""
 
     @staticmethod
@@ -1499,7 +1495,7 @@ class Page(Door):
         if hopper is not None:
             text = self.workflow(gh)
             if text is None:
-                hopper, why = None, f"Requests can be sent from here once this project's factory has its builder: the repository has no {PAGE_WORKFLOW} yet."
+                hopper, why = None, NOT_SWITCHED_ON
             elif (refused := self.refusal(text)):
                 hopper, why = None, refused
         if hopper is None:
@@ -1542,7 +1538,7 @@ class Page(Door):
             raise PageRefused(why)
         text = self.workflow(gh)
         if text is None:
-            raise PageRefused(f"Requests can be sent from here once this project's factory has its builder: the repository has no {PAGE_WORKFLOW} yet.")
+            raise PageRefused(NOT_SWITCHED_ON)
         refused = self.refusal(text)
         if refused:
             raise PageRefused(refused)
@@ -1664,7 +1660,7 @@ class Page(Door):
         if not isinstance(pr, dict) or pr.get("state") != "open":
             raise PageRefused("That change is not open now: look again.")
         if not default or ((pr.get("base") or {}).get("ref")) != default:
-            raise PageRefused("That change is not into this project's main branch now, so it is not decided from here: look at it on GitHub.")
+            raise PageRefused("That change is not into this project's main branch now, so nothing was done: look at it on GitHub.")
         if str(((pr.get("head") or {}).get("sha")) or "").lower() != head:
             raise PageRefused(NEWER)
         return pr

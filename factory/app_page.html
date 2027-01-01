@@ -536,7 +536,7 @@ const THEMES = [{"name": "classic", "label": "Classic", "drawing": "factory"}, {
 <p id="next" class="next" hidden></p>
 <section id="signin" hidden>
   <h2>Sign in to see your factory</h2>
-  <p>Anything you decide here is done on GitHub as you.</p>
+  <p>Anything you do here is done on GitHub as you.</p>
   <p id="signin-who" hidden></p>
   <p id="signin-kept" hidden></p>
   <p id="signin-ended" hidden>Your sign-in has ended.</p>
@@ -3943,7 +3943,8 @@ async function whoIsLooking(said) {
     const login = access.login ? "@" + access.login : "";
     document.getElementById("login").textContent = login;
     document.getElementById("badge").textContent = access.login ? access.login.replace(/[^A-Za-z0-9]/g, "").slice(0, 2).toUpperCase() : "";
-    who.textContent = access.standing === "none" ? "No access" : access.archived ? "Archived" : access.standing === "read" ? "Read only" : canWrite() && !mayDecide() ? "Look-only" : "";      // (Look-only: this floor's own setting, not GitHub's)
+    who.textContent = access.standing === "none" ? "No access" : access.archived ? "Archived" : access.standing === "read" ? "Read only" : canWrite() && !mayDecide() ? "Read only" : "";
+    who.title = canWrite() && !mayDecide() ? "Write access is switched off for this project on this floor" : "";      // (0.160.29) this floor's own setting, not GitHub's
     if (document.body.classList.contains("ready")) freshSection();      // what is said to somebody who can review
   } catch (e) { access = {}; }
   nextStep();
@@ -4333,7 +4334,7 @@ function drawAgents(d, list, made) {
   const name = el("input"), label = el("label", null, "Name"), go = el("button", "go", "Connect an agent"); name.type = "text"; name.maxLength = 30; name.id = "agents-name"; name.placeholder = "Claude"; name.autocomplete = "off"; label.htmlFor = name.id;
   pressed(go, async () => { await send("agents/start", {label: name.value.trim() || name.placeholder, all: true}); location.assign("/signin/agent"); }, said);
   const rows = list.agents.map(a => { const off = pressed(el("button", null, "Turn off"), async () => { await send("agents/off", {id: a.id}); await openAgents(); }, said); off.setAttribute("aria-label", "Turn off " + a.label);
-    return add(el("div", "one"), add(el("div", "line"), add(el("span"), el("b", null, a.label), el("span", "soft", " Looks only. " + (a.used ? "Last used " + a.used + "." : "Not used yet."))), off), whereItLooks(a, said)); });
+    return add(el("div", "one"), add(el("div", "line"), add(el("span"), el("b", null, a.label), el("span", "soft", " Read only. " + (a.used ? "Last used " + a.used + "." : "Not used yet."))), off), whereItLooks(a, said)); });
   d.replaceChildren(title, el("p", null, "An agent such as Claude or Codex can look at what you see here. It can change nothing. What it reads goes to whoever makes it."), ...rows, label, name,
     el("p", "soft", "It goes on when you sign out, for up to six months."), go, said, close);
 }

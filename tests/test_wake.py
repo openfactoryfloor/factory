@@ -165,8 +165,11 @@ class ThePage(unittest.TestCase):
 
     def test_nothing_checked_for_a_quarter_of_an_hour_it_opens_at_once_and_the_reader_is_started(self):
         self.keeps()
-        self.floor.at[0] += 8 * 3600
-        self.assertEqual((self.floor.shown(), self.floor.starts), ((TITLE, True), [1]))
+        with mock.patch.object(self.floor.projects, "_for_the_history", return_value=False):
+            self.floor.at[0] += shared.READER_QUIET - 10
+            self.assertEqual((self.floor.shown(), self.floor.starts), ((TITLE, False), []))
+            self.floor.at[0] += 8 * 3600
+            self.assertEqual((self.floor.shown(), self.floor.starts), ((TITLE, True), [1]))
 
     def test_a_reader_that_makes_no_newer_one_is_given_up_on_and_tried_again(self):
         self.keeps()
@@ -185,8 +188,24 @@ class ThePage(unittest.TestCase):
         self.keeps(title="After it")
         self.assertEqual(self.floor.shown()[0], "After it")
 
+    def test_refresh_reads_github_when_nobody_reads_already(self):
+        self.keeps()
+        with mock.patch.object(self.floor.projects, "_for_the_history", return_value=False):
+            self.assertEqual(self.floor.shown(), (TITLE, False))
+            self.floor.projects.forget(mb.SHOP)
+            self.own()
+
+    def test_what_a_floor_has_opened_is_for_that_name_and_audience_alone(self):
+        self.keeps()
+        project, copies = self.floor.projects, self.floor.room.copies
+        number, of = copies._door(project, mb.SHOP)
+        self.assertIsNotNone(copies.behind(project, mb.SHOP)[0])
+        with mock.patch.object(copies, "_door", return_value=(number, [of[0], not of[1]])):
+            self.assertIsNone(copies.behind(project, mb.SHOP)[0])
+
     def test_refresh_reads_github_and_the_older_one_does_not_come_back(self):
         self.keeps()
+        self.floor.room.wait_for = lambda kind, seconds: None      # (the day's own reading is being made, and nobody here makes it)
         self.assertEqual(self.floor.shown()[0], TITLE)
         self.floor.at[0] += 30
         self.floor.projects.forget(mb.SHOP)

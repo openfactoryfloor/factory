@@ -2184,8 +2184,8 @@ class Projects(app.Projects):
         report, at, start = found
         now, held = room.clock(), self.kept.get((project, "report"))
         usable = report is not None and at >= (said.get("decided") or 0) and all(later_of(report, one) is report for one in (said.get("newest"), held and held[1]))
-        good = self._kept_for(project, report)           # (less than KEPT_SECONDS: something came since it)
-        if usable and now - at < (good if good < app.KEPT_SECONDS else READER_QUIET):
+        good = self._kept_for(project, report)           # (less than it would be for a floor that is not told: something came since it)
+        if usable and now - at < (good if good < super()._kept_for(project, report) else READER_QUIET):
             return {**report, "reading": True} if self._for_the_history(said, held) else report
         of, first, last = room.started
         if of != at:

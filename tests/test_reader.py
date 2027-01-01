@@ -483,6 +483,14 @@ class HowABatchStands(unittest.TestCase):
         _, other = self.hub()                            # the next reading has heard of none
         self.refused(other, at_tip, reader.RAW)
 
+    def test_only_the_branchs_own_answer_names_its_tip(self):
+        """A change's answer shaped like a branch's names none."""
+        wire, hub = self.hub()
+        real = wire.github.busy.answer
+        wire.github.busy.answer = lambda path: {"commit": {"sha": HEAD}} if path == "pulls/100" else real(path)
+        self.assertEqual(hub.get("pulls/100")["commit"]["sha"], HEAD)
+        self.refused(hub, "contents/factory.yml?ref=" + HEAD, reader.RAW)
+
     def test_a_tip_that_is_not_a_commit_lets_nothing_in(self):
         for said in ({"commit": {"sha": "main"}}, {"commit": {"sha": SHA + "\n"}}, {"commit": {"sha": 7}}, {"commit": None}, {"commit": "x"}, [], None, "x"):
             _, hub = self.hub()

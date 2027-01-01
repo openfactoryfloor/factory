@@ -161,7 +161,8 @@ class TheList(unittest.TestCase):
             "The request may be somebody else's words, and starting it gives them to an AI builder.",
             "A person merges what the Request page or an agent asked for.",
             "The project's rules call the change risky.",
-            "The change's author cannot write to the project."))
+            "The change's author cannot write to the project.",
+            "Only the person can hand over an AI key, or take it away."))
 
     def test_what_is_a_persons_is_this_and_what_an_agent_may_decide_keeps_these_cases(self):
         """Taking something off this list gives it to agents: a decision, never a tidying up."""
@@ -169,7 +170,7 @@ class TheList(unittest.TestCase):
         self.assertEqual({a.address for a in actions.ACTIONS if a.kind == actions.PERSON},
                          {"/signin/start", "/signin/callback", "/signin/auto", "/api/v1/sign-in", "/api/v1/sign-in/check", "/api/v1/sign-out",
                           "/signin/agent", "/api/v1/agents", "/api/v1/agents/start", "/api/v1/agents/finish", "/api/v1/agents/limit", "/api/v1/agents/off",
-                          p + "my-requests/N/accept", p + "go-ahead", p + "release"})
+                          p + "my-requests/N/accept", p + "go-ahead", p + "release", p + "keys", "/api/v1/keys"})
         self.assertEqual({a.address: a.unless for a in actions.ACTIONS if a.unless}, {
             p + "merge": (actions.RISKY, actions.ASKED_FOR, actions.OUTSIDER),
             p + "unbin": (actions.RISKY, actions.ASKED_FOR, actions.OUTSIDER, actions.OTHERS_WORDS)})
@@ -218,7 +219,7 @@ class TheServersFile(unittest.TestCase):
 
     def test_what_is_behind_the_deciding_door_is_deciding_or_a_persons(self):
         behind = {("POST", one) for one in spelled(_parser.parse(app.ACT.pattern))}
-        self.assertEqual(len(behind), 6)
+        self.assertEqual(len(behind), 7)
         self.assertEqual({LISTED[one].kind for one in behind} - {actions.DECIDE, actions.PERSON}, set())
         self.assertEqual({one for one in LISTED if LISTED[one].kind == actions.DECIDE} - behind, set())
 
@@ -405,7 +406,7 @@ class NeverAPassingReview(unittest.TestCase):
             p + "requests/N/cancel": lambda: self.at_the_door(cancel=True),
         }
         self.assertEqual(set(drives), {a.address for a in actions.ACTIONS if a.method == "POST" and a.kind not in (actions.GITHUB, actions.AGENT)
-                                      and a.why not in (*SIGNING_IN, actions.THEIR_AGENTS)}, "an action nobody has shown never posts one")
+                                      and a.why not in (*SIGNING_IN, actions.THEIR_AGENTS, actions.THEIR_KEYS)}, "an action nobody has shown never posts one")
         for address, drive in drives.items():
             with self.subTest(address):
                 wrote = drive()

@@ -34,7 +34,8 @@ OTHERS_WORDS = "The request may be somebody else's words, and starting it gives 
 ASKED_FOR = "A person merges what the Request page or an agent asked for."
 RISKY = "The project's rules call the change risky."
 OUTSIDER = "The change's author cannot write to the project."
-PERSONS = (IDENTITY, THEIR_AGENTS, THEIR_CODE, THEIR_BROWSER, HELD, OTHERS_WORDS, ASKED_FOR, RISKY, OUTSIDER)
+THEIR_KEYS = "Only the person can hand over an AI key, or take it away."
+PERSONS = (IDENTITY, THEIR_AGENTS, THEIR_CODE, THEIR_BROWSER, HELD, OTHERS_WORDS, ASKED_FOR, RISKY, OUTSIDER, THEIR_KEYS)
 
 
 class Action(NamedTuple):
@@ -79,6 +80,10 @@ ACTIONS = (
     Action(AGENT, "POST", "/mcp", "What an agent asks, by MCP."),
     Action(AGENT, "GET", "/agent/NAME", "The same looks by address: /agent/... for the page's /api/v1/..."),
 
+    # People's own AI keys (ai_keys.py).
+    Action(PERSON, "POST", P + "keys", "Save the project's AI key, or remove it.", why=THEIR_KEYS),
+    Action(PERSON, "POST", "/api/v1/keys", "Save an organisation's AI key or the person's own, or remove it.", why=THEIR_KEYS),
+
     # Looking.
     Action(LOOK, "GET", "/api/v1/projects", "List the projects.", agent="list_projects"),
     Action(LOOK, "GET", "/api/v1/repositories", "List the repositories the person can reach, set up or not.", agent="list_repositories"),
@@ -90,6 +95,8 @@ ACTIONS = (
     Action(LOOK, "GET", P + "history", "What happened, in order.", agent="history"),
     Action(LOOK, "GET", P + "access", "What the person may do here.", agent="access"),
     Action(LOOK, "GET", P + "cost", "What the factory cost.", agent="cost"),
+    Action(LOOK, "GET", P + "keys", "Which AI key is in use here, and its last four characters. Never the key.", agent="ai_keys"),
+    Action(LOOK, "GET", "/api/v1/keys", "An organisation's AI key, or the person's own: its last four characters. Never the key.", agent="my_ai_key"),
     Action(LOOK, "GET", P + "my-requests", "The person's own requests, and where each stands.", agent="my_requests"),
     Action(LOOK, "GET", P + "my-requests/N/talk", "The conversation about one of them.", agent="read_talk"),
     Action(LOOK, "GET", P + "changes/N/pictures", "The pictures of one version of a change, before and after.", agent="change_pictures"),

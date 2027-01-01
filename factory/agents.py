@@ -699,7 +699,7 @@ OWNER_REPO = r"(?P<project>[A-Za-z0-9_-][A-Za-z0-9_.-]{0,99}/[A-Za-z0-9_-][A-Za-
 API = "/api/v1/"
 WAY = "/agent/"                  # an agent asks at /agent/... what the page asks at /api/v1/...
 ASKED = {"state": {"fresh": r"1"}, "list_repositories": {"again": r"1"}, "list_projects": {"after": r"[0-9]{1,4}\.[0-9a-f]{12}"},
-         "my_role": {"of": ACCOUNT.pattern}, "read_talk": {"turn": r"[0-9]{1,9}", "at": r"[0-9]{1,9}"}, "change_pictures": {"head": r"[0-9a-f]{40}"}}
+         "my_role": {"of": ACCOUNT.pattern}, "my_ai_key": {"of": ACCOUNT.pattern}, "read_talk": {"turn": r"[0-9]{1,9}", "at": r"[0-9]{1,9}"}, "change_pictures": {"head": r"[0-9a-f]{40}"}}
 MUST = {"my_role": ("of",), "change_pictures": ("head",)}      # what a question cannot go without
 SAYS = {"fresh": "Read GitHub again first. Once a minute.", "again": "Look again at what can be reached. Once a minute.", "after": "`next` of the answer before, for the next page.",
         "of": "The organisation's name on GitHub.", "turn": "Which part of the conversation to begin at.", "at": "Where in that part to begin.",

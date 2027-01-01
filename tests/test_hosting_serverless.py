@@ -2517,6 +2517,47 @@ class AskingForRoles(unittest.TestCase):
         self.assertEqual(set(tool.LEAVES) & {tool.ROLES_LEAVE}, set())                    # `create` never gives it
 
 
+class KeepingAiKeys(unittest.TestCase):
+    """`update NAME --ai-keys KEY | off` (FACTORY_AI_KEYS, from 0.160.31): a key a person made for this alone, and leave to use it in this floor's own name."""
+
+    ALIAS = "alias/made-up-ai-keys"
+    ON, OFF = ("update", "shop", "--ai-keys", ALIAS), ("update", "shop", "--ai-keys", "off")
+
+    def cloud(self, version="0.160.31"):
+        cloud = stored(Cloud(), version=version)
+        meta = key_meta(90)
+        cloud.made_keys[meta["KeyId"]] = cloud.keys[self.ALIAS] = meta
+        return cloud
+
+    def test_on_and_off(self):
+        cloud = self.cloud()
+        before, had, arn = dict(env_of(cloud)), dict(cloud.roles[ROLE]["inline"]), cloud.keys[self.ALIAS]["Arn"]
+        code, said = run(cloud, *self.ON)
+        self.assertEqual((code, did(cloud)), (0, ["iam put-role-policy", "lambda update-function-configuration"]), said)
+        self.assertEqual(env_of(cloud), {**before, "FACTORY_AI_KEYS": arn})
+        self.assertEqual(cloud.roles[ROLE]["inline"], {**had, "lock-ai-keys": tool.floor.key_leave(arn, before["FACTORY_HOSTED"])})
+        self.assertIn("AI keys", run(cloud, "list")[1])
+        since = len(cloud.did)
+        code, said = run(cloud, *self.OFF)
+        self.assertEqual((code, did(cloud, since)), (0, ["lambda update-function-configuration", "iam delete-role-policy"]), said)
+        self.assertEqual((env_of(cloud), cloud.roles[ROLE]["inline"]), (before, had))
+
+    def test_what_would_not_do_is_refused_before_anything_is_changed(self):
+        def sign_ins(cloud):
+            cloud.keys[self.ALIAS] = next(k for k in cloud.made_keys.values() if k["Arn"] == env_of(cloud)["FACTORY_SESSIONS_KEY"])
+        for words, change in (("no key called", lambda c: c.keys.pop(self.ALIAS)), ("is not a key for this", lambda c: c.keys[self.ALIAS].update(KeyState="Disabled")), ("sign-ins are locked with", sign_ins),
+                              ("is open to others", lambda c: setattr(c, "key_grants", {c.keys[self.ALIAS]["Arn"]: [{"GrantId": "g"}]}))):
+            cloud = self.cloud()
+            change(cloud)
+            code, said = run(cloud, *self.ON)
+            self.assertEqual((code, did(cloud)), (2, []), said)
+            self.assertIn(words, said)
+        for cloud, argv, words in ((self.cloud(version="0.160.29"), self.ON, "came with 0.160.31"), (self.cloud(), ("update", "--all", "--ai-keys", "off"), "never for --all"), (self.cloud(), ("update", "shop", "--ai-keys", "a b"), "--ai-keys takes")):
+            code, said = run(cloud, *argv)
+            self.assertEqual((code, did(cloud)), (2, []), said)
+            self.assertIn(words, said)
+
+
 class LettingAgentsIn(unittest.TestCase):
     """`update NAME --agent-routes`, then `--agents on|off` (FACTORY_AGENTS: docs/YOUR_AGENTS.md): two routes of their own,
     whose limits a person gives by hand, and nothing on until all of it is there."""

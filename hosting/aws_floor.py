@@ -164,6 +164,16 @@ def theme_fits(theme: str, version: str, name: str) -> None:
         raise Stop(f"{name} would run version {version}, which does not have the theme {theme}: it first came with {since}. Nothing was changed. Give --version {since} or later as well.")
 
 
+def refusal(said: str) -> str:
+    """Why an `aws` command failed, in AWS's own words: from "An error occurred" to the end (a newer `aws` adds lines under
+    it, so the last line alone may say nothing), or the last line of anything else. Account numbers are masked, and the
+    settings Lambda repeats when they are too long are left out."""
+    lines = [line.strip() for line in said.splitlines() if line.strip()]
+    first = next((i for i, line in enumerate(lines) if "An error occurred" in line), len(lines) - 1)
+    words = re.sub(r"\s*String measured:.*", "", " ".join(lines[max(first, 0):]))
+    return re.sub(r"(?<!\d)\d{12}(?!\d)", "************", words) or "no reason given"
+
+
 class Aws:
     """The `aws` command. Every call is one command, its answer read as JSON; a failure is None when `missing` names
     the words AWS uses for "there is no such thing", and stops everything otherwise."""
@@ -184,7 +194,7 @@ class Aws:
         if done.returncode != 0:
             if any(word in (done.stderr or "") for word in missing):
                 return None
-            raise Stop(f"aws {' '.join(args[:2])} failed: {(done.stderr or '').strip().splitlines()[-1] if (done.stderr or '').strip() else 'no reason given'}")
+            raise Stop(f"aws {' '.join(args[:2])} failed: {refusal(done.stderr or '')}")
         out = (done.stdout or "").strip()
         return out if text else (json.loads(out) if out else {})
 

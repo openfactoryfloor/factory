@@ -1268,7 +1268,7 @@ class Projects:
         from . import intake                             # loaded only when the Request page is used
         with self.small:
             if project not in self.pages:
-                self.pages[project] = intake.Page(project)
+                self.pages[project] = intake.Page(project, store=self.talk_store)
             return self.pages[project]
 
     def _asking(self, project: str) -> tuple:

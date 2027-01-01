@@ -560,6 +560,7 @@ def kept_for(report, cost=None, quick: float = QUICK_SECONDS, quiet: float = QUI
     times = [str(c.get(k) or "") for part in ("open", "accepted", "closed") for c in report.get(part) or [] if isinstance(c, dict)
              for k in ("last", "updated", "ended", "since")]
     times += [str(i.get("when") or "") for ln in report.get("lines") or [] if isinstance(ln, dict) for i in ln.get("recent") or [] if isinstance(i, dict)]
+    times += [str(ln["now"].get("when") or "") for ln in report.get("lines") or [] if isinstance(ln, dict) and isinstance(ln.get("now"), dict) and ln["now"].get("what") == "releasing"]
     times = [t for t in times if len(t) >= 19 and t[:4].isdigit()]
     seconds = KEPT_SECONDS
     try:
@@ -1179,7 +1180,8 @@ class Projects:
         # may be started at once, and the same one is not started twice while GitHub's list goes on saying "held".
         held = asked.get("held") if what == "release" and isinstance(asked.get("held"), dict) else {}
         if what == "release" and isinstance(held.get("when"), str):
-            version = held["when"]
+            now = next((ln.get("now") for ln in report.get("lines") or [] if ln.get("line") == line), None) or {}
+            version = self._hold(now) if now.get("when") == held["when"] else held["when"]
         mark = (project, "release", line, version) if what == "release" and version else (project, "release", line) if what == "release" \
             else (project, what, number, version) if version else (project, what, number)
         # The reading this is checked against is a few minutes old, and goes on saying "held" or "waiting" after
@@ -1571,8 +1573,32 @@ class Projects:
         self.prompt.add(project)
         return said
 
+    @staticmethod
+    def _hold(now: dict) -> str:
+        """(0.160.26) Which hold a press was of: when the gate held it, and the run that has failed since, if one has."""
+        return "|".join(x for x in (now.get("when"), (now.get("tried") or {}).get("when")) if x)
+
+    def _releasing(self, project: str, report: dict) -> dict:
+        """(0.160.26) A release started from here shows as going at once, until a reading made a minute after the press
+        or later: by then GitHub lists its run, and what GitHub says is what is shown."""
+        if not isinstance(report.get("lines"), list):
+            return report
+        now = datetime.datetime.now(datetime.timezone.utc)
+        try:
+            made = (now - datetime.datetime.strptime(report["as_of"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.timezone.utc)).total_seconds()
+        except (KeyError, TypeError, ValueError):
+            return report
+        lines = []
+        for line in report["lines"]:
+            at = line.get("now") or {}
+            ago = self.histories[project].asked_ago("release", line.get("line"), now, head=self._hold(at)) if at.get("what") in ("held", "failed") and at.get("when") else None
+            if ago is not None and made > ago - 60:
+                line = {**line, "now": status.releasing(at, (now - datetime.timedelta(seconds=ago)).strftime("%Y-%m-%dT%H:%M:%SZ"), now)}
+            lines.append(line)
+        return {**report, "lines": lines}
+
     def state(self, project: str) -> dict:
-        report = self._report(project)
+        report = self._releasing(project, self._report(project))
         word = self._word(project, report)              # (0.145.0) what "has it changed?" says of this reading (`version`)
         strip = lambda changes: [{k: v for k, v in c.items() if k != "events"} for c in changes]      # noqa: E731
         # The words for where an open change stands are the report's own; the page shows them, it does not coin them.

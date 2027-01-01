@@ -84,7 +84,9 @@ def release_held(gh, cfg: dict, report: dict, line_id: str, opener=urllib.reques
     if line is None or not line.get("workflow"):
         raise Refused("That line is not one this factory releases by a workflow it names.")
     now = next((ln.get("now") for ln in report.get("lines") or [] if ln.get("line") == line_id), None)
-    if not now or now.get("what") != "held":
+    if now and now.get("what") == "releasing":
+        raise Refused("That line is being released now.")
+    if not now or now.get("what") not in ("held", "failed"):          # (0.160.26) one that failed may be started again
         raise Refused("Nothing is held on that line now. Read the project again: it may have been released already.")
     now = _release_now(gh, cfg, line_id, shown)         # (0.145.0) and GitHub says so now, of the very release shown: what is kept is for showing
     raw = cfg.get("raw") or {}
@@ -475,7 +477,9 @@ def _release_now(gh, cfg: dict, line_id, shown) -> dict:
     if lines is None:
         raise Refused("GitHub could not be asked how that line stands just now, so nothing was sent. Try again in a moment.")
     now = next((ln.get("now") for ln in lines if ln.get("line") == line_id), None)
-    if not now or now.get("what") != "held":
+    if now and now.get("what") == "releasing":
+        raise Refused("That line is being released now.")
+    if not now or now.get("what") not in ("held", "failed"):
         raise Refused("Nothing is held on that line on GitHub now. Read the project again: it may have been released already.")
     if (now.get("when"), sorted(now.get("carries") or [])) != (shown["when"], sorted(shown["carries"])):
         raise Refused(f"What is held on that line: {CHANGED}.")

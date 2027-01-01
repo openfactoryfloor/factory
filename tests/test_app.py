@@ -109,6 +109,13 @@ class Answers(unittest.TestCase):
         self.assertEqual(app.answer(Fake(), "/api/v1/projects/example/shop/describe", {}), (200, {"project": "example/shop", "intake": "off"}))
         self.assertEqual(app.answer(Fake(), "/api/v1/projects/example/shop/state?x=1", {})[0], 200)
 
+    def test_opening_a_project_is_every_part_as_its_own_address_gives_it(self):
+        part = lambda what: app.answer(Fake(), f"/api/v1/projects/example/shop/{what}", {})[1]      # noqa: E731
+        self.assertEqual(part("open"), {what: part(what) for what in ("describe", "access", "state", "history")})
+        self.assertEqual(app.answer(Fake(), "/api/v1/projects/other/thing/open", {})[0], 404)
+        with mock.patch.object(Fake, "state", side_effect=app.NotYet("x")):
+            self.assertEqual([part("open")[what] for what in ("state", "history")], [None, None])
+
     def test_what_is_not_there_and_what_cannot_be_answered_are_said_plainly(self):
         for path in ("/api/v1/nothing", "/api/v1/projects/example/shop/delete", "/api/v1/projects/example/describe", "/api/v1/projects/a b/c/describe"):
             self.assertEqual(app.answer(Fake(), path, {})[0], 404, path)

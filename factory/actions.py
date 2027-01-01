@@ -83,6 +83,7 @@ ACTIONS = (
     Action(LOOK, "GET", "/api/v1/projects", "List the projects.", agent="list_projects"),
     Action(LOOK, "GET", "/api/v1/repositories", "List the repositories the person can reach, set up or not.", agent="list_repositories"),
     Action(LOOK, "GET", "/api/v1/role", "The person's role in one organisation.", agent="my_role"),
+    Action(LOOK, "GET", P + "open", "A project, opened: who is looking, its layout, what you may do, how it stands and what happened.", agent="open"),
     Action(LOOK, "GET", P + "describe", "How the factory is laid out.", agent="describe"),
     Action(LOOK, "GET", P + "state", "Where every change stands now.", agent="state"),
     Action(LOOK, "GET", P + "version", "Has anything changed since the last look?", agent="version"),

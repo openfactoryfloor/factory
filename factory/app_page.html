@@ -3599,16 +3599,18 @@ async function loadMore() {
   }
 }
 document.getElementById("floors-more").addEventListener("click", loadMore);
+let listedQuietly = false;                                  // (0.160.23) the first listing, behind a project opened at once: nothing changed, so nothing is said
 async function startAgain() {
   // The repositories you can reach on GitHub changed while the list was being shown (the server said `restart`):
   // the list is asked for again from the first page, in place of what was loaded. The floor shown stays shown.
   try {
     const listed = await api("projects");
     const first = listed.projects || [];
-    floors = first.some(f => f.id === project) || !project ? first : [{id: project}].concat(first.filter(f => f.id !== project));
+    floors = first.some(f => f.id === project) || !project ? first : [floors.find(f => f.id === project) || {id: project}].concat(first.filter(f => f.id !== project));
     floorsNext = nextOf(listed);
     listFloors();
-    sayMore("Your repositories changed: listed again.");
+    if (section === "home") drawSection();
+    if (!listedQuietly) sayMore("Your repositories changed: listed again.");
   } catch (e) {
     if (e.signIn) { askToSignIn(); return; }
     sayMore("Could not list more projects: " + String(e.message || e));
@@ -3826,7 +3828,14 @@ function stampLine(anew) {
   for (const e of asof.querySelectorAll(".far")) e.textContent = farWas;      // how far a reading has got stays said until sayFar says otherwise
 }
 let roomKept = null;
+// (0.160.23) A project this page opens at is asked for whole, at once, in one answer; the list of projects comes behind it.
+function openAtOnce() {
+  const wanted = setupNamed() ? "" : named() || recall();
+  return wanted && FLOOR.test(wanted) ? api("projects/" + wanted + "/open").then(r => r && r.me && r.access && r.access.project ? r : null, () => null) : null;      // (whatever is wrong is found, and said, the long way)
+}
+let opened = null;                                          // (openAtOnce) what the first reading of the page is given
 async function read(again) {
+  const given = opened; opened = null;
   const button = document.getElementById("refresh");
   button.disabled = true; pause(); running++; reading = true; clearTimeout(newer); watching = null; waitingFloor = null;
   document.getElementById("play").disabled = true;
@@ -3834,6 +3843,14 @@ async function read(again) {
   const unset = document.getElementById("notsetup");
   if (!unset.hidden) { unset.hidden = true; document.getElementById("stage").hidden = false; }      // asked again: perhaps it has been set up since
   try {
+    if (!project && given) {
+      const one = given.access;
+      floors = [{id: one.project, standing: one.standing, archived: one.archived, may: one.may}];
+      if (named()) history.replaceState(null, "", "#" + one.project);      // its record's own spelling
+      chooseFloor(); remember(project);
+      history.replaceState(null, "", section === "floor" ? "#" + project : address(section));
+      shape = given.describe; build(); whoIsLooking(one);
+    }
     if (!project) {
       let listed = await api("projects");
       floors = listed.projects; floorsNext = nextOf(listed);
@@ -3863,6 +3880,7 @@ async function read(again) {
     // "being read" where there is nothing to show yet: ask it (never GitHub) again, at a growing interval and for a
     // bounded time, and say how far the reading has got when the server says.
     let fresh = null;
+    if (given) fresh = given.state;
     let began = Date.now();
     for (let i = 0; !fresh; i++) {
       try { fresh = await api("projects/" + project + "/state" + (again && !i ? "?fresh=1" : "")); }
@@ -3873,7 +3891,7 @@ async function read(again) {
       }
     }
     state = fresh; at = null; build();
-    past = await api("projects/" + project + "/history");
+    past = given && given.state ? given.history : await api("projects/" + project + "/history");
     notice(state.reading_failed ? "Not up to date: " + state.reading_failed : state.open_cut_short ? "Only the newest open changes are shown."
       : state.hoppers && state.hoppers.cut_short ? "Only the first waiting requests are shown." : floorNote, !!state.reading_failed);
     floorNote = "";
@@ -3894,10 +3912,10 @@ async function read(again) {
 // at once if the person is looking at "now" (`takeUp`: crates ride to their new places, nothing jumps), otherwise
 // when they come back to it.
 let newer = null, tries = 0, lookBegan = 0, access = null;
-async function whoIsLooking() {
+async function whoIsLooking(said) {
   // Who the app is looking as, and what GitHub lets them do on this project. Not knowing never stops anybody looking.
   try {
-    access = await api("projects/" + project + "/access");
+    if (said) access = said; else access = await api("projects/" + project + "/access");
     const who = document.getElementById("who");
     // (v0.139.0) At the foot of the menu: who, in bold with their initials, and only what they cannot do, under it.
     const login = access.login ? "@" + access.login : "";
@@ -4344,7 +4362,8 @@ function stopLoading() {
 }
 startLoading();
 (async () => {
-  try { me = await api("me"); } catch (e) { /* an older or broken server: read as before */ }
+  opened = await openAtOnce();
+  if (opened) me = opened.me; else try { me = await api("me"); } catch (e) { /* an older or broken server: read as before */ }
   if (named()) remember(named());                          // a link to one floor: still the one wanted after signing in
   if (me && me.sign_in) oneClick = !!me.one_click;        // also for somebody signed in: their sign-in may end while they look
   if (me && me.sign_in && !me.signed_in) {
@@ -4356,6 +4375,7 @@ startLoading();
   if (me && me.sign_in) { const out = el("button", null, "Sign out"); out.type = "button"; out.addEventListener("click", signOut); document.getElementById("signout-place").append(out);
     if (me.agents) { const b = el("button", null, "Your agents"); b.type = "button"; b.addEventListener("click", openAgents); document.getElementById("signout-place").prepend(b); if (hashParts().agents) { history.replaceState(null, "", "/"); openAgents(); } }
     const words = stayWords(me); if (words) { out.title = words; document.getElementById("nofloor-out").title = words; } }
+  if (opened) { await read(); if (project) { listedQuietly = true; startAgain().then(() => { listedQuietly = false; }); } askRepositories(); return; }
   askRepositories();
   read();
 })();

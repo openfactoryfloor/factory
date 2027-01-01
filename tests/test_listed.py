@@ -370,6 +370,12 @@ class TheDoor(unittest.TestCase):
         self.assertEqual((said[0], ids(said), said[1]["more"]), (200, [SHOP, SITE_ID], False))
         self.assertEqual({one["standing"] for one in said[1]["projects"]}, {"write"})
 
+    def test_opening_a_project_says_who_is_looking_too_and_nobody_else_is_told_anything(self):
+        status, said = self.floor.about(self.mine, SHOP, "open")
+        self.assertEqual((status, said["me"], said["access"]), (200, self.floor.ask(self.mine, "/api/v1/me")[1], self.floor.about(self.mine, SHOP)[1]))
+        self.assertEqual(self.floor.about(None, SHOP, "open")[0], 401)
+        self.assertEqual(self.floor.about(self.mine, TILL, "open"), self.floor.about(self.mine, TILL))
+
     def test_every_no_is_the_same_404_word_for_word_and_asks_github_nothing(self):
         # Unknown; let in on GitHub and not served; served and never let in; served and not among those the person
         # can reach; each in other capitals too; every route, and a decision.

@@ -62,7 +62,7 @@ from . import __version__, config, cost, decide, describe, hoppers, keep, kept, 
 from . import history as kept_history
 
 PROJECT = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9_.-]{0,99}/[A-Za-z0-9_-][A-Za-z0-9_.-]{0,99}")
-ROUTE = re.compile(r"/api/v1/projects/(?P<project>[^/]+/[^/]+)/(?P<what>describe|state|history|access|cost|my-requests|version)")
+ROUTE = re.compile(r"/api/v1/projects/(?P<project>[^/]+/[^/]+)/(?P<what>open|describe|state|history|access|cost|my-requests|version)")
 PAGE = pathlib.Path(__file__).with_name("app_page.html")
 # The fonts the page's Transit drawing is set in, shipped with the app (factory/fonts, each beside its licence) and
 # served by it at /fonts/NAME: these names and no others, so that no other file can ever be asked for this way. The
@@ -2262,12 +2262,18 @@ class Floors:
         return self._listing_of(self.names())
 
     def _listing_of(self, names: list) -> list[dict]:
-        found = []
-        for name in names:
+        def ask(name):
             floor = self._floor(name)
             try:
-                allowed = floor.access(name)
+                return name, floor, floor.access(name)
             except CannotAnswer:
+                return name, floor, None
+        # (0.160.23: side by side, each with a GitHub of its own to ask. One after another they added up.)
+        with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+            asked = list(pool.map(ask, names)) if len(names) > 1 else [ask(name) for name in names]
+        found = []
+        for name, floor, allowed in asked:
+            if allowed is None:
                 if floor.room is None:                   # no door (your own machine): the project is the one there is, whatever can be said of it
                     found.append({"id": name})
                     continue
@@ -2462,6 +2468,23 @@ def history(report: dict) -> dict:
             "kept": False}
 
 
+def with_intake(projects, shape: dict) -> dict:
+    """The factory's shape, with whether this server takes requests through the door (docs/REQUESTS.md); nothing about keys."""
+    return {**shape, "intake": "on" if getattr(projects, "intake", False) else "off"}
+
+
+def opening(projects: Projects, name: str) -> dict:
+    """(0.160.23) All a page needs to show a project, in one answer, each part exactly as its own address gives it. Asked one after
+    another they were five trips, and on AWS Lambda perhaps five copies to start. `state` and `history` are None where there is no reading yet."""
+    said = {"describe": with_intake(projects, projects.describe(name)), "access": projects.access(name), "state": None, "history": None}
+    try:
+        state = projects.state(name)
+        said.update(history=projects.history(name), state=state)
+    except CannotAnswer:                                 # (one is being made, or cannot be: the page asks by its own address, and is told there)
+        pass
+    return said
+
+
 def answer(projects: Projects, path: str, headers, guide: str = SETUP_GUIDE, offers: dict | None = None) -> tuple[int, dict]:
     """(status, body) for a GET of an API path. Every route asks who is asking first. `guide`: the setup guide's
     address, handed to the page when a project is not set up yet (NotSetUp). `offers`: what the repositories listing
@@ -2562,10 +2585,12 @@ def answer(projects: Projects, path: str, headers, guide: str = SETUP_GUIDE, off
             projects.forget(name)
         if query == "watch=1" and route["what"] == "state":     # after a decision: read again behind, and hand out what there is
             projects.watch(name)
+        if route["what"] == "open":
+            return 200, opening(projects, name)
         # The cost is asked for by its own request alone (the page's "Cost"): nothing else works it out.
         body = getattr(projects, {"cost": "what_it_cost", "my-requests": "my_requests"}.get(route["what"], route["what"]))(name)
-        if route["what"] == "describe":                    # whether this server takes requests through the door (docs/REQUESTS.md); nothing about keys
-            body = {**body, "intake": "on" if getattr(projects, "intake", False) else "off"}
+        if route["what"] == "describe":
+            body = with_intake(projects, body)
     except NotFound:
         return 404, {"error": "This server does not answer for that project."}
     except SignedOut as e:
@@ -3699,15 +3724,20 @@ def handler(projects: Projects | None, page: bytes, signins: SignIns | None = No
                 return self._json(401, {"error": "Sign in with GitHub to see this.", "sign_in": True})
             if agents is not None and where == "/api/v1/agents":
                 return self._json(*agents.press(self._sid(), mine, "", {}))
-            extra = ()
+            extra, opens = (), (found := ROUTE.fullmatch(where)) is not None and found["what"] == "open"
             try:
                 code, body = answer(mine, self.path, self.headers, guide, offers)
-                if signins is not None and where.rstrip("/") == "/api/v1/me":
+                opened = body if opens and code == 200 else None      # (a project opened: who is looking goes with it, as /me says it)
+                if opened is not None:
+                    body = answer(mine, "/api/v1/me", self.headers)[1]
+                if signins is not None and (opened is not None or where.rstrip("/") == "/api/v1/me"):
                     body = {**body, "where": "sign-in", "sign_in": True, "signed_in": True, "one_click": one_click, "sign_ins_kept": kept_in, **self._lasting(self._sid()), **by_records}
                     # Signed in, on a floor that signs people in by itself, from a browser not yet told so (a sign-in
                     # made before the setting was on): told "in" now, for as long as the session has left.
                     if auto_on and self._held(auto_cookie) != "in" and (left := signins.left(self._sid())):
                         extra = (self._mark("in", left),)
+                if opened is not None:
+                    body = {**opened, "me": body}
             except Exception as e:  # noqa: BLE001  whatever went wrong, the page is told in words
                 code, body = 503, {"error": f"The factory could not work that out ({type(e).__name__}). Try reading again."}
             if code == 401 and signins is not None:      # the sign-in was ended (GitHub says no to every project): the cookie names nothing now

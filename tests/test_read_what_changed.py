@@ -531,6 +531,7 @@ class DecidedOnGitHubNotOnWhatIsKept(unittest.TestCase):
                 ("a member who can only read", may(says(0, by=who("rita", association="MEMBER")), rita={"permission": "read"}), sent),
                 ("somebody who may do nothing here", may(says(0, by=who("ned")), ned={"permission": "none"}), sent),
                 ("a stranger, and a writer before them", lambda *a: (says(1, by={})(*a), says(0)(*a)), held),
+                ("a stranger, and a writer after them", lambda *a: (says(1)(*a), says(0, by={})(*a)), held),
                 ("the automatic reviewer", may(says(0, by=who(mb.BOT, "Bot")), **{"github-actions%5Bbot%5D": None}), held),
                 ("a person with a name like its", may(says(0, by=who("github-actions")), **{"github-actions": {"permission": "read"}}), sent),
                 ("an account GitHub no longer knows", may(says(0, by=who("gone")), gone=None), sent), ("no account at all", says(0, by={"user": None, "author_association": "NONE"}), sent)):

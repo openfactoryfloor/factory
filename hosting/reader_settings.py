@@ -21,24 +21,26 @@ def role_name(name: str) -> str:
 
 def environment(office: str, name: str, host: str) -> dict:
     """`host`: the floor's own address, without https://, which every name in its tables begins with."""
-    return {"FACTORY_READ_OFFICE": office, "FACTORY_COPY": f"dynamodb://factory-floor-{name}-copy", "FACTORY_HOSTED": f"https://{host}"}
+    return {"FACTORY_READ_OFFICE": office, "FACTORY_COPY": f"dynamodb://factory-floor-{name}-copy", "FACTORY_HOSTED": f"https://{host}", "FACTORY_GITHUB_NEWS": f"dynamodb://factory-floor-{name}-inbox"}
 
 
 def policies(account: str, region: str, name: str, office: str, host: str) -> dict:
     """It may call ONE function, the read office; get, put and delete items of ITS OWN in the floor's table of stored copies, by how their names
-    begin, and of the floor's only delete a copy; and write its own log. It may read no other table, no secret and no other function."""
+    begin, and of the floor's only delete a copy; look at its switch in the table of marks; and write its own log. It may read no other item, no secret and no other function."""
     table = f"arn:aws:dynamodb:{region}:{account}:table/factory-floor-{name}-copy"
 
-    def named(begins: str) -> dict:                      # (`Null`: ForAllValues alone would also hold for a request that names no item)
-        return {"ForAllValues:StringLike": {"dynamodb:LeadingKeys": [f"{host}|{begins}*"]}, "Null": {"dynamodb:LeadingKeys": "false"}}
-    forgets = named("copy/")                             # and by the one request that deletes and is told nothing of what was there, as the receiver's (aws_serverless.forget_leave)
+    def named(like: str) -> dict:                        # (`Null`: ForAllValues alone would also hold for a request that names no item)
+        return {"ForAllValues:StringLike": {"dynamodb:LeadingKeys": [f"{host}|{like}"]}, "Null": {"dynamodb:LeadingKeys": "false"}}
+    forgets = named("copy/*")                             # and by the one request that deletes and is told nothing of what was there, as the receiver's (aws_serverless.forget_leave)
     forgets["ForAllValues:StringEquals"] = {"dynamodb:Attributes": ["name"]}
     forgets["Null"]["dynamodb:Attributes"] = "false"
     forgets["StringEqualsIfExists"] = {"dynamodb:ReturnConsumedCapacity": "NONE"}
     return {ASK: {"Version": "2012-10-17", "Statement": [{"Sid": "AskTheReadOffice", "Effect": "Allow", "Action": "lambda:InvokeFunction",
                                                           "Resource": f"arn:aws:lambda:{region}:{account}:function:{office}"}]},
             KEEP: {"Version": "2012-10-17", "Statement": [{"Sid": "ItsOwn", "Effect": "Allow", "Action": ["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:DeleteItem"],
-                                                           "Resource": table, "Condition": named("reader/")},
-                                                          {"Sid": "ForgetTheFloorsCopy", "Effect": "Allow", "Action": "dynamodb:BatchWriteItem", "Resource": table, "Condition": forgets}]},
+                                                           "Resource": table, "Condition": named("reader/*")},
+                                                          {"Sid": "ForgetTheFloorsCopy", "Effect": "Allow", "Action": "dynamodb:BatchWriteItem", "Resource": table, "Condition": forgets},
+                                                          {"Sid": "LookAtTheSwitch", "Effect": "Allow", "Action": "dynamodb:GetItem", "Resource": f"arn:aws:dynamodb:{region}:{account}:table/factory-floor-{name}-inbox",
+                                                           "Condition": named("reader/on")}]},
             OWN_LOG: {"Version": "2012-10-17", "Statement": [{"Sid": "OwnLog", "Effect": "Allow", "Action": ["logs:CreateLogStream", "logs:PutLogEvents"],
                                                               "Resource": f"arn:aws:logs:{region}:{account}:log-group:/aws/lambda/{function_name(name)}:*"}]}}

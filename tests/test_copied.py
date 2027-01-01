@@ -734,11 +734,13 @@ class NothingIsDecidedFromTheCopy(slice_one.DecidedOnGitHubNotOnWhatIsKept):
                 walk(child, path, child.name if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)) else where)
         for path in sorted((ROOT / "factory").glob("*.py")):
             walk(ast.parse(path.read_text(encoding="utf-8")), path, "")
+        # Widened by `_behind` on the owner's word of 1 January 2027: what the reader kept (docs/READER.md), through the same door (Copies.behind).
         # Widened by one use, on the owner's word of 31 December 2026 (in its docstring below): the function GitHub's deliveries come to.
         self.assertEqual(loads, {("app.py", "build"), ("shared.py", "_through_the_copy"), ("served.py", "main"), ("github_events.py", "forgetting_from"), ("reader.py", "")})
         self.assertEqual(uses, {("shared.py", "room_for", "copies"), ("shared.py", "__init__", "copies"),      # handed on
                                 ("shared.py", "_read", "copies"), ("shared.py", "page_reading", "copies"),            # a page's reading
                                 ("shared.py", "_kept_for", "copies"), ("shared.py", "forget", "copies"),        # whether there is one
+                                ("shared.py", "_behind", "copies"),                                                    # the page, opened from the reader's reading
                                 ("shared.py", "page_reading", "reading_hub"), ("shared.py", "renew", "reading_hub")})
 
 

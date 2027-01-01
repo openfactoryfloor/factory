@@ -1025,7 +1025,7 @@ class Projects:
             return last[1]
         self._still_let_in(project)
         held = self.kept.get((project, "report"))
-        known = held[1] if held else self.histories[project].reading
+        known = held[1] if held else self._known(project)
         if project in self.afresh or not isinstance(known, dict) or "as_of" not in known:
             said = {"version": None, "reading": False, "failed": False}
         else:
@@ -1033,6 +1033,10 @@ class Projects:
             said = {"version": self._word(project, report), "reading": bool(report.get("reading")), "failed": bool(report.get("reading_failed"))}
         self.versioned[project] = (self.clock(), said)
         return said
+
+    def _known(self, project: str):
+        """The latest reading there is when this person has none of their own here."""
+        return self.histories[project].reading
 
     def _version_every(self, last: dict) -> float:
         return VERSION_EVERY
@@ -4226,6 +4230,9 @@ def build(argv: list[str] | None = None, sharing: dict | None = None, proxied: b
         except ValueError:
             print("--github-feed (or FACTORY_GITHUB_FEED) takes dynamodb://TABLE, in the region AWS_REGION says. Nothing was started.", file=sys.stderr)
             return 2
+    if os.environ.get("FACTORY_READER") and copies is not None and told is not None:      # (without both there is nowhere to read from, or no switch: as if it were not given)
+        from . import wake                               # noqa: PLC0415  loaded only by a server given one's name
+        copies.wake = wake.made(os.environ, told.store, lambda text: print(text, file=sys.stderr, flush=True))
     asks_roles = None
     if args.roles:
         if not by_records:

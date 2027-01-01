@@ -54,7 +54,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from . import config, copied, keep, kept, review_gate, signin, status
+from . import config, copied, keep, kept, review_gate, served, signin, status, wake
 
 JSON, RAW = "application/vnd.github+json", "application/vnd.github.raw+json"
 GITHUB, STAND_IN = "api.github.com", "the-reader-holds-no-pass"
@@ -333,7 +333,7 @@ class Hub(kept.KeptHub):
         return bool(self.lost or self.graphqls or self.unlisted)
 
     def _whose(self, said: bytes) -> None:
-        """The project's name and whether it is private, in GitHub's own words, from a list that carries them; and that it is the project asked for."""
+        """The project's name and whether it is public (served.public, as the floor's door says it), in GitHub's own words, from a list that carries them; and that it is the project asked for."""
         rows = json.loads(said)
         rows = rows.get("workflow_runs") if isinstance(rows, dict) else rows
         row = rows[0] if isinstance(rows, list) and rows and isinstance(rows[0], dict) else {}
@@ -342,7 +342,7 @@ class Hub(kept.KeptHub):
             return
         if found.get("id") != self.number or str(found.get("full_name")).lower() != self.repo.lower():
             raise Stop("another project")
-        self.of = [self.repo.lower(), found["private"]]
+        self.of = [self.repo.lower(), served.public(found)]
 
     def graphql(self, query: str, variables: dict) -> dict:
         with self.tally:
@@ -400,11 +400,11 @@ def _why(e: BaseException) -> str:
 
 
 class Reader:
-    """`pass_for`: where a pass comes from. `readings`: where it keeps (copied.Readings). `inner`: how a question is sent, for the tests.
+    """`pass_for`: where a pass comes from. `readings`: where it keeps (copied.Readings). `on(number)`: is it switched on (wake.py)? `inner`: how a question is sent, for the tests.
     Between two calls it holds the passes in hand and how much of each account's hour is used, in memory alone."""
 
-    def __init__(self, pass_for, readings, say=None, inner=None, wall=time.time, clock=time.monotonic, sleep=lambda seconds: time.sleep(seconds)):
-        self.passes, self.readings, self.inner, self.wall, self.clock, self.sleep, self.hours = Passes(pass_for, wall), readings, inner, wall, clock, sleep, {}
+    def __init__(self, pass_for, readings, on, say=None, inner=None, wall=time.time, clock=time.monotonic, sleep=lambda seconds: time.sleep(seconds)):
+        self.on, self.passes, self.readings, self.inner, self.wall, self.clock, self.sleep, self.hours = on, Passes(pass_for, wall), readings, inner, wall, clock, sleep, {}
         out = sys.stderr
         self.say = say or (lambda line: print(line, file=out, flush=True))
 
@@ -440,6 +440,9 @@ class Reader:
 
     def _kept(self, number: int, until: float, say) -> None:
         """One reading, kept. With a pass from before that GitHub no longer takes, another is asked for, once: the office then says why, if it is a no."""
+        if not self.on(number):
+            self.passes.drop(number)
+            raise Stop("switched off")
         for again in (self.passes.has(number), False):
             try:
                 given = self.passes(number)
@@ -526,10 +529,11 @@ def handler(event, context=None) -> dict:
         if number is None:
             print("Reader: refused.", file=sys.stderr, flush=True)
             return {"reader": REFUSED}
-        named = tuple(os.environ.get(name, "") for name in ("FACTORY_READ_OFFICE", "AWS_REGION", "FACTORY_COPY", "FACTORY_HOSTED"))
+        named = tuple(os.environ.get(name, "") for name in ("FACTORY_READ_OFFICE", "AWS_REGION", "FACTORY_COPY", "FACTORY_HOSTED", "FACTORY_GITHUB_NEWS"))
         try:
             if named not in READY:
-                READY[named] = Reader(Office(*named[:2]), copied.Readings.at(os.environ))
+                readings = copied.Readings.at(os.environ)
+                READY[named] = Reader(Office(*named[:2]), readings, wake.switch(os.environ, readings.store.space))
         except ValueError:
             print("Reader: stopped, its settings.", file=sys.stderr, flush=True)
             return {"reader": STOPPED}

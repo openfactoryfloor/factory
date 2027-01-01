@@ -24,6 +24,7 @@ bucket, its keys, its images and its rules.
     python3 hosting/aws_serverless.py update shop --feed shadow --receiver FUNCTION --feed-installations N --feed-accounts N
     python3 hosting/aws_serverless.py update shop --feed off --receiver FUNCTION
     python3 hosting/aws_serverless.py update shop --roles on --service NAME | --roles off
+    python3 hosting/aws_serverless.py update shop --reader FUNCTION|off [--receiver FUNCTION]
     python3 hosting/aws_serverless.py update shop --app-slug SLUG | --no-app-slug
     python3 hosting/aws_serverless.py update shop --account https://account.example.com/setup | --no-account
     python3 hosting/aws_serverless.py update shop --builder-commits COMMIT[,COMMIT…]|none
@@ -170,7 +171,7 @@ ASKS = {
 SETTINGS = ("FACTORY_HOSTED", "FACTORY_SIGN_IN", "GITHUB_REPOSITORY", "GITHUB_REPOSITORIES", "FACTORY_DECIDE", "FACTORY_LET_IN", "FACTORY_KEEP", floor.KEY_VAR, "FACTORY_STORE", "FACTORY_SIGN_IN_SECRET_FROM", floor.THEME_VAR,
             "FACTORY_SETUP_GUIDE", "FACTORY_PROJECTS", "FACTORY_NOT_SERVED_LINK", "FACTORY_SIGN_IN_AUTO", "FACTORY_BUILDER_COMMITS",
             "FACTORY_MEASURE_READINGS", "FACTORY_APP_SLUG", "FACTORY_ACCOUNT", "FACTORY_GITHUB_NEWS", "FACTORY_CHECK_OFTEN", "FACTORY_COPY", "FACTORY_ROLES",
-            "FACTORY_AGENTS", "FACTORY_AGENTS_SINCE", "FACTORY_GITHUB_FEED", "FACTORY_FEED", "FACTORY_FEED_ACCOUNTS", "FACTORY_SIGN_UPS")       # (FACTORY_SETUP_GUIDE only ever put there by hand: the tool keeps it and sends it back, and never sets it)
+            "FACTORY_AGENTS", "FACTORY_AGENTS_SINCE", "FACTORY_GITHUB_FEED", "FACTORY_FEED", "FACTORY_FEED_ACCOUNTS", "FACTORY_SIGN_UPS", "FACTORY_READER")       # (FACTORY_SETUP_GUIDE only ever put there by hand: the tool keeps it and sends it back, and never sets it)
 
 # A FLOOR THAT SIGNS PEOPLE IN BY ITSELF (`--sign-in-auto on`: docs/APP.md, "Signing in by itself"). Only with one click
 # (`--secret`), which is what it begins; the app refuses to start with it otherwise.
@@ -221,8 +222,12 @@ COPY_LASTS = "up to 14 days, or twelve months where its account was on the feed'
 NUMBERS = re.compile(r"[1-9][0-9]{0,18}(?:,[1-9][0-9]{0,18})*")
 # The receiver's settings, as factory/github_events.py has them. Lambda replaces them whole, so one with any other is refused.
 RECEIVER_SETTINGS = ("FACTORY_HOSTED", "FACTORY_STORE", "FACTORY_GITHUB_NEWS", "FACTORY_GITHUB_APP", "FACTORY_GITHUB_INSTALLATIONS", "FACTORY_GITHUB_SECRET_FROM",
-                     FEED_TABLE, FEED, FEED_INSTALLATIONS, FEED_ACCOUNTS, COPY)
+                     FEED_TABLE, FEED, FEED_INSTALLATIONS, FEED_ACCOUNTS, COPY, "FACTORY_READER")
 Feeding = collections.namedtuple("Feeding", "on receiver installations accounts")
+# THE READER (`update NAME --reader FUNCTION|off`, from 0.160.21: docs/READER.md). The floor is told its reader's name, and with
+# `--receiver` the function that takes its deliveries is too. Neither gets a leave: who may start the reader is the reader's own permission.
+READER, READER_SINCE = "FACTORY_READER", "0.160.21"
+Reading = collections.namedtuple("Reading", "function receiver")      # `function` None: off. `receiver` None: the floor's own function alone
 # ROLES (`update NAME --roles on --service SERVICE | --roles off`, from 0.154.0: docs/SERVERLESS.md, "Roles"). The floor is
 # told the account service's function for roles (factory/roles.py), and its role gets one leave more: to read that
 # service's marks. THE LEAVE TO CALL THE FUNCTION IS NOT GIVEN HERE: it is the function's own permission, which the
@@ -537,6 +542,30 @@ def forget_leave(aws: Aws, role: str, name: str, account: str, region: str) -> N
     aws("iam", "put-role-policy", "--role-name", role, "--policy-name", FORGET_LEAVE, "--policy-document", json.dumps({"Version": "2012-10-17", "Statement": [
         {"Effect": "Allow", "Action": "dynamodb:BatchWriteItem", "Resource": f"arn:aws:dynamodb:{region}:{account}:table/{copy_name(name)}",
          "Condition": {"ForAllValues:StringEquals": {"dynamodb:Attributes": ["name"]}, "Null": {"dynamodb:Attributes": "false"}, "StringEqualsIfExists": {"dynamodb:ReturnConsumedCapacity": "NONE"}}}]}))
+
+
+def reader_fits(aws: Aws, one: dict, version: str, reader: Reading) -> dict | None:
+    """Refused here, before anything is changed. -> the receiver, when one was named."""
+    receiver = receiver_there(aws, one, reader.receiver) if reader.receiver else None
+    if reader.function is None:
+        return receiver
+    if reader.function != function_name(one["name"]) + "-reader":
+        raise Stop(f"{one['name']}'s reader is called {function_name(one['name'])}-reader. Nothing was changed.")
+    if not one["copy"] or not one["news"]:
+        raise Stop(f"{one['name']} must keep the stored copy and be told by GitHub first: --stored-copy on --github-news on. Nothing was changed.")
+    for what, runs in ((one["name"], version), *([(receiver["name"], receiver["version"])] if receiver else [])):
+        if version_of(runs) is None or version_of(runs) < version_of(READER_SINCE):
+            raise Stop(f"{what} would run version {runs}, which knows no reader: that came with {READER_SINCE}. Nothing was changed.")
+    return receiver
+
+
+def with_reader(env: dict, reader: Reading) -> dict:
+    return {**{n: v for n, v in env.items() if n != READER}, **({READER: reader.function} if reader.function else {})}
+
+
+def reader_receiver(aws: Aws, reader: Reading, receiver: dict | None) -> None:
+    if receiver is not None and with_reader(receiver["env"], reader) != receiver["env"]:
+        aws("lambda", "update-function-configuration", "--function-name", receiver["name"], "--environment", json.dumps({"Variables": with_reader(receiver["env"], reader)}))
 
 
 def feed_receiver(aws: Aws, name: str, feed: Feeding, receiver: dict) -> None:
@@ -1653,7 +1682,7 @@ def at_own_address_last(aws: Aws, name: str, host: str, zone: str, cert: str, fo
 
 
 def update(aws: Aws, names: list[str], everything: bool, version: str | None, decide: bool | None, repos: list[str] | None = None, secret=KEEP, key=KEEP, theme=KEEP,
-           link=KEEP, auto=KEEP, builders=KEEP, measure=KEEP, slug=KEEP, setup_page=KEEP, told=KEEP, often=KEEP, copied=KEEP, roles=KEEP, agents=KEEP, feed=KEEP) -> int:
+           link=KEEP, auto=KEEP, builders=KEEP, measure=KEEP, slug=KEEP, setup_page=KEEP, told=KEEP, often=KEEP, copied=KEEP, roles=KEEP, agents=KEEP, feed=KEEP, reader=KEEP) -> int:
     """`key`: "shared" or "own", to move the floors named from the key they lock with to the other kind. `theme`:
     the floor's own theme (the one its version has without the setting: the setting taken away). `link`: FACTORY_NOT_SERVED_LINK, on a floor that serves
     the records only (None: taken away); `repos` is refused on one. (`move_projects` is what changes a floor's kind.) `auto`: True or False to
@@ -1664,11 +1693,11 @@ def update(aws: Aws, names: list[str], everything: bool, version: str | None, de
     FACTORY_ACCOUNT, each held to the app's form, or None to take it away; for floors named, never --all. `told`, `often`:
     True or False for FACTORY_GITHUB_NEWS and FACTORY_CHECK_OFTEN on a floor that serves the records; `copied`: for FACTORY_COPY. `roles`: the
     account service whose function for roles such a floor asks (FACTORY_ROLES), or None to ask none. `agents`: True or
-    False for FACTORY_AGENTS, only where its API has the agents' routes with their limits (`agents_fit`). `feed`: a Feeding. Left out
+    False for FACTORY_AGENTS, only where its API has the agents' routes with their limits (`agents_fit`). `feed`: a Feeding. `reader`: a Reading. Left out
     (KEEP), the floor keeps what it has, whatever else changes."""
-    if version is None and decide is None and repos is None and secret is KEEP and key is KEEP and theme is KEEP and link is KEEP and auto is KEEP and builders is KEEP and measure is KEEP and slug is KEEP and setup_page is KEEP and told is KEEP and often is KEEP and copied is KEEP and roles is KEEP and agents is KEEP and feed is KEEP:
+    if version is None and decide is None and repos is None and secret is KEEP and key is KEEP and theme is KEEP and link is KEEP and auto is KEEP and builders is KEEP and measure is KEEP and slug is KEEP and setup_page is KEEP and told is KEEP and often is KEEP and copied is KEEP and roles is KEEP and agents is KEEP and feed is KEEP and reader is KEEP:
         raise Stop("Update what? Give --version, --decide on|off, --repo, --secret, --shared-key, --own-key, --theme, --not-served-link, --sign-in-auto on|off, --builder-commits, "
-                   "--measure-readings on|off, --app-slug, --account, --github-news on|off, --check-often on|off, --stored-copy on|off, --feed off|shadow, --roles on|off or --agents on|off.")
+                   "--measure-readings on|off, --app-slug, --account, --github-news on|off, --check-often on|off, --stored-copy on|off, --feed off|shadow, --reader, --roles on|off or --agents on|off.")
     if slug is not KEEP and slug is not None and not slug_fits(slug):
         raise Stop(SLUG_WORDS + " `--no-app-slug` takes it away. Nothing was changed.")
     if setup_page is not KEEP and setup_page is not None and not account_fits(setup_page):
@@ -1697,6 +1726,8 @@ def update(aws: Aws, names: list[str], everything: bool, version: str | None, de
         raise Stop("--repo sets the projects of one floor: name that floor, and only that one.")
     if feed is not KEEP and len(chosen) != 1:
         raise Stop("--feed is for one floor, with the function that takes its deliveries: name that floor, and only that one.")
+    if reader is not KEEP and (everything or len(chosen) != 1):
+        raise Stop("--reader is for one floor: name that floor, and only that one.")
     account, region, copies, feeding = aws.account(), aws.region(), {}, (None, None)
     for one in chosen:                                   # all looked at before any is touched
         if one["state"] not in ("Active", "Inactive") or one["updating"] != "Successful":
@@ -1741,6 +1772,7 @@ def update(aws: Aws, names: list[str], everything: bool, version: str | None, de
             raise Stop(f"{one['name']} takes the feed, and version {version} takes no list of its accounts: that came with {FEED_SINCE}. Nothing was changed. Give --feed off --receiver FUNCTION as well.")
         elif one["feed"] and not one["env"].get(FEED_ACCOUNTS) and (version_of(version or one["version"]) or (0,)) >= version_of(FEED_SINCE):
             raise Stop(f"{one['name']} takes the feed and has no list of its accounts: the app would refuse to start from {FEED_SINCE}. Nothing was changed. Give --feed shadow, --receiver and both lists (or --feed off) as well.")
+        hears = reader_fits(aws, one, version or one["version"], reader) if reader is not KEEP else None
         if roles is not KEEP:
             roles_fits(aws, one, version or one["version"], roles, account, region)
         elif one["roles"] and version and (version_of(version) or (0,)) < version_of(ROLES_SINCE):
@@ -1828,6 +1860,8 @@ def update(aws: Aws, names: list[str], everything: bool, version: str | None, de
         elif feed is not KEEP:
             for setting in (FEED, FEED_TABLE, FEED_ACCOUNTS, SIGN_UPS):
                 env.pop(setting, None)
+        if reader is not KEEP:
+            env = with_reader(env, reader)
         if roles is None:
             env.pop(ROLES, None)
         elif roles is not KEEP:
@@ -1860,6 +1894,8 @@ def update(aws: Aws, names: list[str], everything: bool, version: str | None, de
         if roles is not KEEP and roles is not None:      # the leave before the setting, as above
             aws("iam", "put-role-policy", "--role-name", role, "--policy-name", ROLES_LEAVE, "--policy-document", json.dumps(roles_policy(account, region, roles)))
         if env == one["env"] and not newer:
+            if reader is not KEEP:
+                reader_receiver(aws, reader, hears)
             if feed is not KEEP and feed.on:
                 feed_receiver(aws, name, feed, feeding[0])
             elif feed is not KEEP:
@@ -1901,6 +1937,8 @@ def update(aws: Aws, names: list[str], everything: bool, version: str | None, de
             if moving and before:
                 floor.give_key_leave(aws, role, before[0], one["address"])
             raise
+        if reader is not KEEP:
+            reader_receiver(aws, reader, hears)
         if moving:
             floor.give_key_leave(aws, role, new_key, one["address"])      # the key it had before is no longer its to use
         if feed is not KEEP and feed.on:
@@ -1929,6 +1967,7 @@ def update(aws: Aws, names: list[str], everything: bool, version: str | None, de
                                           *([] if often is KEEP else ["an open page asks it every few seconds whether anything changed" if often else "an open page asks it every half minute whether anything changed"]),
                                           *([] if copied is KEEP else ["it keeps what GitHub last said of each project, and asks again only what moved" if copied
                                                                        else f"it keeps no copy of what GitHub said. THE TABLE {copy_name(name)} IS LEFT, with what is in it, for {COPY_LASTS}: to remove it now, aws dynamodb delete-table --table-name {copy_name(name)}"]),
+                                          *([] if reader is KEEP else [f"it starts {reader.function}, for the projects that is switched on for" if reader.function else "it starts no reader"]),
                                           *([] if feed is KEEP else [f"what GitHub's deliveries say is compared with what GitHub answers, and never shown: {feed.receiver} keeps it in the table {feed_name(name)}, for the {len(set(feed.accounts.split(',')))} accounts listed alone" if feed.on
                                                                      else f"{feed.receiver} keeps nothing more of GitHub's deliveries but numbers. THE TABLE {feed_name(name)} IS LEFT, with what is in it, for up to twelve months: "
                                                                           f"to remove it now, aws dynamodb delete-table --table-name {feed_name(name)}. "
@@ -2551,7 +2590,9 @@ def main(argv: list[str] | None = None, aws: Aws | None = None) -> int:
                     "said of each project (docs/SERVERLESS.md, \"The stored copy\"), so that a reading asks only what moved; `off` stops it. Needs version " + COPY_SINCE + " or later")
     up.add_argument("--feed", choices=("off", "shadow"), help="for one floor with a stored copy, with --receiver: `shadow` has the function that takes GitHub's deliveries keep the few fields the page is "
                     "drawn from, in the table factory-floor-NAME-feed, and the floor compare them with what GitHub answers. Nothing is shown from them (docs/SERVERLESS.md, \"The feed\"). Needs version " + FEED_SINCE + " or later")
-    up.add_argument("--receiver", metavar="FUNCTION", help="with --feed: the function that takes GitHub's deliveries, in this account and region")
+    up.add_argument("--receiver", metavar="FUNCTION", help="with --feed or --reader: the function that takes GitHub's deliveries, in this account and region")
+    up.add_argument("--reader", metavar="FUNCTION", help="for one floor that keeps the stored copy and is told by GitHub: its reader, factory-floor-NAME-reader (docs/READER.md), or `off`. "
+                    "With --receiver, the function that takes its deliveries is told too. Needs version " + READER_SINCE + " or later")
     up.add_argument("--feed-installations", metavar="N,N", help="with --feed shadow: the GitHub App's installations whose deliveries are kept, by number")
     up.add_argument("--feed-accounts", metavar="N,N", help="with --feed shadow: the GitHub accounts whose repositories they are of, by number. The floor is given this list too: only their projects have a feed, and a stored copy kept twelve months")
     up.add_argument("--roles", choices=("on", "off"), help="for floors named that serve the projects kept as records: `on`, with --service, has the floor ask that account service what role a person "
@@ -2620,7 +2661,9 @@ def main(argv: list[str] | None = None, aws: Aws | None = None) -> int:
                 raise Stop(LINK_WORDS + " `--not-served-link none` takes the link away. Nothing was changed.")
             if (args.roles == "on") != (args.service is not None) or args.service is not None and not SERVICE.fullmatch(args.service):
                 raise Stop("--roles on goes with --service NAME, the name of the account service's own function; --roles off goes without it. Nothing was changed.")
-            if (args.feed is None) != (args.receiver is None) or args.receiver is not None and not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", args.receiver):
+            if args.reader is not None and (args.feed is not None or not args.reader):
+                raise Stop("--reader goes with the reader's name, or off, and not with --feed. Nothing was changed.")
+            if (args.feed is None) != (args.receiver is None) and args.reader is None or args.receiver is not None and not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", args.receiver):
                 raise Stop("--feed goes with --receiver FUNCTION, the name of the function that takes GitHub's deliveries. Nothing was changed.")
             lists = (args.feed_installations, args.feed_accounts)
             if args.feed == "shadow" and not all(one and NUMBERS.fullmatch(one) for one in lists) or args.feed != "shadow" and any(one is not None for one in lists):
@@ -2638,7 +2681,8 @@ def main(argv: list[str] | None = None, aws: Aws | None = None) -> int:
                           KEEP if args.github_news is None else args.github_news == "on", KEEP if args.check_often is None else args.check_often == "on",
                           KEEP if args.stored_copy is None else args.stored_copy == "on", KEEP if args.roles is None else args.service,
                           KEEP if args.agents is None else args.agents == "on",
-                          KEEP if args.feed is None else Feeding(args.feed == "shadow", args.receiver, args.feed_installations, args.feed_accounts))
+                          KEEP if args.feed is None else Feeding(args.feed == "shadow", args.receiver, args.feed_installations, args.feed_accounts),
+                          KEEP if args.reader is None else Reading(None if args.reader == "off" else args.reader, args.receiver))
         stored = args.projects == STORED
         builders = builders_fit(args.builder_commits) if args.builder_commits is not None else None
         if args.builder_commits is not None and builders is None:

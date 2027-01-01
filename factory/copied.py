@@ -407,6 +407,8 @@ def readers(number: int) -> list[str]:
 # THE PARTS OF A READING THAT ARE KEPT, and of each change in one. docs/READER.md has the same list, with who sees each on GitHub.
 PARTS = ("repository", "as_of", "days", "rules", "note", "open", "accepted", "closed", "open_cut_short", "closed_cut_short", "review_station", "unattended", "lines", "hoppers", "lessons",
          "sending", "numbers", "summary")
+READINGS = 2                     # the form of the reader's items. (1, of 0.160.20 alone, had `of` the other way about)
+OPENED = 2                       # seconds an opened reading is used again in a floor's memory: an open page asks that often
 OF_A_CHANGE = ("number", "title", "url", "draft", "labels", "opened", "updated", "head", "author", "events", "review_skipped", "sent_back", "item", "requester", "commit_authors", "builder_pushed",
                "lessons_alone", "tests", "tests_failed", "test_failures", "versions", "last", "stands", "since", "waited", "by", "in_short", "passed_alone", "clashes", "merges_by_itself",
                "ended", "took", "minutes")
@@ -426,7 +428,7 @@ class Readings:
         reader/turn/N       whose turn it is to read: one at a time for a project
         reader/again/N      somebody asked for a reading while one was going on
 
-    `of`: [the project's name, whether it is private], as GitHub said in the answers themselves."""
+    `of`: [the project's name, whether it is public], as the floor's door has it (`Copies._door`) and as GitHub said in the answers themselves."""
 
     def __init__(self, store, clock=time.time):
         self.store, self.clock = store, clock
@@ -467,23 +469,29 @@ class Readings:
 
     def reading(self, number: int, of: list) -> dict | None:
         """The last reading, of the project by that number, that name and that audience; None for any other."""
+        return self.last(number, of)[0]
+
+    def last(self, number: int, of: list) -> tuple[dict | None, float]:
+        """(that reading, when it was made), or (None, 0)."""
         said = self._get(f"reader/reading/{number}")
         try:
-            return _opened(said["report"]) if said["of"] == of else None
+            if said["of"] == of:
+                return _opened(said["report"]), float(said["at"])
         except (KeyError, TypeError, ValueError):
-            return None
+            pass
+        return None, 0.0
 
     def _get(self, name: str) -> dict:
         item = self.store.get(name)
-        return item.value if item is not None and item.value.get("format") == FORMAT else {}
+        return item.value if item is not None and item.value.get("format") == READINGS else {}
 
     def keep(self, number: int, of: list, report: dict, answers: dict, whole: float, at: float) -> bool:
         """False, and nothing is kept, when the reading is too large, or the project was forgotten while it was read."""
         text, until, turn = _packed(parts_of(report)), self.clock() + ALONE * 86_400, f"reader/turn/{number}"
         if len(text) > PACKED or not self.store.leased(turn):
             return False
-        self.store.put(f"reader/copy/{number}", {"format": FORMAT, "of": of, "at": at, "whole": whole, "answers": pack(answers)}, until=until)
-        self.store.put(f"reader/reading/{number}", {"format": FORMAT, "of": of, "at": at, "report": text}, until=until)
+        self.store.put(f"reader/copy/{number}", {"format": READINGS, "of": of, "at": at, "whole": whole, "answers": pack(answers)}, until=until)
+        self.store.put(f"reader/reading/{number}", {"format": READINGS, "of": of, "at": at, "report": text}, until=until)
         if self.store.leased(turn):
             return True
         self.forget(number)
@@ -501,8 +509,9 @@ class Readings:
 class Copies:
     """The table of copies. Read and written only through a person's own floor, which the door answers for each time."""
 
-    def __init__(self, store, clock=time.time, feed=None):
+    def __init__(self, store, clock=time.time, feed=None, wake=None):
         self.store, self.clock, self.feed = store, clock, feed      # `feed`: feed.Feed, on a floor that takes it
+        self.wake, self.opened = wake, {}                # wake.Wake, on a floor with a reader; and {number: (when, whose, what was opened)}, for OPENED seconds
 
     @staticmethod
     def _door(floor, project: str) -> tuple | None:
@@ -540,6 +549,19 @@ class Copies:
                 self.store.delete(key(door[0]))
             return door[0], out
         return None
+
+    def behind(self, floor, project: str) -> tuple | None:
+        """(the last reading the reader kept or None, when it was made, what starts another), for the person whose floor this is. None when
+        they may not write, or the reader is not switched on for the project. The number is the one GitHub gave at the door, now."""
+        door = self._door(floor, project) if self.wake is not None else None
+        if door is None or not self.wake.on(door[0]):
+            return None
+        (number, of), now = door, self.clock()
+        when, whose, found = self.opened.get(number) or (0, None, None)
+        if whose != of or not 0 <= now - when < OPENED:
+            found = Readings(self.store, self.clock).last(number, of)
+            self.opened = {**{n: one for n, one in self.opened.items() if 0 <= now - one[0] < OPENED}, number: (now, of, found)}
+        return (*found, lambda: self.wake([number]))
 
     def fed(self, floor, project: str):
         """What GitHub's deliveries have said of the project (feed.Seen), for somebody who may have its copy, and that they looked;

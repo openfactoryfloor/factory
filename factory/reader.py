@@ -18,7 +18,8 @@ A PASS STAYS IN MEMORY: in `Way` alone, for the length of the readings it was as
 error. What asks the questions holds only the word STAND_IN.
 
 THE ONLY QUESTIONS are QUESTIONS, by their shape: those a page's reading asks. Of files, the factory file and the lessons file at
-their fixed paths, and never another; never an archive, a run's log, or git's own addresses. Every one is a GET of
+their fixed paths, and never another. Of branches, the one the factory file names, and of the factory file at a commit, that branch's tip
+(`Hub._may`). Never an archive, a run's log, or git's own addresses. Every one is a GET of
 https://api.github.com about that one repository, with no body, and no redirect is followed (`Way`). There is no way here to
 write to GitHub, and none to ask in GraphQL.
 
@@ -66,6 +67,8 @@ FUNCTION = re.compile(r"[A-Za-z0-9_-]{3,58}-reads")
 
 _N, _SHA, _PAGE, _V = r"[1-9][0-9]{0,18}", r"[0-9a-f]{40}", r"(?:&page=[1-9][0-9]?)?", r"[A-Za-z0-9_.:%-]{1,300}"
 _SIZE = r"per_page=[1-9][0-9]{0,2}"
+_LOGIN = r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})(?:%5Bbot%5D)?"
+_BRANCH = r"(?!.*\.\.)[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}"      # one plain part: no `/` (which is asked as `%2F`), no `..`, and nothing under the branch
 # WHAT IT MAY ASK, and nothing else, each with our own word for it: what a page's reading asks (status.gather), and the question
 # about one author. A new one is a reviewed change here and in tests/test_reader.py.
 QUESTIONS = tuple((word, re.compile(shape)) for word, shape in (
@@ -85,19 +88,25 @@ QUESTIONS = tuple((word, re.compile(shape)) for word, shape in (
     ("notices", rf"check-runs/{_N}/annotations\?{_SIZE}"),
     ("runs", rf"actions/runs\?created={_V}&{_SIZE}{_PAGE}"),
     ("workflow runs", rf"actions/workflows/[A-Za-z0-9_-][A-Za-z0-9_.-]{{0,99}}\.ya?ml/runs\?(?:(?:branch|status)={_V}&)?{_SIZE}{_PAGE}"),
-    ("jobs", rf"actions/runs/{_N}/jobs\?{_SIZE}"),
+    ("jobs", rf"actions/runs/{_N}/jobs\?{_SIZE}(?:&filter=all)?"),
     ("compared", rf"compare/{_SHA}\.\.\.{_SHA}"),
     ("commit", rf"commits/{_SHA}"),
-    ("author access", r"collaborators/[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})(?:%5Bbot%5D)?/permission"),
+    ("author access", rf"collaborators/{_LOGIN}/permission"),
+    # How a batch stands (waiting.report). The first two are held further by `Hub._may`: to the one branch, and to the commit at its tip.
+    ("batch branch", rf"branches/{_BRANCH}"),
+    ("batch factory file", rf"contents/factory\.yml\?ref={_SHA}"),
+    ("requests by one account", rf"issues\?state=open&creator={_LOGIN}&{_SIZE}{_PAGE}"),
 ))
+AS_WRITTEN = ("factory file", "batch factory file")      # the questions that may be asked for as the file is written
 
 
 def question(path, accept: str = JSON) -> str | None:
-    """Our word for a question on the list, or None for one that is not. Only the factory file is asked for as it is written."""
+    """Our word for a question on the list, or None for one that is not. Only the factory file is asked for as it is written.
+    This looks at the shape alone: what a shape cannot say is held by `Hub._may`."""
     if not isinstance(path, str) or accept not in (JSON, RAW):
         return None
     word = next((word for word, shape in QUESTIONS if shape.fullmatch(path)), None)
-    return word if accept == JSON or word == "factory file" else None
+    return word if accept == JSON or word in AS_WRITTEN else None
 
 
 # The names a question's parameters have on GitHub, as far as this knows them. Any other is `*`.
@@ -248,6 +257,22 @@ class Hub(kept.KeptHub):
         super().__init__(name, STAND_IN, kept.Store(), opener=way, sleep=lambda seconds: time.sleep(max(0.0, min(seconds, way.until - way.clock()))))
         self.kinds = self.spent = None                   # (this counts for itself, by words of its own)
         self.told, self.unlisted, self.graphqls, self.shut, self.ended = {}, collections.Counter(), 0, False, None
+        self.branch, self.tips = None, frozenset()       # the one branch the project's own factory file names, and the commits GitHub said are at its tip, in this reading
+
+    def _may(self, word: str | None, path: str) -> bool:
+        """What the shape of a question cannot say: of branches, the one the factory file names, as read in this very reading; of the
+        factory file at a commit, one that GitHub has named in this very reading as that branch's tip. Never a change's own head."""
+        if word == "batch branch":
+            return self.branch is not None and path == "branches/" + self.branch
+        if word == "batch factory file":
+            return path.rpartition("=")[2] in self.tips
+        return word is not None
+
+    def _tip(self, said: bytes) -> None:
+        with contextlib.suppress(ValueError, AttributeError):
+            sha = (json.loads(said).get("commit") or {}).get("sha")
+            if isinstance(sha, str) and re.fullmatch(_SHA, sha):
+                self.tips |= {sha}
 
     def half(self) -> bool:
         """Has the installation half of its hour's allowance left, or less? The rest is the builder's and the merger's."""
@@ -268,7 +293,7 @@ class Hub(kept.KeptHub):
         if self.shut:                                    # drawn again from what there is: as measure.NoGitHub
             raise review_gate.HTTPError("", 404, "Not held", {}, io.BytesIO(b""))
         word = question(path, accept)
-        if word is None:
+        if not self._may(word, path):
             with self.tally:
                 self.unlisted[shape(path, accept)] += 1
             raise Unlisted()
@@ -278,6 +303,8 @@ class Hub(kept.KeptHub):
         began, found = time.perf_counter(), None
         try:
             found = self._conditional(path, accept)
+            if word == "batch branch":
+                self._tip(found[0])
             return found
         except Stop as e:
             self.ended = str(e)
@@ -354,6 +381,7 @@ class Reader:
         began, cpu, looked, ended = time.perf_counter(), time.process_time(), None, False
         try:
             cfg = config.parse(hub._request("GET", f"contents/{config.FILE}", accept=RAW).decode("utf-8", "replace"))
+            hub.branch = _branch(cfg)
             reading = copied.Reading(hub, held)
             if before is None:
                 reading.look_whole()
@@ -409,6 +437,12 @@ class Reader:
         page.hub.shut, began = True, time.perf_counter()
         status.gather(page.reading, page.cfg, 7, keep_events=True, remembered={})
         say(f"drawn again: {time.perf_counter() - began:.3f} s")
+
+
+def _branch(cfg: dict) -> str:
+    """The branch the releases come from, as waiting.report takes it from the factory file."""
+    named = (cfg.get("raw") or {}).get("branch")
+    return named if isinstance(named, str) and named else "main"
 
 
 def _settled(report: dict | None) -> dict:

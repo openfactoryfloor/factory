@@ -2,7 +2,7 @@
 
 A small function that reads a project on GitHub while nobody is looking, and keeps what it read.
 
-The floor opens from it, for the projects [it is switched on for](#the-switch). It is off for every project until then, and no tool here makes it.
+The floor opens from it, for every project it serves: one added has it, one taken off loses it. [One switch](#the-switch) turns it off. No tool here makes it.
 
 ## What it does
 
@@ -12,7 +12,7 @@ It is given a project's number. It reads the project as a page does, and keeps t
 - **If any answer is missing, nothing is kept.** The last reading stays.
 - Kept for 14 days after the last reading.
 
-**When it is started:** when GitHub says something happened at the project; and by the floor, when somebody opens the page and something came since the last reading, or nothing was checked for 15 minutes.
+**When it is started:** when GitHub says something happened at the project; and by the floor, when somebody lists their projects or opens one, and it was never read, something came since the last reading, or nothing was checked for 15 minutes.
 
 **Who is shown it:** somebody GitHub says may write to the project, asked with their own sign-in before anything is opened. Everybody else's page reads GitHub as it always did.
 
@@ -98,10 +98,10 @@ Put the real values in before running anything. None is secret.
 
 The read office is made first, all but the leave to call it. The floor must keep [the stored copy](SERVERLESS.md#the-stored-copy) and be [told by GitHub](SERVERLESS.md#told-by-github): both tables are used.
 
-**1. The image**, at a checkout of the commit tagged v0.160.21. The floor and the function GitHub's deliveries come to move to the same version before it is switched on.
+**1. The image**, at a checkout of the commit tagged v0.160.22. The floor and the function GitHub's deliveries come to move to the same version before it is switched on.
 
 ```sh
-python3 hosting/aws_serverless.py image 0.160.21
+python3 hosting/aws_serverless.py image 0.160.22
 ```
 
 **2. Look first.** Each must answer that it is not there. **If either is there, stop.**
@@ -132,7 +132,7 @@ aws iam put-role-policy --role-name factory-floor-NAME-reader-lambda --policy-na
 
 ```sh
 aws lambda create-function --function-name factory-floor-NAME-reader --description "The reader of the factory floor NAME" \
-  --package-type Image --code ImageUri=ACCOUNT.dkr.ecr.REGION.amazonaws.com/factory-app:0.160.21-lambda \
+  --package-type Image --code ImageUri=ACCOUNT.dkr.ecr.REGION.amazonaws.com/factory-app:0.160.22-lambda \
   --image-config '{"Command": ["factory.reader.handler"]}' --role arn:aws:iam::ACCOUNT:role/factory-floor-NAME-reader-lambda \
   --architectures arm64 --memory-size 1024 --timeout 180 --environment file://environment.json --tags project=factory
 aws lambda wait function-active-v2 --function-name factory-floor-NAME-reader
@@ -147,7 +147,7 @@ aws lambda put-function-event-invoke-config --function-name factory-floor-NAME-r
 Push that version's image, then:
 
 ```sh
-aws lambda update-function-code --function-name factory-floor-NAME-reader --image-uri ACCOUNT.dkr.ecr.REGION.amazonaws.com/factory-app:0.160.21-lambda
+aws lambda update-function-code --function-name factory-floor-NAME-reader --image-uri ACCOUNT.dkr.ecr.REGION.amazonaws.com/factory-app:0.160.22-lambda
 aws lambda wait function-updated-v2 --function-name factory-floor-NAME-reader
 ```
 
@@ -191,7 +191,7 @@ aws lambda add-permission --function-name factory-floor-NAME-reader --statement-
 aws lambda get-policy --function-name factory-floor-NAME-reader
 ```
 
-**2. Tell both its name.** Until it is switched on, nothing is different. `--reader off` takes it away again.
+**2. Tell both its name.** From then on it is on, for every project on the floor. `--reader off` takes it away again.
 
 ```sh
 python3 hosting/aws_serverless.py update NAME --reader factory-floor-NAME-reader --receiver RECEIVER
@@ -199,24 +199,22 @@ python3 hosting/aws_serverless.py update NAME --reader factory-floor-NAME-reader
 
 ### The switch
 
-One item says which projects it is on for, by their numbers. It is looked at every time.
+It is on without one. **Off, for every project at once:**
 
 ```sh
 aws dynamodb put-item --table-name factory-floor-NAME-inbox --item \
-  '{"name": {"S": "HOST|reader/on"}, "value": {"S": "{\"projects\": [NUMBER]}"}, "version": {"S": "1"}}'
+  '{"name": {"S": "HOST|reader/on"}, "value": {"S": "{\"on\": false}"}, "version": {"S": "1"}}'
 ```
 
-**Off, for every project at once:**
+**On again:**
 
 ```sh
 aws dynamodb delete-item --table-name factory-floor-NAME-inbox --key '{"name": {"S": "HOST|reader/on"}}'
 ```
 
-Nothing starts the reader then, one that is warm reads nothing more, and every page reads GitHub as the person. A reading already under way ends, within two minutes, and is shown to nobody. What was kept ends within 14 days.
+Off, nothing starts the reader, one that is warm reads nothing more, and every page reads GitHub as the person. A reading already under way ends, within two minutes, and is shown to nobody. What was kept ends within 14 days.
 
 ## Starting it once
-
-It must be switched on for the project.
 
 
 ```sh
@@ -247,7 +245,7 @@ Every line begins `Reader NUMBER:`. They hold numbers and fixed words, and never
 | `forgotten` | What was kept of the project is deleted (above) |
 | `no pass, …` | The office said no: `not listed`, `not installed`, `suspended`, `too many` or `refused`. `unavailable`: it could not be asked, or its answer was not right |
 | `stopped, half the allowance` | Half the hour's allowance is used. Try again in an hour |
-| `stopped, switched off` | [The switch](#the-switch) is not on for the project. Nothing was asked |
+| `stopped, switched off` | [The switch](#the-switch) is off. Nothing was asked |
 | `stopped, time` | Two minutes were not enough |
 | `stopped, an answer is missing` | Something could not be read, or not asked. Nothing was kept |
 | `stopped, whose it is was not said` | The project has no change and no workflow run yet, where GitHub says whether it is private |

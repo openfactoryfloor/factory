@@ -58,6 +58,7 @@ decided: the answer is the sign-in card, or a refusal in words. Nothing is ever 
 from __future__ import annotations
 
 import calendar
+import contextlib
 import hashlib
 import hmac
 import json
@@ -1591,6 +1592,7 @@ class Room(app.Room):
         self.copies = None           # copied.Copies, on a floor that keeps the stored copy (0.155.0)
         self.news = None             # news.News, on a floor that GitHub's deliveries are marked for (0.146.0)
         self.started = (None, 0.0, None)     # the reader, as this copy started it: (when the reading it is to better was made, when first, when last) (Projects._behind)
+        self.begun = False           # this copy has looked whether the reader is to be started for it (Projects.begin)
         self.later = False           # True: nothing is read from GitHub inside a request. Every reading, the first and "Read again" too, is left as a job
         self.asked, self.acting, self.turns = Asked(self), Turn(self), Turns(self)
         self.cost_kept, self.cost_lock = (None, None), threading.Lock()      # (which version, the report): this copy's own copy of the cost report
@@ -2195,6 +2197,13 @@ class Projects(app.Projects):
             last = now
         room.started = (at, first, last)
         return {**report, "reading": True} if usable and now - first < READER_WAIT else None
+
+    def begin(self, project: str) -> None:
+        """The person's projects are being listed: the reader is started where opening this one would start it (`_behind`), so that it is ready by then."""
+        if self.room is not None and not self.room.begun:
+            self.room.begun = True
+            with contextlib.suppress(app.CannotAnswer, stores.StoreError):
+                self._behind(project, self.room.glance())
 
     def _for_the_history(self, said: dict, held) -> bool:
         """The reader writes nothing in the kept history, which a person's own reading does: one is made behind the page when there has been none

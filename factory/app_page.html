@@ -305,6 +305,7 @@ const THEMES = [{"name": "classic", "label": "Classic", "drawing": "factory"}, {
     box-shadow: 0 8px 24px color-mix(in srgb, var(--ink) 16%, transparent); max-height: 280px; overflow: auto; }
   .pick-option { display: flex; gap: 8px; align-items: center; border-radius: 6px; padding: 7px 8px; cursor: pointer; font-size: 14px; }
   .pick-option .name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+  .pick-option a.name { margin: -7px -8px; padding: 7px 8px; color: inherit; text-decoration: none; }
   .pick-option:hover, .pick-option:focus, .pick-option[aria-selected="true"] { background: color-mix(in srgb, var(--ink) 8%, var(--card)); outline: none; }
   .pick-option[aria-selected="true"] .name { font-weight: 600; }
   .pick-group { font: 500 11px var(--mono); color: var(--soft); text-transform: uppercase; letter-spacing: .06em; padding: 8px 8px 2px; }
@@ -3314,6 +3315,11 @@ const OWNER = /^[A-Za-z0-9_-][A-Za-z0-9_.-]{0,99}$/;
 // off the address at once, and the person's repositories are asked for afresh as the page opens (askRepositories).
 const backAt = hashParts().back === true ? hashParts().org : "";
 if (backAt) history.replaceState(null, "", "#" + backAt);
+// (0.160.24) ?added=1#OWNER/REPO: a factory just set up by the account service, for a press made here; `key` where its
+// AI's key is still to add. Taken off the address at once; the person's repositories are asked for afresh.
+const justAdded = (/^\?added=(1|key)$/.exec(location.search || "") || [])[1] || "", addedTo = justAdded ? hashParts().name : "";
+const afresh = !!(backAt || justAdded);
+if (justAdded) history.replaceState(null, "", location.pathname + location.hash);
 function named() { return hashParts().name; }
 function goToFloor(name) { remember(name); history.replaceState(null, "", "#" + name); location.reload(); }
 function chooserWidth(pick) {
@@ -3368,9 +3374,10 @@ function picker(host, name, items, current, pick, none, more) {
     if (it.group && it.group !== group) { group = it.group; const g = el("li", "pick-group", group); g.setAttribute("role", "presentation"); list.append(g); }
     const o = el("li", "pick-option"); o.id = list.id + "-" + options.length; o.setAttribute("role", "option"); o.setAttribute("aria-selected", String(it.id === (chosen && chosen.id)));
     o.dataset.id = it.id; o.dataset.find = String(it.label).toLowerCase(); o.tabIndex = -1;
-    add(o, it.badge ? el("span", "badge", it.badge) : null, el("span", "name", it.label), it.count ? add(el("span", "count", String(it.count)), null) : null);
+    add(o, it.badge ? el("span", "badge", it.badge) : null, it.href ? Object.assign(el("a", "name", it.label), {href: it.href, rel: "noopener", tabIndex: -1}) : el("span", "name", it.label), it.count ? add(el("span", "count", String(it.count)), null) : null);
     if (it.count) o.setAttribute("aria-label", it.label + ", " + plural(it.count, "thing") + " waiting");
-    o.addEventListener("click", () => choose(it.id));
+    // (0.160.24, the owner's word) One click: an entry with no factory is itself the "Add factory" link (from the keyboard, its page with that button).
+    if (!it.href) o.addEventListener("click", () => choose(it.id));
     o.addEventListener("mousemove", () => { if (document.activeElement !== o) o.focus({preventScroll: true}); });
     options.push(o); list.append(o);
   }
@@ -3458,7 +3465,7 @@ function drawProjectPicker() {
     here, o => { org = o; bare = null; goSection("home"); }, "Choose an organisation", {foot});
   const mine = inOrg(here), current = bare || (projectChosen() ? project : null);
   picker(Object.assign(document.getElementById("project-pick"), {hidden: false}), "Project",
-    mine.map(x => ({id: x.id, label: x.id.split("/")[1] + (NO_FACTORY[x.factory] ? " · " + NO_FACTORY[x.factory] : ""), button: x.id.split("/")[1], count: x.factory === "open" ? waitingOf(x.id) : 0})),
+    mine.map(x => ({id: x.id, label: x.id.split("/")[1] + (x.factory === "none" && setUpLink(x.id) ? " · add factory" : NO_FACTORY[x.factory] ? " · " + NO_FACTORY[x.factory] : ""), button: x.id.split("/")[1], href: x.factory === "none" ? setUpLink(x.id) : null, count: x.factory === "open" ? waitingOf(x.id) : 0})),
     mine.some(x => x.id === current) ? current : null, openRepository, "Choose a project", {search: mine.length > SEARCH_FROM, foot: projectFoot(here)});
 }
 // Whose projects are shown: the organisation chosen, or the project's owner, or the person's own account. Who is signed in, as the server says.
@@ -3711,9 +3718,9 @@ async function lookAgain() {
 }
 function askRepositories() {
   if (!(me && me.sign_in && me.signed_in)) return null;
-  reposAsked = api(backAt ? "repositories?back=1" : "repositories").then(r => { repos = r && Array.isArray(r.repositories) ? r : null; reposWhy = ""; if (backAt) lookedAgain = Date.now(); },
+  reposAsked = api(afresh ? "repositories?back=1" : "repositories").then(r => { repos = r && Array.isArray(r.repositories) ? r : null; reposWhy = ""; if (backAt) lookedAgain = Date.now(); },
     e => { repos = null; reposWhy = e.gone || e.signIn ? "" : String(e.message || e); })
-    .then(() => { drawProjectPicker(); if (section === "home" || section === "setup") drawSection(); else if (section === "people" && hasRoles(orgNow())) { drawSection(); askRole(); } });
+    .then(() => { drawProjectPicker(); if (justAdded) nextStep(); if (section === "home" || section === "setup") drawSection(); else if (section === "people" && hasRoles(orgNow())) { drawSection(); askRole(); } });
   return reposAsked;
 }
 function noFloor() {
@@ -3932,6 +3939,11 @@ const NEXT_STEPS = [
 ];
 function nextStep() {
   const box = document.getElementById("next");
+  const service = justAdded === "key" && addedTo && same(addedTo, project) ? setUpLink(project) : null;
+  if (service) {                                            // (0.160.24) just set up, its AI's key not there yet: that comes before anything else
+    const go = el("a", null, "add your AI's key"); go.href = service; go.rel = "noopener";
+    box.replaceChildren("Factory added. Next step: ", go); box.hidden = false; return;
+  }
   const step = shape && access && access.standing === "admin" && !access.archived ? NEXT_STEPS.find(([missing]) => missing(shape)) : null;
   if (!step) { box.replaceChildren(); box.hidden = true; return; }
   const [, anchor, words] = step, link = el("a", null, words);
@@ -4618,12 +4630,12 @@ function sectionHome() {
   if (!all.length && !(away && more && more.href)) put(add(card(null), el("p", "note", "No repositories here.")));
   if (repos && !away) adding();
 }
-// "Add factory" for one repository: a plain link to the account service's page for it, whose name is said on hover;
+// "Add factory" for one repository: a link to the account service, which sets it up at once and comes back to its floor here;
 // null where this floor cannot (no account service, or a floor run for a fixed list, which would not show it).
 function addFactory(x) {
   const go = x.factory === "none" ? setUpLink(x.id) : null;
   if (!go) return null;
-  const a = add(el("a", "s-add"), icon("plus"), el("span", null, "Add factory")); a.href = go; a.rel = "noopener noreferrer";
+  const a = add(el("a", "s-add"), icon("plus"), el("span", null, "Add factory")); a.href = go; a.rel = "noopener";      // (0.160.24) not noreferrer: the account service takes it as the press itself only when the browser says it came from this floor
   a.setAttribute("aria-label", "Add factory to " + x.id.split("/")[1] + ", goes to " + hostOf(go)); a.title = "Goes to " + hostOf(go);
   return a;
 }
@@ -4639,7 +4651,7 @@ function sectionSetup() {
   const id = bare, x = everything().find(y => y.id === id) || {id, factory: "none"}, add_ = addFactory(x);
   put(add(el("div", "s-head"), el("p", "crumb", id.split("/").join(" / ")), el("h2", null, x.factory === "none" ? "No factory yet" : "Not checked")));
   if (add_) add_.className = "s-add s-go";
-  put(add_ ? add(card(null), add_, el("p", "note", "Opens one change for you to merge."), el("small", "s-where", "Goes to " + hostOf(add_.href)))
+  put(add_ ? add(card(null), add_, el("p", "note", "GitHub asks you to approve it, then it is set up."), el("small", "s-where", "Goes to " + hostOf(add_.href)))
     : add(card(null), el("p", "note", "This floor cannot add it for you."), setupGuide()));
 }
 // (0.145.3) PEOPLE AND ROLES, and PLAN AND BILLING: the organisation's own two pages. Both are kept by an account

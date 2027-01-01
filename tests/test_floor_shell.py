@@ -513,23 +513,31 @@ console.log(JSON.stringify({orgs, projects, own, foot, footName}));""", **EVERY,
         self.assertEqual(out["orgs"], ["EX example 3", "NO northgate", "SO someone (you)", "Connect another"])      # short enough not to wrap in the rail
         self.assertEqual(out["foot"], ["https://github.com/apps/factory-floor/installations/new?state=floor.example"])
         self.assertEqual(out["footName"], "Connect another organisation")                     # the full words, as its accessible name     # a plain link, pressed by the person: never a jump made by the page      # their own account last, then the way to connect another
-        self.assertEqual(out["projects"], ["shop 3", "blog · no factory"])                  # set up first; the rest say why
+        self.assertEqual(out["projects"], ["shop 3", "blog · add factory"])                  # set up first; the rest say why
         self.assertEqual((out["own"]["orgs"], out["own"]["project"]), ("someone (you)", "Choose a project"))
-        self.assertEqual(out["own"]["list"], ["notes · no factory", "Connect this account"])      # the picker's last entry: the way to add it
+        self.assertEqual(out["own"]["list"], ["notes · add factory", "Connect this account"])      # the picker's last entry: the way to add it
         self.assertEqual(out["own"]["head"], ["someone"])
         self.assertEqual(out["own"]["rows"], ["notes Add factory"])
         self.assertEqual(out["own"]["menu"], ["someone", "All projects"])
         self.assertTrue(out["own"]["noProject"])                                               # the foot says nothing of the last project
 
-    def test_choosing_a_repository_with_no_factory_shows_set_up_and_the_menu_has_only_that(self):
+    def test_an_entry_with_no_factory_is_itself_the_link_that_adds_it(self):
+        drive = self.PICK + """showSection("floor"); const entry = els["project-pick"].all().find(n => n.dataset && n.dataset.id === "example/blog");
+console.log(JSON.stringify([entry.text(), entry.all().filter(n => n.tag === "a").map(n => [n.href, n.rel])]));"""
+        me = {"login": "someone", "sign_in": True, "signed_in": True}
+        self.assertEqual(run_node(drive, **EVERY, floors=[{"id": "example/shop"}], repos=self.REPOS, me=me),
+                         ["blog · add factory", [["https://account.example.com/setup?repository=example%2Fblog", "noopener"]]])
+        self.assertEqual(run_node(drive, **EVERY, floors=[{"id": "example/shop"}], repos={**self.REPOS, "set_up": None}, me=me), ["blog · no factory", []])
+
+    def test_the_page_of_a_repository_with_no_factory_and_the_menu_has_only_that(self):
         floors = [{"id": "example/shop"}, {"id": "northgate/storefront"}]
         out = run_node(self.PICK + """showSection("floor");
-choose("project-pick", "example/blog");
+bare = "example/blog"; org = null; goSection("setup");
 const there = {org: name("org-pick"), project: name("project-pick"), menu: menu(), head: head(), section, pushed: pushed.slice(), text: els.panel.text(),
   link: (els.panel.all().find(n => n.className.split(" ").includes("s-go")) || {}).href, noProject: document.body.classList.contains("no-project")};
 choose("org-pick", "northgate");
 const after = {org: name("org-pick"), project: name("project-pick"), menu: menu(), section, bare};
-choose("project-pick", "northgate/docs"); const docs = {org: name("org-pick"), project: name("project-pick"), section};
+bare = "northgate/docs"; org = null; goSection("setup"); const docs = {org: name("org-pick"), project: name("project-pick"), section};
 choose("project-pick", "northgate/storefront");
 console.log(JSON.stringify({there, after, docs, gone}));""", **EVERY, floors=floors, repos=self.REPOS, me={"login": "someone", "sign_in": True, "signed_in": True})
         t = out["there"]
@@ -547,7 +555,7 @@ console.log(JSON.stringify({there, after, docs, gone}));""", **EVERY, floors=flo
     def test_back_to_a_repository_with_no_factory_is_shown_in_place_and_reloads_nothing(self):
         floors = [{"id": "example/shop"}, {"id": "northgate/storefront"}]
         out = run_node(self.PICK + """showSection("floor");
-choose("project-pick", "example/blog"); choose("org-pick", "northgate");
+bare = "example/blog"; org = null; goSection("setup"); choose("org-pick", "northgate");
 const go = h => { location.hash = h; winOn.popstate(); return {org: name("org-pick"), project: name("project-pick"), section, menu: menu(), named: hashParts().name}; };
 console.log(JSON.stringify({back: go("#example/blog/setup"), project: go("#example/shop"), again: go("#example/blog/setup"), gone}));""",
                        **EVERY, floors=floors, repos=self.REPOS, me={"login": "someone", "sign_in": True, "signed_in": True})
@@ -561,7 +569,7 @@ console.log(JSON.stringify({back: go("#example/blog/setup"), project: go("#examp
         repos = {**self.REPOS, "kind": "list", "guide": "https://openfactoryfloor.org/guides/setup/", "set_up": None, "connect": None,
                  "repositories": [{"id": "example/shop", "public": True, "factory": "here", "project": "example/shop"}, {"id": "example/blog", "public": False, "factory": "not_listed"}]}
         out = run_node(self.PICK + """showSection("floor"); const list = options("project-pick"), orgs = options("org-pick");
-choose("project-pick", "example/blog");
+bare = "example/blog"; org = null; goSection("setup");
 console.log(JSON.stringify({list, orgs, head: head(), menu: menu(), text: els.panel.text(), links: els.panel.all().filter(n => n.tag === "a").map(n => [n.textContent, n.href])}));""",
                        **EVERY, floors=[{"id": "example/shop"}], repos=repos, me={"login": "someone", "sign_in": True, "signed_in": True})
         self.assertEqual(out["list"], ["shop 3", "blog · not checked"])                      # such a floor cannot tell
@@ -586,7 +594,7 @@ console.log(JSON.stringify({cards, rows, rel: els.panel.all().find(n => n.classN
                        me={"login": "someone", "sign_in": True, "signed_in": True})
         self.assertEqual(out["cards"][:3], ["Factories", "Repositories with no factory", "Not checked"])      # what the floor could not tell is not called either
         self.assertEqual(out["rows"][:3], [["shop"], ["blog"], ["far"]])                       # each in one list only
-        self.assertEqual(out["rel"], "noopener noreferrer")
+        self.assertEqual(out["rel"], "noopener")                                                # the account service is told which floor it came from
         self.assertEqual(out["add"], [["Add factory", "Add factory to blog, goes to account.example.com", "https://account.example.com/setup?repository=example%2Fblog", "Goes to account.example.com"]])
         for never in ("floor's list", "See how", "waiting for a person", "with no factory here"):
             self.assertNotIn(never, out["text"])
@@ -689,8 +697,8 @@ console.log(JSON.stringify({text: els.panel.text(), links: els.panel.all().filte
         # (0.145.1, the owner's word) "Add repositories not shown here", to that installation's own settings on GitHub, in a new tab
         drive = """showSection("home");
 const under = els.panel.all().filter(n => n.tag === "a" && !String(n.attrs["aria-label"]).startsWith("Add factory")).map(n => [n.textContent, n.href, n.target || null]);
-const foot = els["project-pick"].all().filter(n => n.tag === "a").map(n => [n.textContent, n.href, n.target || null]);
-const footName = (els["project-pick"].all().find(n => n.tag === "a") || {attrs: {}}).attrs["aria-label"] || null;
+const foot = els["project-pick"].all().filter(n => n.tag === "a" && n.className !== "name").map(n => [n.textContent, n.href, n.target || null]);
+const footName = (els["project-pick"].all().find(n => n.tag === "a" && n.className !== "name") || {attrs: {}}).attrs["aria-label"] || null;
 console.log(JSON.stringify({under, foot, footName, again: els.panel.all().some(n => n.attrs["aria-label"] === "Look again")}));"""
         page, through = "https://github.com/settings/installations/9", "https://account.example.com/to-github/own?account=example&installation=9"      # through the account service, which brings the person back
         for seat, want in (({"account": "example", "selected": True, "count": 2, "settings": page}, [["Add repositories not shown here", through, None]]),
@@ -730,6 +738,10 @@ console.log(JSON.stringify({under: links(els.panel), projects: links(els["projec
         # an account name not in GitHub's characters is never put in the address
         out = run_node('org = "some_one";' + drive, **EVERY, floors=[{"id": "example/shop"}], repos={**self.REPOS, "accounts": ["example"]}, me=me)
         self.assertEqual([one[1] for one in out["under"]], [new])
+
+    def test_back_from_an_add_the_mark_is_taken_off_and_the_list_is_asked_for_afresh(self):
+        for need in ('api(afresh ? "repositories?back=1"', "location.pathname + location.hash", "add your AI's key", "if (justAdded) nextStep();"):      # (the key's link needs the listing, which comes after the floor)
+            self.assertIn(need, PAGE)
 
     def test_back_from_github_the_mark_is_taken_off_and_the_list_is_asked_for_afresh(self):
         start = PAGE.index("const backAt = ")
@@ -802,7 +814,7 @@ console.log(JSON.stringify([read("#example/-/people"), read("#example/-/billing"
     def test_an_organisations_page_opens_from_its_address_and_goes_back_with_a_project_or_a_bare_repository(self):
         out = run_node(self.PICK + """const go = h => { location.hash = h; winOn.popstate(); return {org: name("org-pick"), section, head: head().slice(0, 2)}; };
 showSection("floor"); const seen = [go("#northgate/-/people"), go("#example/-/billing")];
-choose("project-pick", "example/blog"); goSection("people"); const bareToo = {section, bare, at: pushed[pushed.length - 1], menu: menu()};
+bare = "example/blog"; org = null; goSection("setup"); goSection("people"); const bareToo = {section, bare, at: pushed[pushed.length - 1], menu: menu()};
 console.log(JSON.stringify({seen, bareToo, gone}));""", **EVERY, floors=[{"id": "example/shop"}, {"id": "northgate/storefront"}], repos=self.REPOS, me={"login": "someone", "sign_in": True, "signed_in": True})
         self.assertEqual(out["seen"], [{"org": "northgate", "section": "people", "head": ["People and roles", "Access is managed on GitHub."]}, {"org": "example", "section": "billing", "head": ["Plan and billing", "No plan on this floor."]}])
         self.assertEqual(out["bareToo"], {"section": "people", "bare": "example/blog", "at": "#example/-/people", "menu": ["example", "All projects 3", "blog", "Add factory"]})

@@ -159,6 +159,8 @@ class SignsInOnlyWhenAsked(unittest.TestCase):
     LOCATION = {                                                    # every use of `location` the page has, exactly
         "location.hash.slice(1)": 1,
         "location.pathname + location.search": 2,                    # read, to put the address back without its #name
+        'location.search || ""': 1,                                 # (0.160.24) read: back from adding a factory, ?added=
+        "location.pathname + location.hash": 1,                      # read, to take that off the address
         "location.reload()": 6,
         'location.assign("/signin/start")': 1,
         'location.assign("/signin/agent")': 1,                       # "Connect an agent", pressed: CONNECT, below, to the letter

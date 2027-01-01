@@ -1277,9 +1277,8 @@ class Projects:
                 self.pages[project] = intake.Page(project, store=self.talk_store)
             return self.pages[project]
 
-    def _asking(self, project: str) -> tuple:
-        """(the page's way for this project, its GitHub client, the factory file, who is asking) for the Request
-        page, or Refused: only where the app was started to decide and the person is known by their account's number."""
+    def _asker(self, project: str) -> tuple:
+        """`_asking`, without the factory file."""
         if project not in self.hubs:
             raise NotFound(project)
         if not self._decides():
@@ -1287,7 +1286,13 @@ class Projects:
         me = self.login() or {}
         if type(me.get("id")) is not int or not isinstance(me.get("login"), str):
             raise CannotAnswer("Who you are on GitHub could not be told just now. Try again in a moment.")
-        return self._page(project), self.hubs[project], self._config(project), me
+        return self._page(project), self.hubs[project], me
+
+    def _asking(self, project: str) -> tuple:
+        """(the page's way for this project, its GitHub client, the factory file, who is asking) for the Request
+        page, or Refused: only where the app was started to decide and the person is known by their account's number."""
+        page, gh, me = self._asker(project)
+        return page, gh, self._config(project), me
 
     def my_requests(self, project: str) -> dict:
         """The Request page's reading: whether requests can be sent from here, and the person's own, where each stands."""
@@ -1296,9 +1301,9 @@ class Projects:
             raise NotFound(project)
         if not self._decides():
             return {"ready": False, "why": WRITE_OFF, "requests": []}
-        page, gh, cfg, me = self._asking(project)
+        page, gh, me = self._asker(project)
         try:
-            listed = page.listing(gh, self, cfg, me)
+            listed = page.listing(gh, self, lambda: self._config(project), me)
         except intake.PageRefused as e:
             raise CannotAnswer(str(e)) from None
         except (urllib.error.URLError, OSError, ValueError) as e:

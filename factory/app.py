@@ -1041,6 +1041,10 @@ class Projects:
         """The latest reading there is when this person has none of their own here."""
         return self.histories[project].reading
 
+    def last_reading(self, project: str) -> dict | None:
+        """The last reading there is of a project, for the list of projects, without asking GitHub."""
+        return kept_reading(self)
+
     def _version_every(self, last: dict) -> float:
         return VERSION_EVERY
 
@@ -3427,7 +3431,7 @@ def said_page(title: str, words: list[str], ways=AGAIN, go: str = "", keep_floor
 
 # ALL PROJECTS (v0.140.0): beside each project in a person's own listing, what its newest reading this server already
 # holds says is waiting, with no question to GitHub. Only the listing's own projects get one: what GitHub lets this
-# person in to now, or the projects of a floor run for its owner. A project nobody has read here yet says so (None).
+# person in to now, or the projects of a floor run for its owner. A project nobody has read yet has none.
 def summary_of(report: dict | None) -> dict | None:
     """What one reading says is waiting: changes that passed review and wait to be merged, changes needing a person's
     review, releases held for a person, changes the builder is building, and when anything last happened."""
@@ -3455,18 +3459,21 @@ def kept_reading(floor) -> dict | None:
 
 
 def with_summaries(projects, listed: dict) -> dict:
-    """The listing, each project in it that this server holds a reading of with `summary` (summary_of it). Nothing is asked."""
-    for item in listed.get("projects") or []:
-        name = item.get("id") if isinstance(item, dict) else None
-        if not isinstance(name, str):
-            continue
+    """The listing, each project in it that there is a reading of with `summary` (summary_of it). GitHub is asked nothing for it."""
+    items = [item for item in listed.get("projects") or [] if isinstance(item, dict) and isinstance(item.get("id"), str)]
+
+    def summary(item):
+        name = item["id"]
         if isinstance(projects, Floors):
             floor = projects.floors.get(name)
-            report = kept_reading(floor)
+            report = kept_reading(floor) if getattr(floor, "room", None) is None else floor.last_reading(name)
         else:
             held = getattr(projects, "kept", {}).get((name, "report"))
             report = held[1] if isinstance(held, tuple) and len(held) == 2 else None
-        said = summary_of(report)
+        return summary_of(report)
+    with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:      # (side by side: on a hosted floor each may be a read of the store)
+        said_of = list(pool.map(summary, items))
+    for item, said in zip(items, said_of):
         if said is not None:
             item["summary"] = said                   # (none held: the listing is exactly as it was)
     return listed

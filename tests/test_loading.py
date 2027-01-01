@@ -84,6 +84,17 @@ class Motion(unittest.TestCase):
         self.assertIn("color-mix(in srgb, currentColor 16%, transparent)", PAGE)     # in the colour of the words around: every theme, light and dark
 
 
+class Sections(unittest.TestCase):
+    """(0.160.30) A section that waits is its heading and grey rows, never a blank page, and nothing is left grey."""
+
+    def test_a_section_has_its_rows_from_the_start_and_requests_until_its_answer(self):
+        self.assertIn("startLoading();\nqueueMicrotask(drawSection);", PAGE)
+        self.assertIn('document.body.classList.contains("loading")) add(panel, sectionHead(', tt.function("drawSection"))
+        self.assertIn("top.append(waitRows(4)); list.append(waitRows(6));", tt.function("showAsk"))
+        self.assertIn('if (section !== "floor" && !document.body.classList.contains("ready")) drawSection();', tt.function("stopLoading"))
+        self.assertIn('box.append(el("span", "sk"))', tt.function("waitRows"))      # the one style, and its one rule for less motion
+
+
 class NoNumbers(unittest.TestCase):
     def test_no_placeholder_says_anything_but_a_row_s_own_name(self):
         for rule in re.findall(r"\.loading [^{]*::before \{[^}]*\}", PAGE):

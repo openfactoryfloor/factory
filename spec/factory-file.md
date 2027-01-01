@@ -240,7 +240,7 @@ Each entry gives exactly one of `sink` and `sink_secret`. At most ten sinks. A s
 extensions:
   - station: licence-scan
     uses: acme/licence-scan@1
-    on: intake
+    "on": intake
     may: [send_back]
 ```
 
@@ -248,6 +248,8 @@ extensions:
 |---|---|
 | `on` | `intake` or a line id |
 | `may` | What the station is allowed to do: `send_back`, `hold`. A station cannot hold a release unless `hold` is listed |
+
+Write `"on"` in quotes: YAML reads a bare `on` as true.
 
 ## Open questions
 

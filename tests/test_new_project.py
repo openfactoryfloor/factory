@@ -16,26 +16,39 @@ import test_feed as tf  # noqa: E402
 from factory import app, config, kept, shared, status  # noqa: E402
 
 EXAMPLE = (pathlib.Path(__file__).resolve().parent.parent / "examples" / "factory.yml").read_text()
+BARE = EXAMPLE.replace('"on": intake', "on: intake")     # as the example was until 0.160.12, and as a copy of it still is
 
 
 class New(tf.Busy):
-    def __init__(self, requests=0):
+    def __init__(self, requests=0, rules=EXAMPLE):
+        self.rules = rules
         super().__init__(open_changes=0, commits_each=0, merged=0)
         self.issues = {n: {**self.issues[10], "number": n, "labels": []} for n in range(1, requests + 1)}
         self.runs, self.ci = [], []
 
     def answer(self, path):
-        return EXAMPLE.encode() if path.partition("?")[0] == "contents/factory.yml" else super().answer(path)
+        return self.rules.encode() if path.partition("?")[0] == "contents/factory.yml" else super().answer(path)
 
 
 class JustBegun(unittest.TestCase):
     def test_it_is_read_with_no_issue_and_with_one(self):
-        for requests in (0, 1):
-            with self.subTest(requests=requests):
-                floor = tf.Floor(New(requests))
+        self.assertIn(True, config.read_yaml(BARE)["extensions"][0])
+        for requests, rules in ((0, EXAMPLE), (1, EXAMPLE), (0, BARE), (1, BARE)):
+            with self.subTest(requests=requests, bare=rules is BARE):
+                floor = tf.Floor(New(requests, rules))
                 for _ in range(2):                       # the first reading, and one over what the first kept
                     report = floor.reading()[0]
                     self.assertEqual((report["repository"], report["open"]), (mb.SHOP, []))
+
+
+class TheExample(unittest.TestCase):
+    def test_every_key_in_it_is_words(self):
+        """So that a copy of it can be read by any version: one before 0.160.10 could not read a bare `on`."""
+        def keys(found):
+            for one in found.values() if isinstance(found, dict) else found if isinstance(found, list) else ():
+                yield from keys(one)
+            yield from found if isinstance(found, dict) else ()
+        self.assertEqual([k for k in keys(config.read_yaml(EXAMPLE)) if not isinstance(k, str)], [])
 
 
 class TheRulesFingerprint(unittest.TestCase):
@@ -67,6 +80,13 @@ class WhereItFailed(unittest.TestCase):
         self.assertRegex(said[0], rf"\AThe reading of {mb.SHOP} failed: TypeError, at status\.py:\d+\.\Z")
         line = int(re.search(r":(\d+)\.\Z", said[0]).group(1))
         self.assertIn("rules_of(raw)", pathlib.Path(status.__file__).read_text().splitlines()[line - 1])
+
+    def test_so_does_one_that_reached_the_job_as_it_was(self):
+        floor = tf.Floor(New())                          # (not made into a CannotAnswer on its way)
+        with mock.patch.object(floor.projects, "_read", side_effect=RuntimeError("WORDS")):
+            self.assertIsNone(floor.projects.run("reading"))
+        self.assertEqual(len(floor.said), 1)
+        self.assertRegex(floor.said[0], rf"\AThe reading of {mb.SHOP} failed: RuntimeError, at shared\.py:\d+\.\Z")
 
     def test_a_failure_that_has_words_of_ours_says_those_and_no_place(self):
         self.assertEqual(self.said(kept.LowAllowance("WORDS")), [f"The reading of {mb.SHOP} failed: too little is left of the hourly allowance."])

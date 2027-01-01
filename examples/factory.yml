@@ -71,5 +71,5 @@ events:
 extensions:
   - station: licence-scan
     uses: acme/licence-scan@1
-    on: intake
+    "on": intake                           # in quotes: YAML reads a bare `on` as true
     may: [send_back]

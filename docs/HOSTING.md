@@ -15,7 +15,7 @@ One hosted copy serves one project, or [several](#several-projects-on-one-server
 Build the container from the top of this repository, and run **one** copy of it:
 
 ```
-docker build -f hosting/Dockerfile -t factory-app .
+docker build -f hosting/Dockerfile --build-arg MAIN_LINE="$(git rev-list --first-parent HEAD)" -t factory-app .
 
 docker run -p 8080:8080 \
   -e FACTORY_HOSTED=https://floor.example.com \

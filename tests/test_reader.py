@@ -362,9 +362,9 @@ class WhatItForgets(unittest.TestCase):
         for name in (f"copy/{NUMBER}", AGAIN, f"copy/{NUMBER + 99}", f"reader/copy/{NUMBER + 99}"):
             run.table.put(name, {"x": 1})
         run.table.wipe = lambda names: sizes.append(len(names)) or real(run.table, names)
-        copied.wipe(run.table, [NUMBER, *range(NUMBER + 1, NUMBER + 12)])      # (five names of each)
+        copied.wipe(run.table, [NUMBER, *range(NUMBER + 1, NUMBER + 12)])      # (six names of each)
         self.assertEqual(run.items(), [f"copy/{NUMBER + 99}", f"reader/copy/{NUMBER + 99}"])
-        self.assertEqual((sum(sizes), max(sizes) <= store.WIPED), (60, True))
+        self.assertEqual((sum(sizes), max(sizes) <= store.WIPED), (72, True))
 
     def test_taken_off_by_hand_all_of_it_goes(self):
         run = Run(at=(0,))
@@ -956,8 +956,8 @@ class TheLog(unittest.TestCase):
         run.readings.asked_again(NUMBER)
         run.readings.forget(NUMBER, floors_too=True)
         self.assertEqual({key for name, key in asked if name not in ("delete", "wipe")}, {READING, COPY, TURN, AGAIN})
-        self.assertEqual({key for name, key in asked if name == "delete"}, {READING, COPY, TURN, AGAIN, f"copy/{NUMBER}"})      # (the last by the wipe below, as the store in memory does it)
-        self.assertEqual([key for name, key in asked if name == "wipe"], [[f"copy/{NUMBER}"]])
+        self.assertEqual({key for name, key in asked if name == "delete"}, {READING, COPY, TURN, AGAIN, f"copy/{NUMBER}", f"copy/asks/{NUMBER}"})      # (the last by the wipe below, as the store in memory does it)
+        self.assertEqual([key for name, key in asked if name == "wipe"], [[f"copy/{NUMBER}", f"copy/asks/{NUMBER}"]])
         self.assertEqual(set(run.table.held), set())
 
 

@@ -2229,6 +2229,21 @@ class Projects(app.Projects):
             room.history.catch_up(said["history"])
         return later_of(later_of(report, room.history.reading), app.kept_reading(self))
 
+    def my_requests(self, project: str) -> dict:
+        listed = super().my_requests(project)
+        copies, person = self.room.copies if self.room is not None else None, (self.login() or {}).get("id")
+        if copies is not None and type(person) is int:
+            quietly(lambda: copies.keep_asks(self, project, person, listed))
+        return listed
+
+    def last_requests(self, project: str) -> dict | None:
+        """(0.160.42) This person's own requests as last listed, to show while GitHub is read (copied.Copies.last_asked)."""
+        copies, person = self.room.copies if self.room is not None else None, (self.login() or {}).get("id")
+        try:
+            return copies.last_asked(self, project, person) if copies is not None and type(person) is int and self._decides() else None
+        except (app.CannotAnswer, stores.StoreError):
+            return None
+
     def _behind(self, project: str, said: dict) -> dict | None:
         """The last reading the reader (reader.py) kept, for somebody who may write, where it is switched on. It is for SHOWING, as all that
         is kept is: a press reads GitHub. The reader is started when something came since, or nothing was checked for READER_QUIET, and

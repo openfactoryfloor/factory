@@ -941,7 +941,7 @@ function needsKey(needs) {
   a.addEventListener("click", e => { e.preventDefault(); if (!access || access.standing !== "admin") return openMyKey(); goSection("settings"); const at = document.querySelector("#keys input, #keys button"); if (at) at.focus(); });
   return add(el("p", "warn"), icon("key"), needs === "key" ? " You need to add an AI key to talk a request through first. " : " The AI key here has stopped working. ", a);
 }
-let asksAgain = null, asksFirst = null;      // (asksFirst: openAtOnce)
+let asksAgain = null, asksFirst = null, asksKept = null;      // (asksFirst: openAtOnce; asksKept: this person's requests as last listed, and of which project)
 // (0.160.30) What is still to come in a section: grey rows, in the one loading style (`.sk`), until the answer takes their place.
 function waitRows(n) {
   const box = el("div", "sk-rows"); box.setAttribute("aria-hidden", "true");
@@ -1038,11 +1038,11 @@ function showAsk() {
   }
   const fill = shown => {
     last = shown;
-    const got = withSent(shown);
+    const got = withSent(shown), now = got.may && !got.at;      // (at: as last listed, to look at until GitHub has answered: nothing to press in it)
     top.replaceChildren(); list.replaceChildren();
     if (!got.ready) { add(top, ...notReady(got)); form.hidden = true; return; }
-    add(top, aiKeyNext());
-    form.hidden = !got.may || !!talking;
+    add(top, got.at ? el("p", "quiet", updatedWords(got.at * 1000, Date.now()) + " · updating…") : null, aiKeyNext());
+    form.hidden = !got.may || !!talking; go.disabled = !!got.at || sending;
     need.replaceChildren(); if (got.may && got.talk_needs) need.append(needsKey(got.talk_needs));
     if (!got.may) top.append(el("p", null, got.why || "You need write access to send requests."));
     else top.append(el("p", "quiet", (got.today || 0) + " of " + got.per_day + " requests used in the last day"));
@@ -1090,7 +1090,7 @@ function showAsk() {
       row.append(links);
       const acts = el("div"), saidHere = el("p", "quiet");
       // Accept: the floor's own merge, with every one of its checks, as you; the confirm names the version.
-      if (got.may && r.stage === "ready" && r.pr && /^[0-9a-f]{40}$/.test(r.head || "")) {
+      if (now && r.stage === "ready" && r.pr && /^[0-9a-f]{40}$/.test(r.head || "")) {
         const yes = el("button", "go", "Accept"); yes.type = "button";
         yes.addEventListener("click", async () => {
           if (yes.dataset.sure !== "yes") { yes.dataset.sure = "yes"; yes.textContent = "Yes, merge it"; saidHere.textContent = "Merge this change (" + r.head.slice(0, 7) + ") into " + (r.base || "the main branch") + ", as you." + tell(); return; }
@@ -1101,7 +1101,7 @@ function showAsk() {
         acts.append(yes);
       }
       // Stuck by a person's label: the smallest action is taking it off.
-      if (got.may && r.status === "stuck" && r.unbin) {
+      if (now && r.status === "stuck" && r.unbin) {
         const out = el("button", null, "Take it out of the bin"); out.type = "button";
         out.addEventListener("click", async () => {
           out.disabled = true; saidHere.textContent = "Taking it out of the bin…";
@@ -1110,9 +1110,9 @@ function showAsk() {
         });
         acts.append(out);
       }
-      if (r.talking === "open") { const on = el("button", null, "Carry on the conversation"); on.type = "button"; on.addEventListener("click", () => openTalk(r.number)); acts.append(on); }
+      if (now && r.talking === "open") { const on = el("button", null, "Carry on the conversation"); on.type = "button"; on.addEventListener("click", () => openTalk(r.number)); acts.append(on); }
       if (acts.childNodes.length) add(row, acts, saidHere);
-      if (r.may_cancel) {
+      if (r.may_cancel && !got.at) {
         const no = el("button", null, "Cancel"), done = el("span", "quiet"); no.type = "button";
         no.addEventListener("click", async () => {
           if (no.dataset.sure !== "yes") { no.dataset.sure = "yes"; no.textContent = "Yes, cancel it"; return; }
@@ -1122,7 +1122,7 @@ function showAsk() {
         });
         add(row, no, done);
       }
-      if (r.number) row.append(threadOf(r, got, {note, noted, tell, open: r === got.requests[0], shown: on => { brief.hidden = judged.hidden = on; }}));
+      if (r.number && !got.at) row.append(threadOf(r, got, {note, noted, tell, open: r === got.requests[0], shown: on => { brief.hidden = judged.hidden = on; }}));
       list.append(row);
     }
   };
@@ -1133,10 +1133,12 @@ function showAsk() {
     try { got = first && same(first.of, project) && await first.got || await api("projects/" + project + "/my-requests"); }
     catch (e) { if (e.signIn) return askToSignIn(); if (d.isConnected) { top.replaceChildren(el("p", "warn", String(e.message || e))); if (!last) list.replaceChildren(); later(); } return; }
     if (!d.isConnected) return;
+    asksKept = {of: project, got: {...got, at: Date.now() / 1000}};
     const typing = document.activeElement;
     if (last && typing && typing.tagName === "TEXTAREA" && typing.value && list.contains(typing)) return later(15000);      // (never drawn again under somebody's typing)
     fill(got); if (switchingOn(got)) later(15000); else if (moving(withSent(got))) later(); else clearTimeout(timer);
   };
+  if (asksKept && asksKept.of === project && asksKept.got.ready) fill(asksKept.got);
   asksAgain = () => { if (d.isConnected && last && !last.ready) fill(last); };      // (who is looking, or the account service's address, came after the list)
   go.addEventListener("click", async () => {
     if (sending) return;                                       // one press is one request
@@ -3969,6 +3971,7 @@ async function read(again) {
     if (!project && given) {
       listing = true;
       const one = given.access;
+      if (given.requests) asksKept = {of: one.project, got: given.requests};
       floors = [{id: one.project, standing: one.standing, archived: one.archived, may: one.may}];
       if (named()) history.replaceState(null, "", "#" + one.project);      // its record's own spelling
       chooseFloor(); remember(project);

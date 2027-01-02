@@ -685,6 +685,39 @@ class WhoIsShownIt(unittest.TestCase):
         self.assertEqual(self.other.room.copies.read(self.other.projects, mb.SHOP), ({}, 0.0, 0.0))
 
 
+class APersonsOwnRequests(unittest.TestCase):
+    """(0.160.42) The list a person's Requests page last had, kept to show that person at once while GitHub is read."""
+    LISTED = {"ready": True, "may": True, "today": 1, "per_day": 10, "talk_needs": "key", "requests": [
+        {"number": 31, "title": "A banner", "url": "u", "status": "being built", "stage": "ready", "why": "it passed", "pr": 61, "head": "a" * 40, "may_cancel": True, "built": {"did": ["words of the builder"]}},
+        {"number": 32, "title": "Another", "url": "u", "status": "stuck", "why": "it tried to change private/file.py"}]}
+
+    def setUp(self):
+        self.floor = Floor()
+        self.floor.projects.deciding = True
+        self.copies = self.floor.room.copies
+        self.copies.keep_asks(self.floor.projects, mb.SHOP, 8, self.LISTED)
+
+    def test_it_is_shown_cut_down_to_the_same_person_alone_and_lapses(self):
+        kept = self.floor.projects.last_requests(mb.SHOP)
+        self.assertEqual(kept, {"at": self.floor.clock(), "ready": True, "may": True, "today": 1, "per_day": 10, "requests": [
+            {"number": 31, "title": "A banner", "url": "u", "status": "being built", "stage": "ready", "why": "it passed", "pr": 61}, {"number": 32, "title": "Another", "url": "u", "status": "stuck"}]})
+        self.assertEqual(app.opening(self.floor.projects, mb.SHOP)["requests"], kept)
+        self.assertIsNone(self.copies.last_asked(self.floor.projects, mb.SHOP, 9))
+        self.copies.keep_asks(self.floor.projects, mb.SHOP, 9, {**self.LISTED, "requests": []})
+        self.assertEqual([len(self.copies.last_asked(self.floor.projects, mb.SHOP, who)["requests"]) for who in (8, 9)], [2, 0])
+        self.floor.at[0] += copied.ASKS
+        self.assertIsNone(self.floor.projects.last_requests(mb.SHOP))
+
+    def test_somebody_not_let_in_any_more_is_shown_none_and_it_goes_with_the_project(self):
+        self.floor.busy.repo = None
+        self.floor.projects.kept.clear()
+        self.assertIsNone(self.floor.projects.last_requests(mb.SHOP))
+        for gone in (lambda: copied.wipe(self.floor.table, [1]), lambda: copied.remove(self.floor.table, 1)):
+            self.floor.table.put(copied.asks_of(1), {"x": 1})
+            gone()
+            self.assertIsNone(self.floor.table.get(copied.asks_of(1)))
+
+
 class NothingIsDecidedFromTheCopy(slice_one.DecidedOnGitHubNotOnWhatIsKept):
     """[F1] Every one of the guards of 0.145.0 again, on a floor whose page is drawn through the copy."""
 
@@ -740,6 +773,7 @@ class NothingIsDecidedFromTheCopy(slice_one.DecidedOnGitHubNotOnWhatIsKept):
         self.assertEqual(uses, {("shared.py", "room_for", "copies"), ("shared.py", "__init__", "copies"),      # handed on
                                 ("shared.py", "_read", "copies"), ("shared.py", "page_reading", "copies"),            # a page's reading
                                 ("shared.py", "_kept_for", "copies"), ("shared.py", "forget", "copies"),        # whether there is one
+                                ("shared.py", "my_requests", "copies"), ("shared.py", "last_requests", "copies"),      # a person's own requests as last listed, kept and shown to them alone
                                 ("shared.py", "last_reading", "copies"),                                              # the list of projects, through the same door (Copies.behind)
                                 ("shared.py", "_behind", "copies"),                                                    # the page, opened from the reader's reading
                                 ("shared.py", "page_reading", "reading_hub"), ("shared.py", "renew", "reading_hub")})

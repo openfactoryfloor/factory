@@ -121,7 +121,7 @@ class Door(unittest.TestCase):
 
     def test_as_many_in_operation_as_the_project_may_have_opens_nothing_nor_where_they_cannot_be_counted(self):
         hub = self.projects.hubs[PROJECT]
-        hub.pages = lambda path, limit: [{"number": n, "body": hoppers.DOOR + "\n", "labels": [{"name": "bug"}]} for n in range(1, 6)]
+        hub.pages = lambda path, limit: [{"number": n, "user": {"login": "door[bot]", "type": "Bot"}, "body": hoppers.DOOR + "\n", "labels": [{"name": "bug"}]} for n in range(1, 6)]
         hub.get, real = lambda path: [] if path.startswith("pulls?") else real(path), hub.get
         code, body, _ = self.ask()
         self.assertEqual((code, body), (429, {"error": intake.AS_MANY.format(there=5)}))

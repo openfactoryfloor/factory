@@ -18,6 +18,10 @@ COPY factory ./factory
 ARG MAIN_LINE=""
 RUN printf '%s\n' $MAIN_LINE > factory/main_line.txt
 
+# The release this is (factory/__init__.py): the tag's number. hosting/aws_floor.py gives it. By hand: --build-arg VERSION=1.2.3
+ARG VERSION=""
+RUN printf '%s\n' "$VERSION" > factory/version.txt
+
 # It needs no file of its own and writes none: it runs as nobody in particular.
 USER 65534:65534
 EXPOSE 8080

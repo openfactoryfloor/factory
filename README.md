@@ -118,6 +118,15 @@ An example factory file is in [examples/factory.yml](examples/factory.yml).
 
 The specs are drafts and will change. Open an issue to discuss a change to either one before sending a pull request.
 
+**A change never sets or names a version.** The number is the release's tag, and nothing in the repository holds it. So write no "from 0.160.49" in the code, the docs or the tests: `git tag --contains COMMIT` says which release a change came in.
+
+**To release**, tag the merge commit on `main` with the next number, then build from it:
+
+```
+git tag v0.160.49 && git push origin v0.160.49
+python3 hosting/aws_floor.py image 0.160.49            # and hosting/aws_serverless.py image, for floors on Lambda
+```
+
 ## Licence
 
 Apache 2.0. See [LICENSE](LICENSE).

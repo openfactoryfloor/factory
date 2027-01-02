@@ -1386,16 +1386,17 @@ def image(aws: Aws, version: str, run=subprocess.run, file: str = "hosting/Docke
         aws.say(f"There is already an image for {version + suffix}: left alone.")
         return 0
     # The image is named by the version for good (the registry does not let a name be reused), so it must be that
-    # version: the commit checked out says it is, and is the very commit tagged v<version> (a later commit can keep
-    # the number). It is built from that commit as git has it, not from the files lying here: nothing uncommitted
+    # version: the commit checked out is the very one tagged v<version>. The tag is the number, and the image is told it
+    # (factory/__init__.py). A release up to v0.160.48 says its number itself, and that must be the same. It is built from that commit as git has it, not from the files lying here: nothing uncommitted
     # or ignored by git can be in it, and the commit's own .dockerignore is the one used.
     told = run(["git", "show", "HEAD:factory/__init__.py"], capture_output=True, text=True)
-    said = re.search(r'__version__ = "([^"]+)"', told.stdout or "") if told.returncode == 0 else None
-    if not said or said.group(1) != version:
-        raise Stop(f"This checkout is {'version ' + said.group(1) if said else 'not a checkout of Open Factory Floor'}, not {version}. Run `image` at the top of a checkout of the version you name.")
+    ours = told.returncode == 0 and "__version__ = " in (told.stdout or "")
+    said = re.search(r'__version__ = "([^"]+)"', told.stdout) if ours else None
+    if not ours or said and said.group(1) != version or not VERSION.fullmatch(version):
+        raise Stop(f"This checkout is {'version ' + said.group(1) if said else 'not a release' if ours else 'not a checkout of Open Factory Floor'}, not {version}. Run `image` at the top of a checkout of the version you name.")
     tagged = run(["git", "tag", "--points-at", "HEAD"], capture_output=True, text=True)
     if tagged.returncode != 0 or "v" + version not in (tagged.stdout or "").split():
-        raise Stop(f"The commit checked out is not the one tagged v{version}: the image would not be the version it is named for. Check out v{version} (or tag the release first).")
+        raise Stop(f"This checkout is not {version}: its commit is not the one tagged v{version}. Check out v{version} (or tag the release first).")
     # git packs only the directory it is run in, and the build needs the whole commit (hosting/Dockerfile is named
     # from the top): so it is packed at the top of the checkout, whichever directory this was run from.
     top = run(["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True)
@@ -1411,6 +1412,7 @@ def image(aws: Aws, version: str, run=subprocess.run, file: str = "hosting/Docke
     if line.returncode != 0 or (shallow.stdout or "").strip() == "true":
         raise Stop("This checkout does not hold the whole history, which the floor needs to know the builder's versions. Run `git fetch --unshallow`, then `image` again.")
     known = ["--build-arg", "MAIN_LINE=" + " ".join(line.stdout.split())] if (line.stdout or "").strip() else []
+    known += ["--build-arg", "VERSION=" + version]
     if aws("ecr", "describe-repositories", "--repository-names", IMAGES, missing=("RepositoryNotFoundException",)) is None:
         aws("ecr", "create-repository", "--repository-name", IMAGES, "--image-scanning-configuration", "scanOnPush=true", "--image-tag-mutability", "IMMUTABLE", "--tags", json.dumps(TAGS))
     registry = f"{account}.dkr.ecr.{region}.amazonaws.com"

@@ -773,6 +773,7 @@ class NothingIsDecidedFromTheCopy(slice_one.DecidedOnGitHubNotOnWhatIsKept):
         self.assertEqual(uses, {("shared.py", "room_for", "copies"), ("shared.py", "__init__", "copies"),      # handed on
                                 ("shared.py", "_read", "copies"), ("shared.py", "page_reading", "copies"),            # a page's reading
                                 ("shared.py", "_kept_for", "copies"), ("shared.py", "forget", "copies"),        # whether there is one
+                                ("shared.py", "my_requests", "copies"), ("shared.py", "last_requests", "copies"),      # a person's own requests as last listed, kept and shown to them alone
                                 ("shared.py", "last_reading", "copies"),                                              # the list of projects, through the same door (Copies.behind)
                                 ("shared.py", "_behind", "copies"),                                                    # the page, opened from the reader's reading
                                 ("shared.py", "page_reading", "reading_hub"), ("shared.py", "renew", "reading_hub")})

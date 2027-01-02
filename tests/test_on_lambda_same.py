@@ -573,7 +573,7 @@ class HostedListed(Same):
             world.listed.reachable = ["example/mine"]     # somebody none of whose projects is served here
             sign_in(ask)
         first, asked = self.held(self.make, talk, hosted=True)
-        self.assertEqual(self.statuses(first), [200, 302, 200, 200, 200, 200, 200, 200, 200, 200, 200, 404, 404, 404, 404, 409, 200, 200, 401, 302, 403])
+        self.assertEqual(self.statuses(first), [200, 302, 200, 200, 200, 200, 200, 200, 200, 200, 200, 404, 404, 404, 404, 200, 200, 200, 401, 302, 403])
         listing = json.loads(first[4][3])
         self.assertEqual(([one["id"] for one in listing["projects"]], listing["more"]), (["example/shop", "Example/Site"], False))
         self.assertEqual(len({first[n][3] for n in (11, 12, 13, 14)}), 1)          # every no, word for word

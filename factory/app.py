@@ -1304,12 +1304,16 @@ class Projects:
         page, gh, me = self._asker(project)
         try:
             listed = page.listing(gh, self, lambda: self._config(project), me)
+            if listed.get("ready") and listed.get("may") and self.talk_engine is None and self.ai_keys is not None:
+                listed.update(self._may_talk_over(gh))
         except intake.PageRefused as e:
             raise CannotAnswer(str(e)) from None
         except (urllib.error.URLError, OSError, ValueError) as e:
             raise CannotAnswer("GitHub could not be read just now. Try again in a moment.") from e
-        if listed.get("ready") and listed.get("may") and self.talk_engine is None and self.ai_keys is not None:
-            listed.update(self._may_talk_over(gh))
+        finally:
+            way = kept.way_of(gh)
+            if way is not None:
+                way.close()                              # (0.160.39) no connection outlives the listing it was opened for
         if (self.talk_engine is not None or listed.get("talk")) and listed.get("ready"):
             # The conversation is on here: the page offers it, and each request that has one says so (one store read each).
             listed["talk"] = True

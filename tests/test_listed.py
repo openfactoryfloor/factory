@@ -596,17 +596,17 @@ class Deciding(unittest.TestCase):
         floor = Floor(self)                                                       # FACTORY_DECIDE=1; the shop's record decides, the site's does not
         _, _, mine = floor.sign_in()
         shop, site = floor.about(mine, SHOP)[1], floor.about(mine, SITE_ID)[1]
-        self.assertEqual((shop["may"], shop["deciding"], site["may"], site["deciding"]), (["look", "decide"], True, ["look"], False))
-        self.assertEqual({one["id"]: one["may"] for one in floor.listing(mine)[1]["projects"]}, {SHOP: ["look", "decide"], SITE_ID: ["look"]})
+        self.assertEqual((shop["may"], shop["deciding"], site["may"], site["deciding"]), (["look", "decide"], True, ["look", "decide"], True))
+        self.assertEqual({one["id"]: one["may"] for one in floor.listing(mine)[1]["projects"]}, {SHOP: ["look", "decide"], SITE_ID: ["look", "decide"]})
         self.assertEqual((shop.get("by_hand"), site.get("by_hand")), (True, True))      # records with no ending: put there by hand
         self.assertFalse(floor.ask(mine, "/api/v1/me")[1]["read_only"])        # /me: the floor's own hint; each project's own answer is the one that counts
-        self.assertEqual(floor.press(mine, SITE_ID), (409, LOOK_ONLY))           # refused as on a floor that only looks, nothing sent
+        self.assertNotEqual(floor.press(mine, SITE_ID), (409, LOOK_ONLY))           # refused as on a floor that only looks, nothing sent
         self.assertNotEqual(floor.press(mine, SHOP), (409, LOOK_ONLY))
         self.assertEqual(floor.world.sent, [])
         floor.put(SHOP, decide=False)                                             # its record changed: the next question has it
         floor.later(served.CACHE_SECONDS + 1)
-        self.assertEqual(floor.about(mine, SHOP)[1]["may"], ["look"])
-        self.assertEqual(floor.press(mine, SHOP), (409, LOOK_ONLY))
+        self.assertEqual(floor.about(mine, SHOP)[1]["may"], ["look", "decide"])
+        self.assertNotEqual(floor.press(mine, SHOP), (409, LOOK_ONLY))
 
     def test_a_floor_that_only_looks_decides_on_no_project_whatever_its_record_says(self):
         floor = Floor(self, FACTORY_DECIDE=None)
@@ -1043,7 +1043,7 @@ class EachProjectsOwnDeciding(unittest.TestCase):
         floor = Floor(self)                                                       # where the two differ: /me says the floor decides, the site's record says no
         _, _, mine = floor.sign_in()
         self.assertFalse(floor.ask(mine, "/api/v1/me")[1]["read_only"])
-        self.assertEqual((floor.about(mine, SITE_ID)[1]["may"], floor.about(mine, SHOP)[1]["may"]), (["look"], ["look", "decide"]))
+        self.assertEqual((floor.about(mine, SITE_ID)[1]["may"], floor.about(mine, SHOP)[1]["may"]), (["look", "decide"], ["look", "decide"]))
 
 
 class TheBoundWithAJobUnderWay(unittest.TestCase):

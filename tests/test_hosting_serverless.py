@@ -3019,7 +3019,7 @@ class ServingTheRecords(unittest.TestCase):
         for words in (f"It serves {STORED_WORDS}, and there are none yet: until a project has a record, it serves nothing", "install the GitHub App on its repository",
                       "`gh api repos/OWNER/REPO --jq .id`", "give the repository its factory.yml, if it has none",
                       f"AWS_REGION={REGION} .venv/bin/python -m factory.served --store dynamodb://{TABLE} --hosted {HERE} put OWNER/REPO --repo NUMBER --show always|public [--decide]",
-                      "`writer shop` prints a policy", f"Then open {HERE}/ and sign in.", "Deciding is on, on each project whose record says so (--decide).", f"The floor shop is at {HERE}/"):
+                      "`writer shop` prints a policy", f"Then open {HERE}/ and sign in.", "Deciding is on.", f"The floor shop is at {HERE}/"):
             self.assertIn(words, said)
         self.assertNotIn("for .", said)
         self.assertNotIn("App on  (", said)

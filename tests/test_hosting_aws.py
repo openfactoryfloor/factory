@@ -7,6 +7,7 @@ import io
 import json
 import pathlib
 import re
+import subprocess
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -1977,6 +1978,60 @@ class TheMainLineInTheImage(unittest.TestCase):
             text = (top / "hosting" / name).read_text()
             self.assertRegex(text, r"""(?m)^ARG MAIN_LINE=""\nRUN printf '%s\\n' \$MAIN_LINE > "?(\$\{LAMBDA_TASK_ROOT\}/)?factory/main_line\.txt"?$""")
             self.assertLess(text.index("COPY factory "), text.index("RUN printf"))      # written over anything of that name
+
+
+class TheVersionIsTheTags(unittest.TestCase):
+    """No change sets a number: the release's tag is the number, and the image is told it."""
+
+    def image(self, says, tags="v1.2.3\n", version="1.2.3", code=0):
+        import os
+        os.environ["AWS_REGION"] = REGION
+        cloud, ran = Cloud(images=()), []
+
+        def local(argv, **kw):
+            ran.append(argv)
+            if argv[:2] == ["docker", "push"]:
+                cloud.images.add(version)
+            given = {("git", "show"): says, ("git", "tag"): tags, ("git", "archive"): b"TAR", ("git", "rev-parse"): "/somewhere\n", ("git", "rev-list"): "a" * 40}
+            return subprocess.CompletedProcess(argv, code if argv[:2] == ["git", "show"] else 0, given.get(tuple(argv[:2]), ""), "")
+        try:
+            floor.image(floor.Aws(run=cloud, say=lambda text: None, sleep=lambda s: None), version, run=local)
+        except floor.Stop as e:
+            return str(e), [argv for argv in ran if argv[0] == "docker"]
+        return "", next(argv for argv in ran if argv[:3] == ["docker", "buildx", "build"])
+
+    def test_a_commit_that_holds_no_number_is_built_as_its_tag_and_told_it(self):
+        ours = (pathlib.Path(floor.__file__).resolve().parent.parent / "factory" / "__init__.py").read_text()
+        said, built = self.image(ours)
+        self.assertEqual(said, "")
+        self.assertIn("VERSION=1.2.3", built)
+        said, built = self.image(ours, tags="v1.2.4\n")
+        self.assertIn("not the one tagged v1.2.3", said)
+        self.assertEqual(built, [])
+
+    def test_nothing_else_is_built(self):
+        for given, words in (({"says": '__version__ = "1.2.2"\n'}, "version 1.2.2, not 1.2.3"), ({"says": ""}, "not a checkout of Open Factory Floor"),
+                             ({"says": "", "code": 128}, "not a checkout of Open Factory Floor"),
+                             ({"says": "__version__ = version()\n", "version": "dev", "tags": "vdev\n"}, "not a release, not dev")):
+            with self.subTest(**given):
+                said, built = self.image(**given)
+                self.assertIn(words, said)
+                self.assertEqual(built, [])
+
+    def test_the_image_writes_it_where_the_floor_reads_it_and_a_checkout_is_dev(self):
+        import tempfile
+
+        import factory
+        top = pathlib.Path(floor.__file__).resolve().parent.parent
+        self.assertEqual(factory.VERSION_FILE, top / "factory" / "version.txt")
+        for name in ("Dockerfile", "lambda.Dockerfile"):
+            self.assertRegex((top / "hosting" / name).read_text(), r"""(?m)^ARG VERSION=""\nRUN printf '%s\\n' "\$VERSION" > "?(\$\{LAMBDA_TASK_ROOT\}/)?factory/version\.txt"?$""")
+        self.assertEqual(factory.__version__, "dev")                          # and no number, or file of one, is kept here
+        with tempfile.TemporaryDirectory() as made:
+            there = pathlib.Path(made) / "version.txt"
+            for written, read in (("1.2.3\n", "1.2.3"), ("\n", "dev")):        # (built by hand with no number given)
+                there.write_text(written)
+                self.assertEqual(factory.version(there), read)
 
 
 class TheSecretGivenByMistake(unittest.TestCase):

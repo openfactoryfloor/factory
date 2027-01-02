@@ -3970,7 +3970,7 @@ function sayFar(p) {
   if (fresh) farTimer = setTimeout(() => sayFar(null), left);      // no newer word by then: it is taken away, not left standing
 }
 // (0.160.43) The menu's numbers, "Waiting for you" and the section in front too, as when the page is read by hand: they kept what they said.
-// (0.160.46) Nothing is taken from under anybody: what is being found on All projects and the button the keyboard is on are put back (the menu and
+// (0.160.48) Nothing is taken from under anybody: what is being found on All projects and the button the keyboard is on are put back (the menu and
 // the pickers keep their own), and what is held back by typing (freshSection) is drawn once that is done.
 const drawnAgain = () => {
   clearTimeout(drawOwed); drawOwed = null;
@@ -4143,11 +4143,11 @@ async function whoIsLooking(said) {
   try {
     if (said) access = said; else access = await api("projects/" + project + "/access");
     const who = document.getElementById("who");
-    // (v0.139.0) At the foot of the menu: who, in bold with their initials, and only what they cannot do, under it.
+    // (v0.139.0) At the foot of the menu: who, in bold with their initials, and under it what they may do here (0.160.47: "Write" as well).
     const login = access.login ? "@" + access.login : "";
     document.getElementById("login").textContent = login;
     document.getElementById("badge").textContent = access.login ? access.login.replace(/[^A-Za-z0-9]/g, "").slice(0, 2).toUpperCase() : "";
-    who.textContent = access.standing === "none" ? "No access" : access.archived ? "Archived" : access.standing === "read" ? "Read only" : canWrite() && !mayDecide() ? "Read only" : "";
+    who.textContent = access.standing === "none" ? "No access" : access.archived ? "Archived" : access.standing === "read" ? "Read only" : canWrite() && !mayDecide() ? "Read only" : canWrite() ? "Write" : "";
     who.title = canWrite() && !mayDecide() ? "Write access is switched off for this project on this floor" : "";      // (0.160.29) this floor's own setting, not GitHub's
     if (document.body.classList.contains("ready")) freshSection();      // what is said to somebody who can review
     if (asksAgain) asksAgain();

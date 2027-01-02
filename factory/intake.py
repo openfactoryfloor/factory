@@ -46,6 +46,7 @@ number (`requested`).
 from __future__ import annotations
 
 import argparse
+import concurrent.futures
 import datetime
 import hashlib
 import hmac
@@ -407,7 +408,7 @@ class Door:
         self.project, self.place, self.hosted, self.clock = project, place, hosted, clock
         self.lock, self.refused = threading.Lock(), []      # refused: when keys were refused lately (FLOOD)
         self._said_cancelled: dict[int, float] = {}         # requests this server has said "Cancelled" on, and when (_close_all)
-        self._limit = None                                   # (when, the builder's limit then): _builder_limit
+        self._limit, self.limiting = None, threading.Lock()      # (when, the builder's limit then): _builder_limit
 
     def _flooded(self) -> bool:
         now = self.clock()
@@ -933,6 +934,10 @@ class Door:
         """The builder's limits in its own words (builder.limits_said: "stopped", "full", and "held" for each requester),
         or None when they cannot be told. That is a reading of the whole project, so it is made at most once a
         LIMIT_SECONDS for every ask, and kept here: never written down, and never handed out whole (`limit_for`)."""
+        with self.limiting:                              # (one at a time: requests are looked at side by side, `Page.listing`)
+            return self._limit_read(gh, projects)
+
+    def _limit_read(self, gh, projects) -> dict | None:
         now = self.clock()
         with self.lock:
             kept = self._limit
@@ -1232,6 +1237,7 @@ NEWER = "This change has a newer version: look again."
 NOT_SWITCHED_ON = "Requests aren't switched on for this project yet."
 OUTDATED = "This project's factory needs updating before requests can be sent."
 OUTDATED_OR_UNKNOWN = "This project's factory, or this floor, needs updating before requests can be sent."
+NOT_READ = "Whether requests can be sent could not be checked just now. Try again in a moment."
 FIRST_SAFE = "d544a89b5e0f4cf50880fe72f8a62634b2918ee1"   # v0.127.0: a pinned commit is new enough when this is in its history
 BUILDER_COMMITS = "FACTORY_BUILDER_COMMITS"             # the floor's setting: the builder commits it is told are new enough
 # (0.160.28) The same list in the floor's own table, {"commits": [...]}: it gains one with nearly every release, and a
@@ -1240,11 +1246,32 @@ COMMITS_ITEM, COMMITS_SECONDS = "settings/builder-commits", 300
 BUILDER_USES = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/\.github/workflows/builder(?:-with-pass|-with-identity)?\.yml@([0-9a-f]{40})")
 COMMIT = re.compile(r"[0-9a-f]{40}")
 CHECKOUT = pathlib.Path(__file__).resolve().parent.parent    # the floor's own copy of Open Factory Floor
+# (0.160.38) In a hosted floor's image: the commits of Open Factory Floor's main line up to the version the image holds,
+# newest first, one a line, as git told whoever built it. Each version released is one of them, so nobody has to tell
+# the floor about a new one. Nothing else makes this file: a checkout has none, and asks git.
+MAIN_LINE = pathlib.Path(__file__).resolve().parent / "main_line.txt"
 PAGE_ARCHIVED = "This project is archived on GitHub: it takes no requests."
 
 
 class PageRefused(Exception):
     """Nothing was sent, and why, in words safe to show."""
+
+
+class Beside(concurrent.futures.ThreadPoolExecutor):
+    """Threads that ask GitHub side by side, each handing its connection on after each thing it does. Whoever asked closes them (app.my_requests)."""
+
+    def __init__(self, gh, max_workers: int):
+        super().__init__(max_workers=max_workers)
+        self.way = kept.way_of(gh)
+
+    def submit(self, work, *a, **k):
+        def ask():
+            try:
+                return work(*a, **k)
+            finally:
+                if self.way is not None:
+                    self.way.give_back()
+        return super().submit(ask)
 
 
 class Page(Door):
@@ -1267,6 +1294,7 @@ class Page(Door):
         self.sleep = time.sleep
         self.sending = threading.Lock()
         self.sent: dict[str, tuple[float, int | None]] = {}
+        self.writes_once = threading.Lock()
         self._shared = threading.local()                 # one listing's reads, asked once for all the requests it shows
 
     # What every request in one listing asks alike is asked once for the list (`listing` fills these); asked outside
@@ -1288,14 +1316,16 @@ class Page(Door):
         if held is None:
             return super()._writes(gh)
         def writes(login):
-            if login not in held:
-                held[login] = super(Page, self)._writes(gh)(login)
-            return held[login]
+            with self.writes_once:
+                if login not in held:
+                    held[login] = super(Page, self)._writes(gh)(login)
+                return held[login]
         return writes
 
-    def _share(self, gh) -> None:
+    def _share(self, gh, pool) -> None:
         """Read, once for the whole list: the newest pull requests (what was built for each request), and the builder's
         runs going now. Where either cannot be read, each request asks for itself."""
+        going = [pool.submit(gh.get, f"actions/workflows/{BUILDER_WORKFLOW}/runs?status={state}&per_page=20") for state in ("in_progress", "queued")]
         try:
             pulls = gh.get(f"pulls?state=all&sort=created&direction=desc&per_page={PAGE_PULLS}")
             self._shared.pulls = [p for p in pulls if isinstance(p, dict)] if isinstance(pulls, list) else None
@@ -1303,8 +1333,8 @@ class Page(Door):
             self._shared.pulls = None
         titles: set = set()
         try:
-            for state in ("in_progress", "queued"):
-                listed = gh.get(f"actions/workflows/{BUILDER_WORKFLOW}/runs?status={state}&per_page=20")
+            for one in going:
+                listed = one.result()
                 titles |= {r.get("display_title") for r in (listed.get("workflow_runs") if isinstance(listed, dict) else None) or [] if isinstance(r, dict)}
             self._shared.runs = titles
         except Exception:                                # noqa: BLE001
@@ -1381,6 +1411,20 @@ class Page(Door):
             return None
         return set(said) if all(isinstance(c, str) and COMMIT.fullmatch(c) for c in said) else set()
 
+    @staticmethod
+    def main_line(path: pathlib.Path | None = None) -> dict[str, bool]:
+        """The main line in this floor's image (MAIN_LINE): each commit, and whether it is v0.127.0 (FIRST_SAFE) or later.
+        Empty, so that nothing is taken as new enough from it, where there is no such file, where anything in it is not
+        a full commit id, or where v0.127.0 is not in it."""
+        try:
+            line = (path or MAIN_LINE).read_text(encoding="utf-8").split()
+        except (OSError, ValueError):
+            return {}
+        if FIRST_SAFE not in line or not all(COMMIT.fullmatch(c) for c in line):
+            return {}
+        last = line.index(FIRST_SAFE)
+        return {c: at <= last for at, c in enumerate(line)}
+
     def _kept_commits(self) -> list | None:
         """The list in the floor's table, read at most every COMMITS_SECONDS; None where there is no table or no list. A
         table that cannot be read just now gives what it last gave."""
@@ -1413,12 +1457,20 @@ class Page(Door):
 
     def refusal(self, text: str | None) -> str:
         """"" where the builder this workflow file calls takes requests from the page safely; otherwise the one line the
-        page says. By its pinned commits only: each must be in the set the floor is told (FACTORY_BUILDER_COMMITS);
-        without one, each must have v0.127.0 in its history in this floor's own copy. Anything not known is no."""
+        page says. By its pinned commits only: each must be on the main line this floor's image holds, at v0.127.0 or
+        later, or in the set the floor is told besides (FACTORY_BUILDER_COMMITS); with neither, each must have v0.127.0
+        in its history in this floor's own copy. Told an empty set (the operator's off switch, or a mistake), the floor
+        trusts nothing, its image's line included; so too while the table that may hold that set has never been read, which
+        is asked again at the next look. Anything not known is no."""
         pins = self.pinned(text)
         if not pins:
             return OUTDATED
-        trusted = self.trusted()
+        trusted, line = self.trusted(), self.main_line()
+        if self.store is not None and self._told is None:     # (never read: it may be the off switch, so not "told nothing")
+            return NOT_READ
+        if line and trusted != set():                     # (a commit it does not hold is newer than this floor, or no release of ours)
+            left = [p for p in pins if not line.get(p) and p not in (trusted or ())]
+            return "" if not left else OUTDATED if all(p in line for p in left) else OUTDATED_OR_UNKNOWN
         if trusted is not None:
             return "" if all(p in trusted for p in pins) else OUTDATED
         said = [self._in_own_copy(p) for p in pins]
@@ -1488,12 +1540,19 @@ class Page(Door):
             return None
         return now - made.timestamp()
 
-    def listing(self, gh, projects, cfg: dict, me: dict) -> dict:
+    def listing(self, gh, projects, cfg, me: dict) -> dict:
         """What the page shows: whether requests can be sent from here, whether this person may send them, and their
-        newest requests with where each stands (Door._status). Changes nothing."""
+        newest requests with where each stands (Door._status). Changes nothing. `cfg`: the factory file, or what reads it.
+        (0.160.36) GitHub is asked side by side: first what every list needs, then what the requests found need."""
+        with Beside(gh, max_workers=8) as pool:
+            return self._listing(gh, projects, cfg, me, pool)
+
+    def _listing(self, gh, projects, cfg, me: dict, pool) -> dict:
+        workflow, writable, mine = pool.submit(self.workflow, gh), pool.submit(self.writable, gh), pool.submit(self.mine, gh, me)
+        cfg = cfg() if callable(cfg) else cfg
         hopper, wanted, why = self.setup(cfg)
         if hopper is not None:
-            text = self.workflow(gh)
+            text = workflow.result()
             if text is None:
                 hopper, why = None, NOT_SWITCHED_ON
             elif (refused := self.refusal(text)):
@@ -1501,21 +1560,27 @@ class Page(Door):
         if hopper is None:
             return {"ready": False, "why": why, **({"off": True} if why == NOT_SWITCHED_ON else {}), "requests": []}
         try:
-            self._branch = str(self.writable(gh).get("default_branch") or "") or None
+            self._branch = str(writable.result().get("default_branch") or "") or None
             may, said = True, ""
         except PageRefused as e:
             may, said = False, str(e)
-        found, now = self.mine(gh, me), self.clock()
+        found, now = mine.result(), self.clock()
         shown = []
         if found:
-            self._share(gh)
+            self._share(gh, pool)
             self._shared.cfg = cfg                       # the factory file the list was asked with: not read again for each change
+        held = dict(self._shared.__dict__)
+
+        def status(issue):
+            self._shared.__dict__.update(held)           # (what was asked once for the list, in this thread as well)
+            try:
+                return self._status(gh, wanted, issue, issue["number"], projects)
+            except Exception:                            # noqa: BLE001  one that cannot be read says so; the others still show
+                return {"status": "not known", "why": "GitHub could not be read for it just now"}
+            finally:
+                self._unshare()
         try:
-            for issue in found[:PAGE_SHOWN]:
-                try:
-                    where = self._status(gh, wanted, issue, issue["number"], projects)
-                except Exception:                        # noqa: BLE001  one that cannot be read says so; the others still show
-                    where = {"status": "not known", "why": "GitHub could not be read for it just now"}
+            for issue, where in zip(found, pool.map(status, found[:PAGE_SHOWN])):
                 shown.append({"number": issue["number"], "title": str(issue.get("title") or ""), "url": f"https://github.com/{self.project}/issues/{issue['number']}",
                               "status": where["status"], "why": where.get("why") or "", **({"stage": where["stage"]} if where.get("stage") else {}),
                               **({"pr": where["pr"], "pr_url": f"https://github.com/{self.project}/pull/{where['pr']}"} if where.get("pr") else {}),
@@ -1775,7 +1840,7 @@ class Page(Door):
                 raise PageRefused("The agreed version could not be written to the request just now, so nothing was started. Try again.") from None
         return {"number": number, "version": version, **self.start_now(gh, projects, back, go, str(repo.get("default_branch") or "main"), self.workflow(gh))}
 
-    # ── words about the work, while it is built and after (v0.160.34) ─────────────────────────────────────────
+    # ── words about the work, while it is built and after (v0.160.41) ─────────────────────────────────────────
     def _their_request(self, gh, me: dict, number: int) -> dict:
         try:
             issue = gh.get(f"issues/{number}")
@@ -1813,13 +1878,15 @@ class Page(Door):
                 raise PageRefused("GitHub did not take it, so nothing was sent. Try again in a moment.") from None
         return issue
 
-    def story(self, gh, cfg: dict, me: dict, number: int) -> list[dict]:
+    def story(self, gh, cfg, me: dict, number: int) -> list[dict]:
         """What was said about one of the person's requests, oldest first: {"who": "person", "builder" or "review", "at", "text"}, with "by" for a
-        person and "verdict" for a review. Read from GitHub: what was added to the issue, and the comments of the pull request built for it."""
+        person and "verdict" for a review. Read from GitHub: what was added to the issue, and the comments of the pull request built for it. `cfg`: what reads
+        the factory file, asked beside the rest (as `listing`)."""
         from . import review_gate, status
-        issue = self._their_request(gh, me, number)
-        said = added(issue.get("body"))
-        built = self._built(gh, number)
+        with Beside(gh, max_workers=2) as pool:
+            issue, built = pool.submit(self._their_request, gh, me, number), pool.submit(self._built, gh, number)
+            cfg = cfg()
+            said, built = added(issue.result().get("body")), built.result()
         pr = next((p for p in built if p.get("state") == "open"), None) or next((p for p in built if p.get("merged_at")), None)
         if pr is None:
             return said

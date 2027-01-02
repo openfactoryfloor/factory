@@ -1404,6 +1404,13 @@ def image(aws: Aws, version: str, run=subprocess.run, file: str = "hosting/Docke
     packed = run(["git", "archive", "--format=tar", "HEAD"], capture_output=True, cwd=top.stdout.strip())
     if packed.returncode != 0 or not packed.stdout:
         raise Stop("git could not hand over the commit to build from.")
+    # The main line up to this commit, for the floor's Request page: the builder versions it knows, so that nobody has to
+    # tell it of each new one (factory/intake.py, MAIN_LINE). A shallow checkout would leave the older ones out.
+    shallow = run(["git", "rev-parse", "--is-shallow-repository"], capture_output=True, text=True)
+    line = run(["git", "rev-list", "--first-parent", "HEAD"], capture_output=True, text=True)
+    if line.returncode != 0 or (shallow.stdout or "").strip() == "true":
+        raise Stop("This checkout does not hold the whole history, which the floor needs to know the builder's versions. Run `git fetch --unshallow`, then `image` again.")
+    known = ["--build-arg", "MAIN_LINE=" + " ".join(line.stdout.split())] if (line.stdout or "").strip() else []
     if aws("ecr", "describe-repositories", "--repository-names", IMAGES, missing=("RepositoryNotFoundException",)) is None:
         aws("ecr", "create-repository", "--repository-name", IMAGES, "--image-scanning-configuration", "scanOnPush=true", "--image-tag-mutability", "IMMUTABLE", "--tags", json.dumps(TAGS))
     registry = f"{account}.dkr.ecr.{region}.amazonaws.com"
@@ -1411,7 +1418,7 @@ def image(aws: Aws, version: str, run=subprocess.run, file: str = "hosting/Docke
     if run(["docker", "login", "--username", "AWS", "--password-stdin", registry], input=password, capture_output=True, text=True).returncode != 0:
         raise Stop("docker could not sign in to the registry. Is docker running?")
     tag = f"{registry}/{IMAGES}:{version + suffix}"
-    built = run(["docker", "buildx", "build", "--platform", platform, "--provenance=false", "--sbom=false", "-f", file, "-t", tag, "--load", "-"], input=packed.stdout, capture_output=True)
+    built = run(["docker", "buildx", "build", "--platform", platform, "--provenance=false", "--sbom=false", "-f", file, "-t", tag, *known, "--load", "-"], input=packed.stdout, capture_output=True)
     if built.returncode != 0:
         why = built.stderr.decode("utf-8", "replace") if isinstance(built.stderr, bytes) else str(built.stderr or "")
         raise Stop("The image could not be built: " + (why.strip().splitlines() or ["no reason given"])[-1])

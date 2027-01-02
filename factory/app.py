@@ -1277,9 +1277,8 @@ class Projects:
                 self.pages[project] = intake.Page(project, store=self.talk_store)
             return self.pages[project]
 
-    def _asking(self, project: str) -> tuple:
-        """(the page's way for this project, its GitHub client, the factory file, who is asking) for the Request
-        page, or Refused: only where the app was started to decide and the person is known by their account's number."""
+    def _asker(self, project: str) -> tuple:
+        """`_asking`, without the factory file."""
         if project not in self.hubs:
             raise NotFound(project)
         if not self._decides():
@@ -1287,7 +1286,13 @@ class Projects:
         me = self.login() or {}
         if type(me.get("id")) is not int or not isinstance(me.get("login"), str):
             raise CannotAnswer("Who you are on GitHub could not be told just now. Try again in a moment.")
-        return self._page(project), self.hubs[project], self._config(project), me
+        return self._page(project), self.hubs[project], me
+
+    def _asking(self, project: str) -> tuple:
+        """(the page's way for this project, its GitHub client, the factory file, who is asking) for the Request
+        page, or Refused: only where the app was started to decide and the person is known by their account's number."""
+        page, gh, me = self._asker(project)
+        return page, gh, self._config(project), me
 
     def my_requests(self, project: str) -> dict:
         """The Request page's reading: whether requests can be sent from here, and the person's own, where each stands."""
@@ -1296,15 +1301,19 @@ class Projects:
             raise NotFound(project)
         if not self._decides():
             return {"ready": False, "why": WRITE_OFF, "requests": []}
-        page, gh, cfg, me = self._asking(project)
+        page, gh, me = self._asker(project)
         try:
-            listed = page.listing(gh, self, cfg, me)
+            listed = page.listing(gh, self, lambda: self._config(project), me)
+            if listed.get("ready") and listed.get("may") and self.talk_engine is None and self.ai_keys is not None:
+                listed.update(self._may_talk_over(gh))
         except intake.PageRefused as e:
             raise CannotAnswer(str(e)) from None
         except (urllib.error.URLError, OSError, ValueError) as e:
             raise CannotAnswer("GitHub could not be read just now. Try again in a moment.") from e
-        if listed.get("ready") and listed.get("may") and self.talk_engine is None and self.ai_keys is not None:
-            listed.update(self._may_talk_over(gh))
+        finally:
+            way = kept.way_of(gh)
+            if way is not None:
+                way.close()                              # (0.160.39) no connection outlives the listing it was opened for
         if (self.talk_engine is not None or listed.get("talk")) and listed.get("ready"):
             # The conversation is on here: the page offers it, and each request that has one says so (one store read each).
             listed["talk"] = True
@@ -1617,7 +1626,7 @@ class Projects:
         from . import intake
         if project not in self.hubs:
             raise NotFound(project)
-        page, gh, cfg, me = self._asking(project)
+        page, gh, me = self._asker(project)
         answers = intake.Answers(self._talks(project).store, project)
         try:
             value = answers.read(number)
@@ -1628,11 +1637,13 @@ class Projects:
         if answer:
             return {"said": answers.told(value, last=True)}
         try:
-            said = page.story(gh, cfg, me, number)
+            said = page.story(gh, lambda: self._config(project), me, number)
         except intake.PageRefused as e:
             raise decide.Refused(str(e)) from None
         except (urllib.error.URLError, OSError, ValueError) as e:
             raise CannotAnswer("GitHub could not be read just now. Try again in a moment.") from e
+        finally:
+            self._let_go(gh)
         return {"said": sorted([*said, *answers.told(value)], key=lambda one: one["at"])}
 
     def work_say(self, project: str, number: int, text) -> dict:
@@ -1640,7 +1651,21 @@ class Projects:
         from . import intake
         if self.by_agent:                                # (whatever an agent may come to be let do)
             raise decide.Refused(WORDS_ARE_THEIRS)
-        page, gh, cfg, me = self._asking(project)
+        page, gh, me = self._asker(project)
+        try:
+            return self._work_said(page, gh, me, project, number, text)
+        finally:
+            self._let_go(gh)
+
+    @staticmethod
+    def _let_go(gh) -> None:
+        """No connection outlives what it was opened for (as `my_requests`)."""
+        way = kept.way_of(gh)
+        if way is not None:
+            way.close()
+
+    def _work_said(self, page, gh, me: dict, project: str, number: int, text) -> dict:
+        from . import intake
         try:
             issue = page.add_words(gh, me, number, text)
         except intake.PageRefused as e:
@@ -1652,11 +1677,11 @@ class Projects:
             answers = intake.Answers(self._talks(project).store, project)
             try:                                         # (sent already: whatever goes wrong from here, there is only no answer)
                 about = "\n\n".join([f"The request: {issue.get('title')}", intake.carried_words(issue.get("body")), "What was said of it since:",
-                                      *(f"{one.get('by') or one['who']}{' (' + one['verdict'] + ')' if one.get('verdict') else ''}: {one['text']}" for one in page.story(gh, cfg, me, number)[-20:])])
+                                      *(f"{one.get('by') or one['who']}{' (' + one['verdict'] + ')' if one.get('verdict') else ''}: {one['text']}" for one in page.story(gh, lambda: self._config(project), me, number)[-20:])])
                 value = answers.ask(number, me, text, about)
                 self._hand_over(project, number, value, answers)
                 answering = True
-            except (intake.TalkError, intake.PageRefused, urllib.error.URLError, OSError, ValueError):
+            except (intake.TalkError, intake.PageRefused, CannotAnswer, urllib.error.URLError, OSError, ValueError):
                 pass
         return {"said": "Sent. The builder reads it before its next version.", "answering": answering}
 

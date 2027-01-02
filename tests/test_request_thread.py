@@ -1,14 +1,17 @@
-"""Words about a request while it is built and after (v0.160.34; intake.Page.add_words, story, intake.Answers): put on the request as the person,
+"""Words about a request while it is built and after (v0.160.41; intake.Page.add_words, story, intake.Answers): put on the request as the person,
 where the builder reads them, and shown in order with what the builder and the review said. Where an AI key works, answered."""
+import http.client
+import http.server
 import json
+import threading
 import unittest
 from unittest import mock
 
-from factory import actions, agents, app, builder, decide, hoppers, intake, shared, store
+from factory import actions, agents, app, builder, decide, hoppers, intake, kept, review_gate, shared, store
 import test_conversation as talking
 import test_talker as talked
 from test_ai_keys import KEY
-from test_request_page import ME, PROJECT, stamp
+from test_request_page import History, ME, PROJECT, stamp
 
 setUpModule = talking.setUpModule
 HEAD = "c" * 40
@@ -151,6 +154,55 @@ class AnAgent(Base):
         self.assertEqual(self.said(floor, text="Change it."), (409, {"error": app.WORDS_ARE_THEIRS}))
         self.assertEqual(self.shop.wrote, [])
         self.assertIsNone(intake.Answers(floor._talks(PROJECT).store, PROJECT).read(31))
+
+
+class Connections(unittest.TestCase):
+    """Through the real client, against a server on this machine: none outlives the reading, the sending or a refusal it was opened for."""
+
+    def test_none_is_left_open(self):
+        shop, held = Shop(), []
+        shop.built = True
+        shop.issue(31)
+
+        class Counted(http.client.HTTPConnection):
+            def connect(self):
+                super().connect()
+                held.append(self)
+
+        def still():                                     # (a write's own socket goes with its answer, which closes it)
+            return [one for one in held if one.sock is not None]
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def answer(self):
+                path, body = self.path.removeprefix(f"/repos/{PROJECT}").removeprefix("/"), self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                said = shop.get(path) if self.command == "GET" else shop.write(self.command, path, json.loads(body))
+                said = said if isinstance(said, bytes) else json.dumps(said).encode()
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(said)))
+                self.end_headers()
+                self.wfile.write(said)
+            do_GET = do_PATCH = answer
+
+            def log_message(self, *args):
+                pass
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        with mock.patch.object(review_gate, "API", f"http://127.0.0.1:{server.server_address[1]}"), mock.patch.object(http.client, "HTTPConnection", Counted):
+            floor = app.Projects({PROJECT: "t"}, hub=lambda name, token: kept.KeptHub(name, token, kept.Store(), opener=app.Renewing(kept.Keepalive(), None)),
+                                 whoami=lambda: ME, deciding=True, histories=lambda name: History())
+            floor.talk_engine = talking.Answering()
+            self.assertTrue(floor.work_say(PROJECT, 31, "Change it.")["answering"])
+            self.assertEqual(still(), [])
+            self.assertEqual([one["who"] for one in floor.work_read(PROJECT, 31, False)["said"]], ["builder", "person", "factory"])
+            self.assertEqual(still(), [])
+            shop.push = False
+            self.assertRaises(decide.Refused, floor.work_say, PROJECT, 31, "Change it.")
+            self.assertEqual(still(), [])
+        self.assertGreater(len(held), 2)
 
 
 class NoNewAddress(unittest.TestCase):

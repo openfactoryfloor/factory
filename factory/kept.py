@@ -148,7 +148,25 @@ class Keepalive:
     changes nothing. A redirect, or anything else unusual, is handed to `urlopen`."""
 
     def __init__(self):
-        self.local = threading.local()
+        self.local, self.spare = threading.local(), []      # (0.160.39) spare: (where to, the connection), handed on by threads that ask side by side, until `close`
+
+    def give_back(self) -> None:
+        """This thread has asked what it had to: its connections are for the next thread that has none of its own."""
+        held, self.local.held = getattr(self.local, "held", None) or {}, {}
+        self.spare.extend(held.items())
+
+    def _given_back(self, where: tuple):
+        while True:
+            try:
+                to, conn = self.spare.pop()
+            except IndexError:                           # (none, or another thread had it first)
+                return None
+            if to == where:
+                return conn
+            try:
+                conn.close()
+            except OSError:
+                pass
 
     def _connection(self, scheme: str, host: str, timeout: float, fresh: bool = False):
         held = getattr(self.local, "held", None)
@@ -164,7 +182,7 @@ class Keepalive:
             except OSError:
                 pass
         if (scheme, host) not in held:
-            held[(scheme, host)] = (http.client.HTTPSConnection if scheme == "https" else http.client.HTTPConnection)(host, timeout=timeout)
+            held[(scheme, host)] = (None if fresh else self._given_back((scheme, host))) or (http.client.HTTPSConnection if scheme == "https" else http.client.HTTPConnection)(host, timeout=timeout)
         conn = held[(scheme, host)]
         if getattr(conn, "timeout", timeout) != timeout:      # a connection kept from an earlier question waits only as long as THIS one may (reach.py's budget)
             conn.timeout = timeout
@@ -173,13 +191,10 @@ class Keepalive:
         return conn
 
     def close(self) -> None:
-        """Close this thread's connections."""
-        for conn in (getattr(self.local, "held", None) or {}).values():
-            try:
-                conn.close()
-            except OSError:
-                pass
-        self.local.held = {}
+        """Close this thread's connections, and those handed on."""
+        self.give_back()
+        while self._given_back(()) is not None:
+            pass
 
     @staticmethod
     def otherwise(req, timeout: float):
@@ -214,6 +229,14 @@ class Keepalive:
         if resp.status >= 400 or resp.status == 304:
             raise review_gate.HTTPError(req.full_url, resp.status, resp.reason, resp.headers, io.BytesIO(body))     # (nothing left open)
         return _Answer(body, resp.headers)
+
+
+def way_of(hub):
+    """The connections this hub asks down (a Keepalive), or None: a signed-in person's way is around one (app.Renewing)."""
+    way = getattr(hub, "opener", None)
+    while way is not None and not hasattr(way, "give_back"):
+        way = getattr(way, "inner", None)
+    return way
 
 
 # (0.143.0) WHAT A READING IS MADE OF, a measuring aid for whoever runs a floor, ONLY when FACTORY_MEASURE_READINGS is

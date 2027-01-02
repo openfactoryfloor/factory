@@ -1712,7 +1712,7 @@ def create(aws: Aws, name: str, repos: list[str], client: str, version: str, dec
     aws.say(f"The floor {name} is at {here}/")
     aws.say(f"It runs version {there['version'] if there else version}, at most {copies} copies at once, {memory if not there else there['memory']} MB each, and costs nothing while nobody asks. `cost {name}` says what it has cost.")
     aws.say((adding(name, here, region) + f" Then open {here}/ and sign in." if stored else f"Then: install the GitHub App on {', '.join(repos)} (its page on GitHub, Install), open {here}/ and sign in.")
-            + ((" Deciding is on, on each project whose record says so (--decide)." if stored else " Deciding is on.") if decide else f" It only looks: `update {name} --decide on` lets people decide from it."))
+            + (" Deciding is on." if decide else f" It only looks: `update {name} --decide on` lets people decide from it."))
     signs = there["secret"] if there else secret
     aws.say(f"People sign in by one click: the GitHub App needs the callback URL {here}/signin/callback. The function may read {signs} and no other secret." if signs
             else f"People sign in by typing a code. `update {name} --secret NAME` turns on signing in by one click (docs/HOSTING.md says how the secret is put into Secrets Manager).")
@@ -1753,7 +1753,7 @@ def at_own_address_last(aws: Aws, name: str, host: str, zone: str, cert: str, fo
             f"{RATE} requests a second ({BURST} at once), and costs nothing while nobody asks. `cost {name}` says what it has cost.")
     deciding = there["decide"] if there else decide
     aws.say((adding(name, here, region) if stored else f"Install the GitHub App on {', '.join(repos)} (its page on GitHub, Install), if it is not there yet.")
-            + ((" Deciding is on, on each project whose record says so (--decide)." if stored else " Deciding is on.") if deciding else f" It only looks: `update {name} --decide on` lets people decide from it."))
+            + (" Deciding is on." if deciding else f" It only looks: `update {name} --decide on` lets people decide from it."))
     aws.say(f"People sign in by one click: the GitHub App needs the callback URL {here}/signin/callback (an always-on floor at this address has it already). The function may read {signs} and no other secret." if signs
             else f"People sign in by typing a code. `update {name} --secret NAME` turns on signing in by one click (docs/HOSTING.md says how the secret is put into Secrets Manager).")
     aws.say("People stay signed in for up to the week a sign-in lasts, whatever happens to the function: sessions are in its table, every token locked by "

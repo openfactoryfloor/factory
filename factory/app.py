@@ -662,7 +662,7 @@ class Projects:
         # A listed floor's project (its record in the store, read afresh by `entry_of()`, served.Listed's own short
         # memory between): what GitHub last said of the repository itself, (its number, whether it is public), is
         # held beside the access answer, and the record's rules are applied to it every time the door asks
-        # (`_still_let_in`), and its `decide` every time deciding is (`_decides`). None on the fixed list.
+        # (`_still_let_in`), and that it is still there every time deciding is (`_decides`). None on the fixed list.
         self.entry_of, self.repository = entry_of, None
         self.owner = None            # GitHub's number for the account the repository is in, said with `repository`
         self.pages = {}              # project: the Request page's way for this person (intake.Page), made when first used
@@ -678,7 +678,7 @@ class Projects:
 
     def _decides(self) -> bool:
         """May the deciding buttons be offered here now: the server's own --decide, and on a listed floor the
-        project's record as well (served.may_decide). What GitHub lets the person do is asked beside it (`access`)."""
+        project still being served (served.may_decide). What GitHub lets the person do is asked beside it (`access`)."""
         return self.deciding and (self.entry_of is None or served.may_decide(self._entry()))
 
     def names(self) -> list[str]:
@@ -1091,9 +1091,9 @@ class Projects:
         me = self.login() or {}      # asked outside the lock: a slow answer must not hold up drawing the building
         found = self._ask(project, "access", work)
         if self.entry_of is not None:
-            # A listed floor: whether deciding may be offered here is the project's record's to say as well, as it is
-            # NOW (what GitHub said is kept for minutes; the record is read afresh). The floor's own --decide is
-            # `deciding` still; `may` carries deciding only when both, and GitHub, say yes.
+            # A listed floor: deciding is offered only while the project is served, as it is NOW (what GitHub said is
+            # kept for minutes; the record is read afresh). Nothing in the record switches it off (0.160.44): `may`
+            # carries deciding when the floor decides and GitHub lets this person write.
             decides, kept = self._decides(), self._entry()
             # (0.160.25) `by_hand`: a record put there by hand has no ending; an account service's always has one
             found = {**found, **({"by_hand": True} if kept is not None and kept.until is None else {}), "deciding": decides, "may": [LOOK, DECIDE] if found["could_decide"] and decides else [LOOK]}
@@ -1120,7 +1120,7 @@ class Projects:
         started to allow deciding and GitHub lets this person write. One at a time."""
         if project not in self.hubs:
             raise NotFound(project)
-        if not self._decides():                          # (a listed project whose record says no is refused in the very words a floor that only looks is)
+        if not self._decides():                          # (the floor only looks, or the project is no longer served)
             raise decide.Refused(WRITE_OFF + ("" if self.room is not None else " Start the app with --decide to switch it on."))      # (the second to somebody running it for themselves)
         allowed = self.access(project)
         if DECIDE not in allowed["may"]:

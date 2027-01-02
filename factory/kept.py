@@ -147,8 +147,33 @@ class Keepalive:
     whose connection has gone stale is asked once more on a new one, which is safe only for a question that
     changes nothing. A redirect, or anything else unusual, is handed to `urlopen`."""
 
+    SPARE = 4                    # connections left open for the next thread, at most
+
     def __init__(self):
-        self.local = threading.local()
+        self.local, self.spare = threading.local(), []      # (0.160.38) spare: (THAWS then, where to, the connection), given back by threads that have ended
+
+    def give_back(self) -> None:
+        """This thread is done: its connections are left for the next one that has none of its own, and closed where there are enough."""
+        held, self.local.held = getattr(self.local, "held", None) or {}, {}
+        for where, conn in held.items():
+            if len(self.spare) < self.SPARE and getattr(self.local, "thaws", None) == THAWS[0]:
+                self.spare.append((THAWS[0], where, conn))
+            else:
+                conn.close()
+
+    def _given_back(self, where: tuple):
+        while True:
+            try:
+                thaws, to, conn = self.spare.pop()
+            except IndexError:                           # (none, or another thread had it first)
+                return None
+            if thaws == THAWS[0] and to == where:
+                return conn
+            conn.close()
+
+    def __del__(self):
+        for _, _, conn in self.spare:
+            conn.close()
 
     def _connection(self, scheme: str, host: str, timeout: float, fresh: bool = False):
         held = getattr(self.local, "held", None)
@@ -164,7 +189,7 @@ class Keepalive:
             except OSError:
                 pass
         if (scheme, host) not in held:
-            held[(scheme, host)] = (http.client.HTTPSConnection if scheme == "https" else http.client.HTTPConnection)(host, timeout=timeout)
+            held[(scheme, host)] = (None if fresh else self._given_back((scheme, host))) or (http.client.HTTPSConnection if scheme == "https" else http.client.HTTPConnection)(host, timeout=timeout)
         conn = held[(scheme, host)]
         if getattr(conn, "timeout", timeout) != timeout:      # a connection kept from an earlier question waits only as long as THIS one may (reach.py's budget)
             conn.timeout = timeout
@@ -214,6 +239,15 @@ class Keepalive:
         if resp.status >= 400 or resp.status == 304:
             raise review_gate.HTTPError(req.full_url, resp.status, resp.reason, resp.headers, io.BytesIO(body))     # (nothing left open)
         return _Answer(body, resp.headers)
+
+
+def give_back(hub) -> None:
+    """The thread that asked through this hub is done: its connection is for the next (Keepalive.give_back)."""
+    way = getattr(hub, "opener", None)
+    while not hasattr(way, "give_back") and hasattr(way, "inner"):      # (a signed-in person's way is around one: app.Renewing)
+        way = way.inner
+    if hasattr(way, "give_back"):
+        way.give_back()
 
 
 # (0.143.0) WHAT A READING IS MADE OF, a measuring aid for whoever runs a floor, ONLY when FACTORY_MEASURE_READINGS is

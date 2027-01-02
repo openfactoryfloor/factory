@@ -383,7 +383,7 @@ const THEMES = [{"name": "classic", "label": "Classic", "drawing": "factory"}, {
   }
   body:has(#signin:not([hidden])) #menu { display: none; }      /* signed out, there is nothing in the menu to go to */
   body:not([data-section="floor"]) :is(#stage, #key, #history, #transit-below, #logbox, #next, #floorhead, #waiting) { display: none !important; }
-  /* (0.160.42, the owner's word) IN AND OUT. One button at the top of the menu makes it a rail of icons and back again
+  /* (0.160.45, the owner's word) IN AND OUT. One button at the top of the menu makes it a rail of icons and back again
      (railNow). It begins as the rail below 1100px, and wherever the floor's drawing would not fit beside it open (trFold). */
   .rail-top { display: flex; align-items: center; gap: 8px; } .rail-top h1 { flex: 1; min-width: 0; }
   #rail-fold { flex: none; width: 32px; height: 32px; padding: 0; display: grid; place-items: center; border: 0; background: none; color: var(--soft); } #rail-fold:hover { background: var(--floor); color: var(--ink); }
@@ -536,7 +536,7 @@ const THEMES = [{"name": "classic", "label": "Classic", "drawing": "factory"}, {
   #star { display: flex; align-items: center; justify-content: space-between; gap: 12px; max-width: 560px; margin: 18px auto 6px; padding: 10px 14px;
     background: var(--card); border: 1px solid var(--rule); border-radius: 10px; font-size: 13px; color: var(--soft); }
   #star p { margin: 0; } #star a { color: var(--accent); } #star button { font-size: 13px; padding: 4px 10px; flex: none; }
-  /* (0.160.42) A person's own settings, in the working area: their AI key, their agents, and how the page looks. */
+  /* (0.160.45) A person's own settings, in the working area: their AI key, their agents, and how the page looks. */
   #mine { display: contents; } #mine h2:focus, #mine h3:focus { outline: none; } body:not([data-section="me"]) #appearance { display: none; }
   #appearance { margin: 0 22px 24px !important; max-width: 996px; box-sizing: border-box; } body[data-section="me"] #panel { padding-bottom: 16px; } #appearance .look { margin: 0; }
   @media (max-width: 760px) { #appearance { margin: 0 10px 24px !important; } }
@@ -3449,7 +3449,7 @@ function hashParts() {
   // #OWNER/REPO, or #OWNER/REPO/SECTION: the project, and which of its sections is shown (the floor when none is named).
   let name = ""; try { name = decodeURIComponent(location.hash.slice(1)); } catch (e) { /* not a name */ }
   if (name === "/agents") return {name: "", section: "", agents: true};      // back from GitHub, to be given an agent's key (no organisation is called this)
-  if (name === "/settings") return {name: "", section: "me"};      // (0.160.42) the person's own settings: no project's, and no organisation's
+  if (name === "/settings") return {name: "", section: "me"};      // (0.160.45) the person's own settings: no project's, and no organisation's
   if (OWNER.test(name)) return {name: "", section: "home", org: name};      // (v0.140.0) #OWNER: the organisation's "All projects"
   const wide = name.split("/");
   if (wide.length === 3 && wide[1] === "-" && wide[2] !== "home" && orgWide(wide[2]) && OWNER.test(wide[0])) return {name: "", section: wide[2], org: wide[0]};      // (0.145.3) #OWNER/-/people
@@ -3588,7 +3588,7 @@ queueMicrotask(() => {      // (when the icons, at the foot of this script, are 
   b.addEventListener("click", () => { closeAccount(false); goSection("me"); const h = document.querySelector("#mine h2"); if (h) h.focus({preventScroll: true}); }); place.prepend(b);
 });
 /* ── the menu, in and out ─── */
-// (0.160.42) Open, or a rail of icons. What the person chose with the button is kept in this browser, once for a wide window
+// (0.160.45) Open, or a rail of icons. What the person chose with the button is kept in this browser, once for a wide window
 // and once for a narrow one; until they choose, it is the rail where there is little room. On a phone it opens over the page.
 const PHONE = window.matchMedia("(max-width: 760px)"), NARROW = window.matchMedia("(max-width: 1100px)"), MENU_KEY = "factory.menu";
 let railChosen = {};      // {wide: "in" or "out", narrow: the same}
@@ -4112,6 +4112,7 @@ async function whoIsLooking(said) {
     document.getElementById("badge").textContent = access.login ? access.login.replace(/[^A-Za-z0-9]/g, "").slice(0, 2).toUpperCase() : "";
     who.textContent = access.standing === "none" ? "No access" : access.archived ? "Archived" : access.standing === "read" ? "Read only" : canWrite() && !mayDecide() ? "Read only" : "";
     who.title = canWrite() && !mayDecide() ? "Write access is switched off for this project on this floor" : "";      // (0.160.29) this floor's own setting, not GitHub's
+    document.getElementById("acct").title = [login, who.textContent].filter(Boolean).join(" · ") || "Your account";      // (the rail of icons shows the initials alone)
     if (document.body.classList.contains("ready")) freshSection();      // what is said to somebody who can review
     if (asksAgain) asksAgain();
   } catch (e) { access = {}; }
@@ -4661,7 +4662,7 @@ function myKeyCard() {
   return add(box, body, said, el("p", "note", "Used where a project and its organisation have none."));
 }
 /* ── a person's own settings ─── */
-// (0.160.42, the owner's word) At #/settings: their AI key, their agents, and Appearance (the page's own, under the panel).
+// (0.160.45, the owner's word) At #/settings: their AI key, their agents, and Appearance (the page's own, under the panel).
 // Drawn once and then left alone, so that no new reading takes a key being pasted, or an agent's key, away unread.
 function drawMine(panel) {
   const known = me && me.sign_in && me.signed_in ? "in" : loadingNow() && !me ? "waiting" : "out", was = document.getElementById("mine");
@@ -4999,7 +5000,7 @@ function goSection(s) {
 // (0.144.0) The section that can be shown: a repository with no factory has "Set up the factory" alone; with no
 // project read, All projects.
 function sectionFor(s) {
-  if (s === "me") return s;      // (0.160.42) the person's own settings, whatever project is shown or none
+  if (s === "me") return s;      // (0.160.45) the person's own settings, whatever project is shown or none
   if (!SECTIONS.some(x => x.id === s)) s = "floor";
   if (bare) return orgWide(s) ? s : "setup";
   if (s === "setup") return project ? "floor" : "home";

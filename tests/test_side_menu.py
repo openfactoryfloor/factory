@@ -1,4 +1,4 @@
-"""The menu, in and out, and a person's own settings (0.160.42): run as the page has them."""
+"""The menu, in and out, and a person's own settings (0.160.45): run as the page has them."""
 import json
 import re
 import subprocess

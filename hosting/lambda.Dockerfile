@@ -25,6 +25,10 @@ COPY factory ${LAMBDA_TASK_ROOT}/factory
 ARG MAIN_LINE=""
 RUN printf '%s\n' $MAIN_LINE > "${LAMBDA_TASK_ROOT}/factory/main_line.txt"
 
+# The release this is (factory/__init__.py): the tag's number. hosting/aws_floor.py gives it. By hand: --build-arg VERSION=1.2.3
+ARG VERSION=""
+RUN printf '%s\n' "$VERSION" > "${LAMBDA_TASK_ROOT}/factory/version.txt"
+
 # What it is told when it is run: the function's environment variables, set by hosting/aws_serverless.py. They are
 # hosting/Dockerfile's, and none of them is secret:
 #   FACTORY_HOSTED     the function's own address, https://ID.lambda-url.REGION.on.aws. Without it every request is answered 503

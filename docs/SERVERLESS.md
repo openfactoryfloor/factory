@@ -1141,7 +1141,7 @@ The times are GitHub's answers alone, not the floor's own work or AWS's. "Not mo
 
 The list of fields is `FIELDS` in `factory/copied.py`; an answer not on it is not kept.
 
-**Each person's own requests** (from 0.160.37) are beside it, `copy/asks/NUMBER`: the list their Requests page last had, by their account's number, for three days. Of each request: its number, title, links, where it stands and why, its pull request's number, and what the review said in short. Never what was written in it, nor the builder's words. It is shown to that person alone, with when it was read and nothing to press, while GitHub is read again. It is removed with the rest.
+**Each person's own requests** (from 0.160.40) are beside it, `copy/asks/NUMBER`: the list their Requests page last had, by their account's number, for three days. Of each request: its number, title, links, where it stands and why, its pull request's number, and what the review said in short. Never what was written in it, nor the builder's words. It is shown to that person alone, with when it was read and nothing to press, while GitHub is read again. It is removed with the rest.
 
 What does not fit is left out, the largest first and the lists of changes and requests last, and is asked of GitHub in full at every reading. From 0.160.14 the floor's log says so when the number changes: `Stored copy of 1: 12 answers left out, too large.` Before that version an answer over 2 MB was never in the copy, which a list of a hundred changes can be.
 

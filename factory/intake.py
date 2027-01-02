@@ -1252,6 +1252,22 @@ class PageRefused(Exception):
     """Nothing was sent, and why, in words safe to show."""
 
 
+class Beside(concurrent.futures.ThreadPoolExecutor):
+    """Threads that ask GitHub side by side, each giving its connection back after each thing it does: for the next, in this listing or a later one."""
+
+    def __init__(self, gh, max_workers: int):
+        super().__init__(max_workers=max_workers)
+        self.done = lambda: kept.give_back(gh)
+
+    def submit(self, work, *a, **k):
+        def ask():
+            try:
+                return work(*a, **k)
+            finally:
+                self.done()
+        return super().submit(ask)
+
+
 class Page(Door):
     """The Request page's way through the door (docs/REQUESTS.md), for one project and one signed-in person, with
     that person's own GitHub access: GitHub records them as the issue's author, so nobody can file as somebody
@@ -1500,8 +1516,11 @@ class Page(Door):
         """What the page shows: whether requests can be sent from here, whether this person may send them, and their
         newest requests with where each stands (Door._status). Changes nothing. `cfg`: the factory file, or what reads it.
         (0.160.36) GitHub is asked side by side: first what every list needs, then what the requests found need."""
-        with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
-            return self._listing(gh, projects, cfg, me, pool)
+        with Beside(gh, max_workers=8) as pool:
+            try:
+                return self._listing(gh, projects, cfg, me, pool)
+            finally:
+                pool.done()                              # (this thread's too: on a server each answer has a thread of its own)
 
     def _listing(self, gh, projects, cfg, me: dict, pool) -> dict:
         workflow, writable, mine = pool.submit(self.workflow, gh), pool.submit(self.writable, gh), pool.submit(self.mine, gh, me)

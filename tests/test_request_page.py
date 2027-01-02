@@ -2,6 +2,7 @@
 GitHub access, and sees where their requests stand. Offline: GitHub is made up, and every call goes over the made-up
 wire (test_builder.Wire), so an address GitHub would refuse fails here too."""
 import datetime
+import gc
 import http.client
 import http.server
 import io
@@ -9,9 +10,10 @@ import json
 import threading
 import unittest
 import urllib.parse
+import warnings
 from unittest import mock
 
-from factory import app, config, decide, hoppers, intake, review_gate
+from factory import app, config, decide, hoppers, intake, kept, review_gate
 import made_up_http as httperror
 from test_builder import Answer, Wire
 from test_events import RULES
@@ -940,6 +942,61 @@ class Routes(unittest.TestCase):
         for path in (f"/api/v1/projects/{PROJECT}/requests", f"/api/v1/projects/{PROJECT}/requests/31/cancel", f"/api/v1/projects/{PROJECT}/my-requests/31",
                      f"/api/v1/projects/{PROJECT}/my-requests/0/cancel"):
             self.assertIsNone(app.ASKS.fullmatch(path), path)
+
+
+class Connections(unittest.TestCase):
+    """(0.160.39) Through the real client, against a server on this machine: what the tests above stand in for."""
+
+    def listings(self, times):
+        """(how many connections `times` listings opened, how many sockets were left for the garbage collector, the most left open)."""
+        shop, opened = Shop(), []
+        for number in range(31, 36):
+            shop.issue(number)
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def setup(self):
+                opened.append(1)
+                super().setup()
+
+            def do_GET(self):                            # noqa: N802
+                said = shop.get(self.path.removeprefix(f"/repos/{PROJECT}").removeprefix("/"))
+                said = said if isinstance(said, bytes) else json.dumps(said).encode()
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(said)))
+                self.end_headers()
+                self.wfile.write(said)
+
+            def log_message(self, *args):
+                pass
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        way = kept.Keepalive()
+        with mock.patch.object(review_gate, "API", f"http://127.0.0.1:{server.server_address[1]}"), warnings.catch_warnings(record=True) as left:
+            warnings.simplefilter("always")
+            floor = app.Projects({PROJECT: "t"}, hub=lambda name, token: kept.KeptHub(name, token, kept.Store(), opener=app.Renewing(way, None)), whoami=lambda: ME, deciding=True,
+                                 histories=lambda name: History())
+            floor._page(PROJECT)._builder_limit = lambda gh, projects: FREE
+            floor._page(PROJECT)._writes = lambda gh: lambda login: True
+            for _ in range(times):                       # each asked in a thread of its own, as a server answers
+                said = []
+                one = threading.Thread(target=lambda: said.append(floor.my_requests(PROJECT)))
+                one.start()
+                one.join(30)
+                self.assertEqual([r["status"] for r in said[0]["requests"]], ["asked"] * 5)
+            spare = len(way.spare)
+            del floor, way
+            gc.collect()
+        return len(opened), sum(issubclass(one.category, ResourceWarning) for one in left), spare
+
+    def test_listings_use_the_same_few_connections_and_leave_none_unclosed(self):
+        opened, unclosed, spare = self.listings(30)
+        self.assertEqual(unclosed, 0)
+        self.assertLessEqual(spare, kept.Keepalive.SPARE)
+        self.assertLess(opened, 30)                      # (one a listing and more, before; now those of the first, and few after)
 
 
 class ThroughTheApp(unittest.TestCase):

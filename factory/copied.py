@@ -36,7 +36,7 @@ floor (shared.Projects), which asks whether GitHub still lets them in, and takes
 answer to them, never from the copy. Only the readings of people who may write use it, as only theirs are everybody's.
 A copy made while the repository had another name, or could be seen by other people, is not used (`of`).
 
-EACH PERSON'S OWN REQUESTS (0.160.37) are beside it, `copy/asks/NUMBER`: the list their Requests page last had from GitHub, cut to
+EACH PERSON'S OWN REQUESTS (0.160.40) are beside it, `copy/asks/NUMBER`: the list their Requests page last had from GitHub, cut to
 OF_AN_ASK, by their account's number, for ASKS (three days). It is shown to that person alone, through the same door, while GitHub is
 read again; it says when it is from, offers nothing to press, and nothing is decided from it. It is removed with the rest.
 

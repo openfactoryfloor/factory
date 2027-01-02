@@ -2236,7 +2236,7 @@ class Projects(app.Projects):
         return listed
 
     def last_requests(self, project: str) -> dict | None:
-        """(0.160.37) This person's own requests as last listed, to show while GitHub is read (copied.Copies.last_asked)."""
+        """(0.160.40) This person's own requests as last listed, to show while GitHub is read (copied.Copies.last_asked)."""
         copies, person = self.room.copies if self.room is not None else None, (self.login() or {}).get("id")
         try:
             return copies.last_asked(self, project, person) if copies is not None and type(person) is int and self._decides() else None

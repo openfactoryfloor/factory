@@ -2,7 +2,6 @@
 GitHub access, and sees where their requests stand. Offline: GitHub is made up, and every call goes over the made-up
 wire (test_builder.Wire), so an address GitHub would refuse fails here too."""
 import datetime
-import gc
 import http.client
 import http.server
 import io
@@ -10,7 +9,6 @@ import json
 import threading
 import unittest
 import urllib.parse
-import warnings
 from unittest import mock
 
 from factory import app, config, decide, hoppers, intake, kept, review_gate
@@ -947,18 +945,15 @@ class Routes(unittest.TestCase):
 class Connections(unittest.TestCase):
     """(0.160.39) Through the real client, against a server on this machine: what the tests above stand in for."""
 
-    def listings(self, times):
-        """(how many connections `times` listings opened, how many sockets were left for the garbage collector, the most left open)."""
-        shop, opened = Shop(), []
+    def listings(self, people, threads):
+        """(the connections opened by each of `people`'s listings, how many are open after them all). In turn: each in a
+        thread of its own, as a server answers, or all in one, as a serverless copy does."""
+        shop, held, opened = Shop(), set(), []
         for number in range(31, 36):
             shop.issue(number)
 
         class Handler(http.server.BaseHTTPRequestHandler):
             protocol_version = "HTTP/1.1"
-
-            def setup(self):
-                opened.append(1)
-                super().setup()
 
             def do_GET(self):                            # noqa: N802
                 said = shop.get(self.path.removeprefix(f"/repos/{PROJECT}").removeprefix("/"))
@@ -970,33 +965,47 @@ class Connections(unittest.TestCase):
 
             def log_message(self, *args):
                 pass
+
+        class Counted(http.client.HTTPConnection):
+            def connect(self):
+                super().connect()
+                opened[-1] += 1
+                held.add(self)
+
+            def close(self):
+                super().close()
+                held.discard(self)
         server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         threading.Thread(target=server.serve_forever, daemon=True).start()
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
-        way = kept.Keepalive()
-        with mock.patch.object(review_gate, "API", f"http://127.0.0.1:{server.server_address[1]}"), warnings.catch_warnings(record=True) as left:
-            warnings.simplefilter("always")
-            floor = app.Projects({PROJECT: "t"}, hub=lambda name, token: kept.KeptHub(name, token, kept.Store(), opener=app.Renewing(way, None)), whoami=lambda: ME, deciding=True,
-                                 histories=lambda name: History())
-            floor._page(PROJECT)._builder_limit = lambda gh, projects: FREE
-            floor._page(PROJECT)._writes = lambda gh: lambda login: True
-            for _ in range(times):                       # each asked in a thread of its own, as a server answers
+        floors = []                                      # (kept, as a floor keeps them: nothing is closed by being forgotten)
+        with mock.patch.object(review_gate, "API", f"http://127.0.0.1:{server.server_address[1]}"), mock.patch.object(http.client, "HTTPConnection", Counted):
+            for n in range(people):
+                floor = app.Projects({PROJECT: "t"}, hub=lambda name, token: kept.KeptHub(name, token, kept.Store(), opener=app.Renewing(kept.Keepalive(), None)),
+                                     whoami=lambda: ME, deciding=True, histories=lambda name: History())
+                floor._page(PROJECT)._builder_limit = lambda gh, projects: FREE
+                floor._page(PROJECT)._writes = lambda gh: lambda login: True
+                floors.append(floor)
+                opened.append(0)
                 said = []
-                one = threading.Thread(target=lambda: said.append(floor.my_requests(PROJECT)))
-                one.start()
-                one.join(30)
+                if threads:
+                    one = threading.Thread(target=lambda: said.append(floor.my_requests(PROJECT)))
+                    one.start()
+                    one.join(30)
+                else:
+                    kept.thawed()
+                    said.append(floor.my_requests(PROJECT))
                 self.assertEqual([r["status"] for r in said[0]["requests"]], ["asked"] * 5)
-            spare = len(way.spare)
-            del floor, way
-            gc.collect()
-        return len(opened), sum(issubclass(one.category, ResourceWarning) for one in left), spare
+            return opened, len(held)
 
-    def test_listings_use_the_same_few_connections_and_leave_none_unclosed(self):
-        opened, unclosed, spare = self.listings(30)
-        self.assertEqual(unclosed, 0)
-        self.assertLessEqual(spare, kept.Keepalive.SPARE)
-        self.assertLess(opened, 30)                      # (one a listing and more, before; now those of the first, and few after)
+    def test_many_people_listing_in_turn_leave_no_connection_open(self):
+        for threads in (True, False):
+            with self.subTest(threads=threads):
+                opened, left = self.listings(50, threads)
+                self.assertEqual(left, 0)
+                self.assertLessEqual(max(opened), 9)     # (the eight threads' and its own, at the very most: never one a question)
+                self.assertLess(sum(opened), 50 * 6)
 
 
 class ThroughTheApp(unittest.TestCase):

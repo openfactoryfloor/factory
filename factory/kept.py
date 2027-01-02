@@ -147,33 +147,26 @@ class Keepalive:
     whose connection has gone stale is asked once more on a new one, which is safe only for a question that
     changes nothing. A redirect, or anything else unusual, is handed to `urlopen`."""
 
-    SPARE = 4                    # connections left open for the next thread, at most
-
     def __init__(self):
-        self.local, self.spare = threading.local(), []      # (0.160.39) spare: (THAWS then, where to, the connection), given back by threads that have ended
+        self.local, self.spare = threading.local(), []      # (0.160.39) spare: (where to, the connection), handed on by threads that ask side by side, until `close`
 
     def give_back(self) -> None:
-        """This thread is done: its connections are left for the next one that has none of its own, and closed where there are enough."""
+        """This thread has asked what it had to: its connections are for the next thread that has none of its own."""
         held, self.local.held = getattr(self.local, "held", None) or {}, {}
-        for where, conn in held.items():
-            if len(self.spare) < self.SPARE and getattr(self.local, "thaws", None) == THAWS[0]:
-                self.spare.append((THAWS[0], where, conn))
-            else:
-                conn.close()
+        self.spare.extend(held.items())
 
     def _given_back(self, where: tuple):
         while True:
             try:
-                thaws, to, conn = self.spare.pop()
+                to, conn = self.spare.pop()
             except IndexError:                           # (none, or another thread had it first)
                 return None
-            if thaws == THAWS[0] and to == where:
+            if to == where:
                 return conn
-            conn.close()
-
-    def __del__(self):
-        for _, _, conn in self.spare:
-            conn.close()
+            try:
+                conn.close()
+            except OSError:
+                pass
 
     def _connection(self, scheme: str, host: str, timeout: float, fresh: bool = False):
         held = getattr(self.local, "held", None)
@@ -198,13 +191,10 @@ class Keepalive:
         return conn
 
     def close(self) -> None:
-        """Close this thread's connections."""
-        for conn in (getattr(self.local, "held", None) or {}).values():
-            try:
-                conn.close()
-            except OSError:
-                pass
-        self.local.held = {}
+        """Close this thread's connections, and those handed on."""
+        self.give_back()
+        while self._given_back(()) is not None:
+            pass
 
     @staticmethod
     def otherwise(req, timeout: float):
@@ -241,13 +231,12 @@ class Keepalive:
         return _Answer(body, resp.headers)
 
 
-def give_back(hub) -> None:
-    """The thread that asked through this hub is done: its connection is for the next (Keepalive.give_back)."""
+def way_of(hub):
+    """The connections this hub asks down (a Keepalive), or None: a signed-in person's way is around one (app.Renewing)."""
     way = getattr(hub, "opener", None)
-    while not hasattr(way, "give_back") and hasattr(way, "inner"):      # (a signed-in person's way is around one: app.Renewing)
-        way = way.inner
-    if hasattr(way, "give_back"):
-        way.give_back()
+    while way is not None and not hasattr(way, "give_back"):
+        way = getattr(way, "inner", None)
+    return way
 
 
 # (0.143.0) WHAT A READING IS MADE OF, a measuring aid for whoever runs a floor, ONLY when FACTORY_MEASURE_READINGS is

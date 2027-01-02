@@ -1253,18 +1253,19 @@ class PageRefused(Exception):
 
 
 class Beside(concurrent.futures.ThreadPoolExecutor):
-    """Threads that ask GitHub side by side, each giving its connection back after each thing it does: for the next, in this listing or a later one."""
+    """Threads that ask GitHub side by side, each handing its connection on after each thing it does. Whoever asked closes them (app.my_requests)."""
 
     def __init__(self, gh, max_workers: int):
         super().__init__(max_workers=max_workers)
-        self.done = lambda: kept.give_back(gh)
+        self.way = kept.way_of(gh)
 
     def submit(self, work, *a, **k):
         def ask():
             try:
                 return work(*a, **k)
             finally:
-                self.done()
+                if self.way is not None:
+                    self.way.give_back()
         return super().submit(ask)
 
 
@@ -1517,10 +1518,7 @@ class Page(Door):
         newest requests with where each stands (Door._status). Changes nothing. `cfg`: the factory file, or what reads it.
         (0.160.36) GitHub is asked side by side: first what every list needs, then what the requests found need."""
         with Beside(gh, max_workers=8) as pool:
-            try:
-                return self._listing(gh, projects, cfg, me, pool)
-            finally:
-                pool.done()                              # (this thread's too: on a server each answer has a thread of its own)
+            return self._listing(gh, projects, cfg, me, pool)
 
     def _listing(self, gh, projects, cfg, me: dict, pool) -> dict:
         workflow, writable, mine = pool.submit(self.workflow, gh), pool.submit(self.writable, gh), pool.submit(self.mine, gh, me)

@@ -150,7 +150,7 @@ class Keepalive:
     SPARE = 4                    # connections left open for the next thread, at most
 
     def __init__(self):
-        self.local, self.spare = threading.local(), []      # (0.160.38) spare: (THAWS then, where to, the connection), given back by threads that have ended
+        self.local, self.spare = threading.local(), []      # (0.160.39) spare: (THAWS then, where to, the connection), given back by threads that have ended
 
     def give_back(self) -> None:
         """This thread is done: its connections are left for the next one that has none of its own, and closed where there are enough."""

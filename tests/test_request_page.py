@@ -945,7 +945,7 @@ class Routes(unittest.TestCase):
 
 
 class Connections(unittest.TestCase):
-    """(0.160.38) Through the real client, against a server on this machine: what the tests above stand in for."""
+    """(0.160.39) Through the real client, against a server on this machine: what the tests above stand in for."""
 
     def listings(self, times):
         """(how many connections `times` listings opened, how many sockets were left for the garbage collector, the most left open)."""

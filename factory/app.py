@@ -37,6 +37,7 @@ import argparse
 import calendar
 import collections
 import concurrent.futures
+import contextlib
 import datetime
 import hashlib
 import hmac
@@ -114,7 +115,7 @@ WRITE_OFF = "Write access is switched off for this project on this floor."      
 NO_KEYS = "AI keys are not kept on this floor."
 DECIDE = "decide"                # merge what has passed, release what is held, give a go-ahead: only when the app was started to allow it,
                                  # and only for someone GitHub lets write to the project (decide.py)
-ACT = re.compile(r"/api/v1/projects/(?P<project>[^/]+/[^/]+)/(?P<what>release|go-ahead|merge|send-back|bin|unbin|keys|settings)")
+ACT = re.compile(r"/api/v1/projects/(?P<project>[^/]+/[^/]+)/(?P<what>release|go-ahead|merge|send-back|bin|unbin|keys|requests-most|settings)")
 BODY_SECONDS = 30                # time a keyed caller of the request door has to send its body
 REQUESTS = re.compile(r"/api/v1/projects/(?P<project>[^/]+/[^/]+)/requests/?")      # the request door (intake.py), with --intake
 JOB = re.compile(r"/api/v1/projects/(?P<project>[^/]+/[^/]+)/requests/(?P<number>[1-9][0-9]{0,8})(?P<cancel>/cancel)?/?")    # a request it filed
@@ -1115,6 +1116,35 @@ class Projects:
         kind = decide.ASKED_KINDS[asked][1] if asked in decide.ASKED_KINDS else found["merge_kind"]
         return {**found, "merge_kind": kind, "login": me.get("login"), "name": me.get("name")}
 
+    def requests_most(self, project: str) -> int:
+        """How many requests this project may have in operation at once (intake.Door._in_operation): its admin's number, else five."""
+        from . import intake, store as stores
+        try:
+            held = self._shared_store().get("requests-most/" + project.lower())
+        except stores.StoreError as e:
+            raise ValueError("the project's number could not be read") from e
+        most = held.value.get("most") if held is not None else None
+        return most if type(most) is int and 1 <= most <= intake.IN_OPERATION_MOST else intake.IN_OPERATION
+
+    def set_requests_most(self, project: str, asked: dict) -> dict:
+        """Change that number: only an admin of the project, as GitHub says now."""
+        from . import intake, store as stores
+        if project not in self.hubs:
+            raise NotFound(project)
+        if not self._decides():
+            raise decide.Refused(WRITE_OFF)
+        said, _, rights = self._for_keys(project)
+        if rights.get("admin") is not True or said.get("archived") is True:
+            raise decide.Refused("Only an admin of this project can change this.")
+        most = asked.get("most")
+        if type(most) is not int or not 1 <= most <= intake.IN_OPERATION_MOST:
+            raise decide.Refused(f"Give a whole number from 1 to {intake.IN_OPERATION_MOST}.")
+        try:
+            self._shared_store().put("requests-most/" + project.lower(), {"most": most})
+        except stores.StoreError:
+            raise decide.Refused("It could not be saved just now. Try again in a moment.") from None
+        return {"most": most}
+
     def act(self, project: str, what: str, asked: dict) -> dict:
         """Do one thing a person pressed a button for (decide.py), as them, once. Refused unless the app was
         started to allow deciding and GitHub lets this person write. One at a time."""
@@ -1340,6 +1370,9 @@ class Projects:
             way = kept.way_of(gh)
             if way is not None:
                 way.close()                              # (0.160.39) no connection outlives the listing it was opened for
+        if listed.get("ready"):
+            with contextlib.suppress(ValueError):        # (not to be read just now: not said)
+                listed["most"] = self.requests_most(project)
         if (self.talk_engine is not None or listed.get("talk")) and listed.get("ready"):
             # The conversation is on here: the page offers it, and each request that has one says so (one store read each).
             listed["talk"] = True
@@ -1360,14 +1393,14 @@ class Projects:
         if talk and not self._talks_here():
             raise decide.Refused(intake.NOT_ON)
         if talk:
-            # Before anything is opened: the day's count, which also proves the store can be written. Refused: nothing is
+            # Before anything is opened: can the store be written? Refused: nothing is
             # opened, and the page offers the ordinary Send.
             try:
                 self._talks(project).reserve(me)
             except intake.TalkError as e:
                 raise decide.Refused(f"{e} Nothing was sent: send it as it is, and the builder starts it.") from None
         try:
-            said = page.send(gh, self, cfg, me, asked.get("title"), asked.get("body", ""), talk=talk)
+            said = page.send(gh, self, cfg, me, asked.get("title"), asked.get("body", ""), talk=talk, agent=self.sender)
         except intake.PageRefused as e:
             raise decide.Refused(str(e)) from None
         except (urllib.error.URLError, OSError, ValueError) as e:
@@ -1645,6 +1678,7 @@ class Projects:
         return talks.view(value, len(value["turns"]) - 2, 0)
 
     by_agent = False                 # True on an agent's floors (agents.Looking): the person's words on their request are the person's to send
+    sender = None                    # ...but for one asking, where its person and the floor let it (agents.Sender): who brings the words, which GitHub is told
 
     def work_read(self, project: str, number: int, answer: bool) -> dict:
         """What was said of one of the person's requests once it was sent: {"said": [...]}, oldest first (intake.Page.story, with the factory's
@@ -1675,7 +1709,7 @@ class Projects:
     def work_say(self, project: str, number: int, text) -> dict:
         """The person's words on their own request, as them; and, where an AI key works for them here, an answer begun. {"said", "answering"}."""
         from . import intake
-        if self.by_agent:                                # (whatever an agent may come to be let do)
+        if self.by_agent and self.sender is None:        # (an agent that may only look)
             raise decide.Refused(WORDS_ARE_THEIRS)
         page, gh, me = self._asker(project)
         try:
@@ -1693,13 +1727,15 @@ class Projects:
     def _work_said(self, page, gh, me: dict, project: str, number: int, text) -> dict:
         from . import intake
         try:
-            issue = page.add_words(gh, me, number, text)
-        except intake.PageRefused as e:
+            if self.sender is not None and (self._talks(project).read(number) or {}).get("state") == "open":
+                raise intake.PageRefused("That request is still being talked over on the page. Only the person can answer there.")
+            issue = page.add_words(gh, me, number, text, self.sender)
+        except (intake.PageRefused, intake.TalkError) as e:
             raise decide.Refused(str(e)) from None
         except (urllib.error.URLError, OSError, ValueError) as e:
             raise decide.Refused("GitHub could not be read just now, so nothing was sent. Try again in a moment.") from e
-        answering = False
-        if self._talks_here() and (self.talk_engine is not None or self._may_talk_over(gh).get("talk")):
+        answering = False                                # (an agent's words are never answered: that would spend an AI key)
+        if self.sender is None and self._talks_here() and (self.talk_engine is not None or self._may_talk_over(gh).get("talk")):
             answers = intake.Answers(self._talks(project).store, project)
             try:                                         # (sent already: whatever goes wrong from here, there is only no answer)
                 about = "\n\n".join([f"The request: {issue.get('title')}", intake.carried_words(issue.get("body")), "What was said of it since:",
@@ -2968,6 +3004,8 @@ def act(projects: Projects, path: str, headers, body: bytes) -> tuple[int, dict]
             projects, name = projects.opened(name)
         if route["what"] == "keys":
             return 200, projects.set_key(name, asked)
+        if route["what"] == "requests-most":
+            return 200, projects.set_requests_most(name, asked)
         return 200, projects.act(name, route["what"], asked)
     except NotFound:
         return 404, {"error": "This server does not answer for that project."}

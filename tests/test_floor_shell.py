@@ -314,7 +314,7 @@ console.log(JSON.stringify({seen, links: els.sections.children.length, asked}));
         self.assertEqual({k: v[0] for k, v in out["seen"].items()}, {"floor": "Floor", "requests": "Requests", "changes": "Changes", "releases": "Releases",
                                                                      "numbers": "Numbers and cost", "settings": "Project settings"})
         self.assertEqual(out["links"], 9)                                  # the organisation's heading and its one, the project's heading and its six
-        self.assertEqual(out["asked"], ["my-requests"])                    # the person's requests, when Requests opens; never the cost
+        self.assertEqual(out["asked"], ["my-requests", "projects/example/shop/settings"])                    # the person's requests, when Requests opens; never the cost
 
     def test_changes_are_a_table_with_who_made_each_its_pill_and_the_action_that_fits(self):
         out = run_node("""showSection("changes"); const rows = els.panel.all().filter(n => n.tag === "tr").slice(1);

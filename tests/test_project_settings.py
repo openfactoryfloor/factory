@@ -270,7 +270,8 @@ class OnThePage(unittest.TestCase):
     MAY = {"standing": "write", "archived": False, "may": ["look", "decide"], "login": "alice"}
     GOT = {"may": True, "values": {"merge_by_itself": "ordinary", "at_once": 1, "check": "npm test"}, "change": None, "skips": ["**/*.md"], "merger": True}
     DONE = {"did": "settings", "change": 40, "values": {"merge_by_itself": "everything"}, "by_itself": False}
-    PRESS = """const button = words => els.panel.all().find(n => n.tag === "button" && n.text().includes(words)), turn = () => new Promise(r => setTimeout(r, 0));
+    PRESS = """globalThis.atOnceCard = () => el("section");      // (the floor's own number, beside these: tests/test_request_page.py)
+const button = words => els.panel.all().find(n => n.tag === "button" && n.text().includes(words)), turn = () => new Promise(r => setTimeout(r, 0));
 (async () => { showSection("settings"); await turn(); """
 
     def run_(self, then, **given):

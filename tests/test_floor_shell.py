@@ -271,6 +271,7 @@ def run_node(driver, **given):
         + PAGE[PAGE.index("const orgNow = "):PAGE.index("function waitingOf(")] + function("waitingOf") \
         + PAGE[PAGE.index("const waitingTotal = "):PAGE.index("\n", PAGE.index("const waitingTotal = "))] + "\n"
     shared += PAGE[PAGE.index("const canWrite = "):PAGE.index("\n", PAGE.index("const canWrite = "))] + "\n"
+    shared += PAGE[PAGE.index("const waitsForReview = "):PAGE.index("function openChange(")]
     shared += PAGE[PAGE.index("/* ── a project's settings, changed here"):PAGE.index("/* ── a person's own settings ─")]
     pickers = function("picker") + "function closePickers() {}\n" + function("drawProjectPicker")
     start = PAGE.index('window.addEventListener("popstate"')

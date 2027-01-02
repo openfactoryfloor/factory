@@ -115,7 +115,7 @@ WRITE_OFF = "Write access is switched off for this project on this floor."      
 NO_KEYS = "AI keys are not kept on this floor."
 DECIDE = "decide"                # merge what has passed, release what is held, give a go-ahead: only when the app was started to allow it,
                                  # and only for someone GitHub lets write to the project (decide.py)
-ACT = re.compile(r"/api/v1/projects/(?P<project>[^/]+/[^/]+)/(?P<what>release|go-ahead|merge|send-back|bin|unbin|keys|requests-most|settings)")
+ACT = re.compile(r"/api/v1/projects/(?P<project>[^/]+/[^/]+)/(?P<what>release|go-ahead|merge|send-back|review|bin|unbin|keys|requests-most|settings)")
 BODY_SECONDS = 30                # time a keyed caller of the request door has to send its body
 REQUESTS = re.compile(r"/api/v1/projects/(?P<project>[^/]+/[^/]+)/requests/?")      # the request door (intake.py), with --intake
 JOB = re.compile(r"/api/v1/projects/(?P<project>[^/]+/[^/]+)/requests/(?P<number>[1-9][0-9]{0,8})(?P<cancel>/cancel)?/?")    # a request it filed
@@ -1232,12 +1232,12 @@ class Projects:
 
     def _decide(self, project: str, what: str, asked: dict, report: dict, cfg: dict, gh) -> dict:
         """One decision, in its turn (`act` holds the lock), on the reading and the factory file given."""
-        of_change = what in ("merge", "send-back", "bin")
+        of_change = what in ("merge", "send-back", "review", "bin")
         number, line = asked.get("change") if of_change else asked.get("item") if what == "unbin" else asked.get("request"), asked.get("line")
         if (what == "release" and not isinstance(line, str)) or (what != "release" and type(number) is not int):
             raise decide.Refused("Which line?" if what == "release" else "Which change?" if of_change else "Which one?" if what == "unbin" else "Which request?")
-        # A send-back is of one version: a new version may be sent back again at once.
-        version = next((c.get("head") for c in report.get("open") or [] if c.get("number") == number), None) if what == "send-back" else None
+        # A send-back, or a review started, is of one version: a new version may be sent back or reviewed at once.
+        version = next((c.get("head") for c in report.get("open") or [] if c.get("number") == number), None) if what in ("send-back", "review") else None
         # (0.145.2) A release is of one hold: the hold shown (when the gate held it), so that a later hold on the line
         # may be started at once, and the same one is not started twice while GitHub's list goes on saying "held".
         held = asked.get("held") if what == "release" and isinstance(asked.get("held"), dict) else {}
@@ -1281,6 +1281,9 @@ class Projects:
                     done = decide.to_the_bin(gh, cfg, report, number, asked.get("reason"), me, self.opener)
                 note = {"change": number, "step": "asked_send_back" if what == "send-back" else "asked_bin", "why": " ".join(str(asked.get("reason") or "").split())[:200],
                         **({"head": version} if version else {})}
+            elif what == "review":
+                done = decide.review_now(gh, cfg, report, number, self.opener, shown=asked.get("head"))
+                note = {"change": number, "step": "asked_review", "head": done["head"]}
             elif what == "merge":
                 # A merge is judged by what the reading says has passed, so the reading must be a young one:
                 # one handed out while a newer is being made may be minutes old, or from before a restart, and
@@ -1311,7 +1314,7 @@ class Projects:
             unsure = {"line": line, "step": "asked_release", "carries": [], **({"head": version} if version else {})} if what == "release" \
                 else {"item": number, "step": "asked_unbin", "change" if in_bin.get("change") else "request": number} if what == "unbin" \
                 else {"request": number, "step": "go_ahead"} if not of_change \
-                else {"change": number, "step": {"merge": "asked_merge", "send-back": "asked_send_back", "bin": "asked_bin"}[what], **({"head": version} if version else {})}
+                else {"change": number, "step": {"merge": "asked_merge", "send-back": "asked_send_back", "review": "asked_review", "bin": "asked_bin"}[what], **({"head": version} if version else {})}
             self.histories[project].note({**unsure, "when": when, "by": (self.login() or {}).get("login"), "unsure": True})
             self.histories[project].save()           # ...nor after a restart
             raise

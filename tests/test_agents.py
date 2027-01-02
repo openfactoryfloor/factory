@@ -677,6 +677,7 @@ class Looking(Case):
             if a.kind in (actions.OPEN, actions.AGENT) or a.why in (actions.IDENTITY, actions.THEIR_CODE, actions.THEIR_BROWSER):
                 continue
             path = a.address.replace("/api/v1/", "/agent/").replace("OWNER/REPO", tl.SHOP).replace("/N", "/7")
+            self.agents.pace.held.clear()                # (more actions than one agent may ask for in a minute)
             self.ask("GET", path, key=key)
             self.assertIn(self.ask(a.method, path, key=key, headers=lam.OWN, body=b"{}" if a.method == "POST" else None)[0], (200, 400, 403, 404, 405, 409, 503) if a.method == "GET" else (401, 403, 404), path)
         agent = self.agents._find(shared.name_of(key))

@@ -64,7 +64,7 @@ from . import __version__, config, cost, decide, describe, hoppers, keep, kept, 
 from . import history as kept_history
 
 PROJECT = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9_.-]{0,99}/[A-Za-z0-9_-][A-Za-z0-9_.-]{0,99}")
-ROUTE = re.compile(r"/api/v1/projects/(?P<project>[^/]+/[^/]+)/(?P<what>open|describe|state|history|access|cost|my-requests|version|keys)")
+ROUTE = re.compile(r"/api/v1/projects/(?P<project>[^/]+/[^/]+)/(?P<what>open|describe|state|history|access|cost|my-requests|version|keys|settings)")
 PAGE = pathlib.Path(__file__).with_name("app_page.html")
 # The fonts the page's Transit drawing is set in, shipped with the app (factory/fonts, each beside its licence) and
 # served by it at /fonts/NAME: these names and no others, so that no other file can ever be asked for this way. The
@@ -115,7 +115,7 @@ WRITE_OFF = "Write access is switched off for this project on this floor."      
 NO_KEYS = "AI keys are not kept on this floor."
 DECIDE = "decide"                # merge what has passed, release what is held, give a go-ahead: only when the app was started to allow it,
                                  # and only for someone GitHub lets write to the project (decide.py)
-ACT = re.compile(r"/api/v1/projects/(?P<project>[^/]+/[^/]+)/(?P<what>release|go-ahead|merge|send-back|bin|unbin|keys|requests-most)")
+ACT = re.compile(r"/api/v1/projects/(?P<project>[^/]+/[^/]+)/(?P<what>release|go-ahead|merge|send-back|bin|unbin|keys|requests-most|settings)")
 BODY_SECONDS = 30                # time a keyed caller of the request door has to send its body
 REQUESTS = re.compile(r"/api/v1/projects/(?P<project>[^/]+/[^/]+)/requests/?")      # the request door (intake.py), with --intake
 JOB = re.compile(r"/api/v1/projects/(?P<project>[^/]+/[^/]+)/requests/(?P<number>[1-9][0-9]{0,8})(?P<cancel>/cancel)?/?")    # a request it filed
@@ -1162,6 +1162,9 @@ class Projects:
         # and this decision's own turn, the reading is taken again inside the lock, as it always was; if nobody's
         # did, nothing was decided from here in between and it is this one. Whether the same thing was already
         # asked for is looked at inside the lock, so two presses of one thing are still one.
+        if what == "settings":                           # (not of a change or a release: no reading is needed, and it reads the file itself)
+            with self.acting:
+                return self._save_settings(project, asked)
         turn = self.turns[0]
         report, cfg, gh = self._report(project), self._config(project), self.hubs[project]
         with self.acting:
@@ -1172,6 +1175,29 @@ class Projects:
             finally:
                 self.turns[0] += 1
         return self._noted(project, gh, done, asked)
+
+    def settings(self, project: str) -> dict:
+        """The settings a person may change here as GitHub has them now, and what an open change would make them
+        (project_settings.py). `may`: whether this person may save one from here."""
+        from . import project_settings
+        may = DECIDE in self.access(project)["may"]
+        try:
+            return {**project_settings.read(self.hubs[project]), "may": may}
+        except config.ConfigError as e:
+            raise CannotAnswer("The project's settings on GitHub cannot be read as they stand.") from e
+        except Exception as e:  # noqa: BLE001  the page goes on showing what it has
+            raise CannotAnswer("GitHub could not be read just now.") from e
+
+    def _save_settings(self, project: str, asked: dict) -> dict:
+        """One save, in its turn (`act` holds the lock, and has asked whether this person may)."""
+        from . import project_settings
+        try:
+            done = project_settings.save(self.hubs[project], asked.get("want"), asked.get("was"), self.opener)
+        except project_settings.Moved:
+            self.kept.pop((project, "describe"), None)   # (so that the page is drawn from the file as it is)
+            raise
+        self.prompt.add(project)                         # they are waiting to see it come through (watch)
+        return done
 
     def _pictures_seen(self, project: str, number: int, head) -> dict | None:
         """The fingerprints this floor took of the pictures it gave this person of exactly this version of a change

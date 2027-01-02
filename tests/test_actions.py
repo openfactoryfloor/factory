@@ -171,7 +171,7 @@ class TheList(unittest.TestCase):
         self.assertEqual({a.address for a in actions.ACTIONS if a.kind == actions.PERSON},
                          {"/signin/start", "/signin/callback", "/signin/auto", "/api/v1/sign-in", "/api/v1/sign-in/check", "/api/v1/sign-out",
                           "/signin/agent", "/api/v1/agents", "/api/v1/agents/start", "/api/v1/agents/finish", "/api/v1/agents/limit", "/api/v1/agents/off",
-                          p + "my-requests/N/accept", p + "go-ahead", p + "release", p + "keys", "/api/v1/keys", p + "requests-most"})
+                          p + "my-requests/N/accept", p + "go-ahead", p + "release", p + "keys", "/api/v1/keys", p + "requests-most", p + "settings"})
         self.assertEqual({a.address: a.unless for a in actions.ACTIONS if a.unless}, {
             p + "merge": (actions.RISKY, actions.ASKED_FOR, actions.OUTSIDER),
             p + "unbin": (actions.RISKY, actions.ASKED_FOR, actions.OUTSIDER, actions.OTHERS_WORDS)})
@@ -220,7 +220,7 @@ class TheServersFile(unittest.TestCase):
 
     def test_what_is_behind_the_deciding_door_is_deciding_or_a_persons(self):
         behind = {("POST", one) for one in spelled(_parser.parse(app.ACT.pattern))}
-        self.assertEqual(len(behind), 8)
+        self.assertEqual(len(behind), 9)
         self.assertEqual({LISTED[one].kind for one in behind} - {actions.DECIDE, actions.PERSON}, set())
         self.assertEqual({one for one in LISTED if LISTED[one].kind == actions.DECIDE} - behind, set())
 
@@ -340,6 +340,13 @@ class NeverAPassingReview(unittest.TestCase):
         self.assertEqual(status, 200, said)
         return sent.seen
 
+    def of_the_settings(self):
+        import test_project_settings as settings
+        made, hub = settings.AtTheServer().floor()
+        status, said = app.act(made, "/api/v1/projects/example/shop/settings", {}, json.dumps({"want": {"check": FORGED}, "was": {"check": "npm test"}, "reason": FORGED}).encode())
+        self.assertEqual(status, 200, said)
+        return hub.writes
+
     def of_a_built_change(self, what, asked):
         floor, shop, wire = page.TheResultWithoutGitHub().deciding_floor()
         wrote, real_write = [], shop.write
@@ -403,6 +410,7 @@ class NeverAPassingReview(unittest.TestCase):
             p + "my-requests": lambda: self.of_a_request(),
             p + "my-requests/N/talk": lambda: self.of_a_request(("talk", {"text": FORGED}), ("talk", {"text": FORGED, "work": True})),
             p + "my-requests/N/go": lambda: self.of_a_request(("go", {})),
+            p + "settings": self.of_the_settings,
             p + "requests": lambda: self.at_the_door(),
             p + "requests/N/cancel": lambda: self.at_the_door(cancel=True),
         }

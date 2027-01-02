@@ -1237,6 +1237,7 @@ NEWER = "This change has a newer version: look again."
 NOT_SWITCHED_ON = "Requests aren't switched on for this project yet."
 OUTDATED = "This project's factory needs updating before requests can be sent."
 OUTDATED_OR_UNKNOWN = "This project's factory, or this floor, needs updating before requests can be sent."
+NOT_READ = "Whether requests can be sent could not be checked just now. Try again in a moment."
 FIRST_SAFE = "d544a89b5e0f4cf50880fe72f8a62634b2918ee1"   # v0.127.0: a pinned commit is new enough when this is in its history
 BUILDER_COMMITS = "FACTORY_BUILDER_COMMITS"             # the floor's setting: the builder commits it is told are new enough
 # (0.160.28) The same list in the floor's own table, {"commits": [...]}: it gains one with nearly every release, and a
@@ -1245,6 +1246,10 @@ COMMITS_ITEM, COMMITS_SECONDS = "settings/builder-commits", 300
 BUILDER_USES = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/\.github/workflows/builder(?:-with-pass|-with-identity)?\.yml@([0-9a-f]{40})")
 COMMIT = re.compile(r"[0-9a-f]{40}")
 CHECKOUT = pathlib.Path(__file__).resolve().parent.parent    # the floor's own copy of Open Factory Floor
+# (0.160.38) In a hosted floor's image: the commits of Open Factory Floor's main line up to the version the image holds,
+# newest first, one a line, as git told whoever built it. Each version released is one of them, so nobody has to tell
+# the floor about a new one. Nothing else makes this file: a checkout has none, and asks git.
+MAIN_LINE = pathlib.Path(__file__).resolve().parent / "main_line.txt"
 PAGE_ARCHIVED = "This project is archived on GitHub: it takes no requests."
 
 
@@ -1253,18 +1258,19 @@ class PageRefused(Exception):
 
 
 class Beside(concurrent.futures.ThreadPoolExecutor):
-    """Threads that ask GitHub side by side, each giving its connection back after each thing it does: for the next, in this listing or a later one."""
+    """Threads that ask GitHub side by side, each handing its connection on after each thing it does. Whoever asked closes them (app.my_requests)."""
 
     def __init__(self, gh, max_workers: int):
         super().__init__(max_workers=max_workers)
-        self.done = lambda: kept.give_back(gh)
+        self.way = kept.way_of(gh)
 
     def submit(self, work, *a, **k):
         def ask():
             try:
                 return work(*a, **k)
             finally:
-                self.done()
+                if self.way is not None:
+                    self.way.give_back()
         return super().submit(ask)
 
 
@@ -1405,6 +1411,20 @@ class Page(Door):
             return None
         return set(said) if all(isinstance(c, str) and COMMIT.fullmatch(c) for c in said) else set()
 
+    @staticmethod
+    def main_line(path: pathlib.Path | None = None) -> dict[str, bool]:
+        """The main line in this floor's image (MAIN_LINE): each commit, and whether it is v0.127.0 (FIRST_SAFE) or later.
+        Empty, so that nothing is taken as new enough from it, where there is no such file, where anything in it is not
+        a full commit id, or where v0.127.0 is not in it."""
+        try:
+            line = (path or MAIN_LINE).read_text(encoding="utf-8").split()
+        except (OSError, ValueError):
+            return {}
+        if FIRST_SAFE not in line or not all(COMMIT.fullmatch(c) for c in line):
+            return {}
+        last = line.index(FIRST_SAFE)
+        return {c: at <= last for at, c in enumerate(line)}
+
     def _kept_commits(self) -> list | None:
         """The list in the floor's table, read at most every COMMITS_SECONDS; None where there is no table or no list. A
         table that cannot be read just now gives what it last gave."""
@@ -1437,12 +1457,20 @@ class Page(Door):
 
     def refusal(self, text: str | None) -> str:
         """"" where the builder this workflow file calls takes requests from the page safely; otherwise the one line the
-        page says. By its pinned commits only: each must be in the set the floor is told (FACTORY_BUILDER_COMMITS);
-        without one, each must have v0.127.0 in its history in this floor's own copy. Anything not known is no."""
+        page says. By its pinned commits only: each must be on the main line this floor's image holds, at v0.127.0 or
+        later, or in the set the floor is told besides (FACTORY_BUILDER_COMMITS); with neither, each must have v0.127.0
+        in its history in this floor's own copy. Told an empty set (the operator's off switch, or a mistake), the floor
+        trusts nothing, its image's line included; so too while the table that may hold that set has never been read, which
+        is asked again at the next look. Anything not known is no."""
         pins = self.pinned(text)
         if not pins:
             return OUTDATED
-        trusted = self.trusted()
+        trusted, line = self.trusted(), self.main_line()
+        if self.store is not None and self._told is None:     # (never read: it may be the off switch, so not "told nothing")
+            return NOT_READ
+        if line and trusted != set():                     # (a commit it does not hold is newer than this floor, or no release of ours)
+            left = [p for p in pins if not line.get(p) and p not in (trusted or ())]
+            return "" if not left else OUTDATED if all(p in line for p in left) else OUTDATED_OR_UNKNOWN
         if trusted is not None:
             return "" if all(p in trusted for p in pins) else OUTDATED
         said = [self._in_own_copy(p) for p in pins]
@@ -1517,10 +1545,7 @@ class Page(Door):
         newest requests with where each stands (Door._status). Changes nothing. `cfg`: the factory file, or what reads it.
         (0.160.36) GitHub is asked side by side: first what every list needs, then what the requests found need."""
         with Beside(gh, max_workers=8) as pool:
-            try:
-                return self._listing(gh, projects, cfg, me, pool)
-            finally:
-                pool.done()                              # (this thread's too: on a server each answer has a thread of its own)
+            return self._listing(gh, projects, cfg, me, pool)
 
     def _listing(self, gh, projects, cfg, me: dict, pool) -> dict:
         workflow, writable, mine = pool.submit(self.workflow, gh), pool.submit(self.writable, gh), pool.submit(self.mine, gh, me)

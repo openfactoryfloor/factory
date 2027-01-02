@@ -84,6 +84,9 @@ ACTIONS = (
     Action(PERSON, "POST", P + "keys", "Save the project's AI key, or remove it.", why=THEIR_KEYS),
     Action(PERSON, "POST", "/api/v1/keys", "Save an organisation's AI key or the person's own, or remove it.", why=THEIR_KEYS),
 
+    # A project's own settings (project_settings.py).
+    Action(PERSON, "POST", P + "settings", "Save the project's settings as a change.", why=RISKY),
+
     # Looking.
     Action(LOOK, "GET", "/api/v1/projects", "List the projects.", agent="list_projects"),
     Action(LOOK, "GET", "/api/v1/repositories", "List the repositories the person can reach, set up or not.", agent="list_repositories"),
@@ -92,6 +95,7 @@ ACTIONS = (
     Action(LOOK, "GET", P + "describe", "How the factory is laid out.", agent="describe"),
     Action(LOOK, "GET", P + "state", "Where every change stands now.", agent="state"),
     Action(LOOK, "GET", P + "version", "Has anything changed since the last look?", agent="version"),
+    Action(LOOK, "GET", P + "settings", "The settings a person may change, and what an open change would make them.", agent="settings"),
     Action(LOOK, "GET", P + "history", "What happened, in order.", agent="history"),
     Action(LOOK, "GET", P + "access", "What the person may do here.", agent="access"),
     Action(LOOK, "GET", P + "cost", "What the factory cost.", agent="cost"),

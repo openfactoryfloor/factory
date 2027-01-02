@@ -52,14 +52,14 @@ class NotKnown(Refused):
     """It was sent, and whether GitHub did it is not known. The message is safe to show."""
 
 
-def send(gh, path: str, body: dict | None, opener=urllib.request.urlopen, method: str = "POST") -> None:
-    """One request to GitHub that changes something, with the person's access. Once: whatever happens, it is not sent again."""
+def send(gh, path: str, body: dict | None, opener=urllib.request.urlopen, method: str = "POST") -> bytes:
+    """One request to GitHub that changes something, with the person's access. Once: whatever happens, it is not sent again. Returns what GitHub answered."""
     req = urllib.request.Request(review_gate.repo_url(gh.repo, path), method=method, data=json.dumps(body).encode() if body is not None else None,
                                  headers={"Authorization": f"Bearer {gh.token}", "Accept": "application/vnd.github+json",
                                           "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "factory", "Content-Type": "application/json"})
     try:
         with opener(req, timeout=60) as resp:
-            resp.read()
+            return resp.read()
     except urllib.error.HTTPError as e:
         e.close()                                        # its code is all that is read: nothing is left open
         if e.code >= 500:

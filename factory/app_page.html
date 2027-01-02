@@ -372,6 +372,9 @@ const THEMES = [{"name": "classic", "label": "Classic", "drawing": "factory"}, {
   /* What is set, told and not offered: a tick beside the one in force, and nothing that looks as if it could be pressed. */
   .s-opt { display: flex; gap: 10px; align-items: flex-start; padding: 6px 0; } .s-opt:not(.on) { color: var(--soft); } .s-opt.on .ico { color: var(--go-ink); }
   .s-opt .ico { flex: none; width: 16px; margin-top: 4px; }
+  button.s-opt { width: calc(100% + 18px); box-sizing: border-box; font: inherit; text-align: left; background: none; border: 1px solid transparent; border-radius: 8px; padding: 6px 8px; margin: 0 -9px; cursor: pointer; } button.s-opt:hover { background: var(--floor); } button.s-opt.on { color: var(--ink); } button.s-opt.picked { border-color: var(--accent); color: var(--ink); } button.s-opt .what > * { display: block; }
+  .s-save { padding: 8px 0 10px; } .s-save p { margin: 0 0 8px; } .s-save .acts, .s-set { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; } .s-set .s-save, .s-set .s-waits { flex-basis: 100%; } .s-waits { margin: 6px 0 0; }
+  .s-set :is(input, select) { box-sizing: border-box; font: 14px var(--sans); color: var(--ink); background: var(--floor); border: 1px solid var(--rule); border-radius: 6px; padding: 6px 8px; } .s-set input { width: min(460px, 100%); }
   #floorhead, #waiting { margin: 0 22px; max-width: 1040px; } #floorhead { margin-top: 14px; } #waiting { margin-top: 12px; margin-bottom: 8px; } #floorhead:empty, #waiting:empty { display: none; }
   /* On a phone what waits for you is above the drawing, and a table's row is a block: where it stands and its button are in sight, never off the side. */
   @media (max-width: 760px) {
@@ -4704,6 +4707,96 @@ function myKeyCard() {
   api("keys").then(draw, e => { body.replaceChildren(); said.textContent = String(e.message || e); });
   return add(box, body, said, el("p", "note", "Used where a project and its organisation have none."));
 }
+/* ── a project's settings, changed here ─── */
+// The server's word for what can be changed and what an open change would make it (project_settings.py), asked when the
+// section is opened. `settingPick`: what this person has begun to change and not saved, kept over a new reading.
+let settings = null, settingPick = null, settingSaved = null;
+async function askSettings() {
+  const p = project;
+  if (!p) return;
+  const mine = settings = {...(settings && settings.of === p ? settings : {}), of: p, asking: true};
+  let got;
+  try { got = await api("projects/" + p + "/settings"); } catch (e) { got = {why: String(e.message || e)}; }
+  if (settings !== mine) return;
+  settings = {...got, of: p};
+  if (p === project && section === "settings" && !typingHere()) drawSection();
+}
+const settingsNow = () => {
+  const s = settings && settings.of === project ? settings : null;
+  if (s && s.change && !s.asking && !s.landed && ((state && state.accepted) || []).some(c => c.number === s.change.number)) { s.landed = true; askSettings(); }      // merged since: asked once more
+  return s;
+};
+const settingValue = what => { const s = settingsNow(), b = shape.builder || {}; return s && s.values ? s.values[what] : what === "merge_by_itself" ? shape.merge_by_itself : what === "at_once" ? b.at_once : b.check && b.check.run; };
+const settingOpen = what => { const s = settingsNow(), v = s && s.values ? s.values[what] : null; return !!(s && s.may && mayDecide() && v != null && !/[\r\n]/.test(String(v))); };
+const settingSays = (what, v) => what === "merge_by_itself" ? MERGE_SAID[v][0] : String(v);
+function settingWaits(what) {
+  const s = settingsNow(), v = s && s.change && s.change.values ? s.change.values[what] : null;
+  return v == null ? null : add(el("p", "s-waits"), el("span", "pill wait", "Changing to “" + short(settingSays(what, v), 80) + "”: waiting to merge"));
+}
+// The line of a value being changed: what it will mean, Save and Cancel.
+function settingSave(what, words, value) {
+  const said = el("p", "warn"), sure = smallButton("Save", true, async () => {
+    sure.disabled = true; said.hidden = true;
+    const p = project, was = settingValue(what);
+    try {
+      const done = await send("projects/" + p + "/settings", {want: {[what]: value()}, was: {[what]: was}});
+      if (p !== project) return;
+      settingPick = null; settingSaved = {...done, of: p};
+      settings = {...settings, change: done.change ? {number: done.change, values: done.values} : null};
+      if (done.change) watchFor("the settings change", st => (st.open || []).some(c => c.number === done.change));
+      drawSection();
+    } catch (e) {
+      said.textContent = String(e.message || e); said.hidden = false; sure.disabled = false;
+      if (p === project) api("projects/" + p + "/settings").then(r => { if (p === project) settings = {...r, of: p}; }, () => {});
+    }
+  });
+  said.hidden = true; said.setAttribute("role", "status");
+  return add(el("div", "s-save"), words ? el("p", null, words) : null, add(el("div", "acts"), sure, smallButton("Cancel", false, () => { settingPick = null; drawSection(); })), said);
+}
+const pickSetting = (what, value) => { settingPick = {of: project, what, value}; settingSaved = null; drawSection(); };
+const settingPicked = what => settingPick && settingPick.of === project && settingPick.what === what && settingOpen(what) ? settingPick : null;
+function mergeWords(v) {
+  const s = settingsNow();
+  if (v === "nothing") return "From then on, a person merges every change.";
+  return (v === "ordinary" ? "From then on, ordinary changes merge with nobody pressing Merge. Risky ones wait for a person." : "From then on, every change merges with nobody pressing Merge, once its review and tests pass.")
+    + (s.skips && s.skips.length ? " Changes to only " + short(s.skips.join(", "), 120) + " get no review, so those merge with nobody having looked." : "")
+    + (s.merger === false ? " This project has no merger yet: until it has one, a person still merges." : "");
+}
+function mergeCard() {
+  const box = card("What may merge by itself"), now = settingValue("merge_by_itself"), can = settingOpen("merge_by_itself"), picked = settingPicked("merge_by_itself"), waits = settingWaits("merge_by_itself");
+  for (const [id, [title, words]] of Object.entries(MERGE_SAID)) {
+    const on = now === id, row = el(can ? "button" : "div", "s-opt" + (on ? " on" : "") + (picked && picked.value === id ? " picked" : ""));
+    if (can) { row.type = "button"; row.setAttribute("aria-pressed", String(picked ? picked.value === id : on)); row.addEventListener("click", () => { if (on && !waits) { settingPick = null; drawSection(); } else pickSetting("merge_by_itself", id); }); }
+    box.append(add(row, on ? icon("check", "This project") : el("span", "ico"), add(el(can ? "span" : "div", "what"), el("b", null, title), el(can ? "span" : "div", "note", words))));
+    if (picked && picked.value === id) box.append(settingSave("merge_by_itself", on ? "Takes back the change that is waiting." : mergeWords(id), () => id));
+  }
+  return add(box, waits);
+}
+// One value of the builder's: as it is with "Change", or the field to change it in.
+function settingCell(what, name, code) {
+  const now = settingValue(what), cell = el("div", "s-set"), picked = settingPicked(what);
+  if (now == null) return null;
+  const change = () => { const b = smallButton("Change", false, () => pickSetting(what, now)); b.setAttribute("aria-label", "Change: " + name); return b; };
+  if (!picked) return add(cell, el(code ? "code" : "span", null, String(now)), settingOpen(what) ? change() : null, settingWaits(what));
+  const field = el(code ? "input" : "select");
+  if (code) { field.type = "text"; field.maxLength = 1000; field.spellcheck = false; field.autocomplete = "off"; }
+  else for (let n = 1; n <= 10; n++) field.append(new Option(String(n), String(n)));
+  field.value = String(picked.value); field.setAttribute("aria-label", name);
+  const keep = () => { picked.value = code ? field.value : Number(field.value); };
+  field.addEventListener("input", keep); field.addEventListener("change", keep);
+  return add(cell, field, settingSave(what, code ? "The builder runs this on its own work before it offers a change." : "How many changes the builder may have going at a time.", () => picked.value));
+}
+// What became of the save just made, over the cards, with its change a press away on the floor.
+function settingsSaid() {
+  const d = settingSaved && settingSaved.of === project ? settingSaved : null, s = settingsNow();
+  if (!d) return s && s.why && mayDecide() ? el("p", "warn", "Could not see what can be changed here: " + s.why)
+    : s && s.change && !s.change.values ? add(card(null), el("p", "note", "A settings change is already open, with other edits on it."), settingsSee(s.change.number)) : null;
+  if (!d.change) return el("p", "note", "Taken back. The settings change is closed, and nothing changes.");
+  return add(card(null), el("p", null, "Saved as a change. It takes effect when it is merged. " + (d.by_itself ? "It merges by itself once its review and tests pass." : "It waits for a person to merge it.")), settingsSee(d.change));
+}
+function settingsSee(number) {
+  return smallButton("See the change", false, () => { const c = ((state && state.open) || []).find(x => x.number === number); if (c) openChange(c); else goSection("changes"); });
+}
 /* ── a person's own settings ─── */
 // (0.160.45, the owner's word) At #/settings: their AI key, their agents, and Appearance (the page's own, under the panel).
 // Drawn once and then left alone, so that no new reading takes a key being pasted, or an agent's key, away unread.
@@ -4898,25 +4991,24 @@ function allowanceWords() {
   return g && g.last_reading ? "Used " + plural(g.last_reading.paid, "request") + " at " + readingAt(state.as_of) + (left ? "; " + left + "." : ".") : "";
 }
 function sectionSettings() {
-  const head = sectionHead("Project settings"), file = FLOOR.test(project) ? el("a", "s-go", "Change in factory.yml") : null;
-  if (file) { file.href = "https://github.com/" + project + "/blob/HEAD/factory.yml"; file.target = "_blank"; file.rel = "noopener noreferrer"; head.append(file); }      // these are read from the file, and changed there
+  const head = sectionHead("Project settings");
   // (0.160.25) Put on this floor by hand, so not the account service's yet: "Add factory"'s own press takes it over and comes back here.
   const go = access && access.by_hand === true && access.standing === "admin" && !access.archived ? setUpLink(project) : null;
   if (go) { const a = add(el("a", "s-go"), icon("check"), el("span", null, "Finish setup")); a.href = go; a.rel = "noopener"; head.append(a); }
   put(head);
   if (go) put(el("p", "note", "Adds this project to your factory's list and switches on its merger."));
   if (!shape) return;
-  const merging = card("What may merge by itself");
-  for (const [id, [title, words]] of Object.entries(MERGE_SAID)) merging.append(add(el("div", "s-opt" + (shape.merge_by_itself === id ? " on" : "")), shape.merge_by_itself === id ? icon("check", "This project") : el("span", "ico"), add(el("div"), el("b", null, title), el("div", "note", words))));
-  put(merging);
+  const told = settingsSaid();
+  if (told) put(told);
+  put(mergeCard());
   if (keysHere()) put(projectKeysCard());
   const b = shape.builder, builder = card("The builder"), set = rows => rows.filter(r => r[1]);      // what is not set is left out
-  if (shape.hoppers_error) builder.append(el("p", "warn", "The hoppers in factory.yml cannot be used: " + short(shape.hoppers_error, 150)));
+  if (shape.hoppers_error) builder.append(el("p", "warn", "The hoppers cannot be used: " + short(shape.hoppers_error, 150)));
   if (!b) builder.append(el("p", "note", "No builder."));
   else builder.append(tableOf(["", ""], set([
-    [el("b", null, "Changes at once"), String(b.at_once)],
+    [el("b", null, "Changes at once"), settingCell("at_once", "Changes at once")],
     [el("b", null, "Go-ahead label"), b.go ? "“" + b.go + "”" : null],
-    [el("b", null, "Its own check"), b.check ? el("code", null, b.check.run) : null],
+    [el("b", null, "Its own check"), settingCell("check", "Its own check", true)],
     [el("b", null, "Pictures of"), b.show ? b.show.pages.join(", ") : null],
     [el("b", null, "May never change"), (b.keep_off || []).join(", ")],
     [el("b", null, "May only change"), (b.only || []).join(", ")]])));
@@ -5097,6 +5189,7 @@ function showSection(s) {
   drawProjectPicker();      // (v0.142.1) both pickers say where you are, and the phone's top bar: another organisation chosen, or come back to by an address
   closeAll(); drawSection();
   if (section === "people") askRole();
+  if (section === "settings" && document.body.classList.contains("ready")) askSettings();
   if (keysHere()) { keyBanner(); askKeys(); }
   if (section !== "me" || was !== "me") window.scrollTo(0, 0);
 }

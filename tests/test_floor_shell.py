@@ -7,7 +7,8 @@ What it promises:
   Requests is today's request window (showAsk) in two columns; Changes opens each change's window (openChange), where
   the deciding buttons and their checks live; Releases opens the gate's window (openGate) to release; Numbers and cost
   asks for the cost report (showCost) only when it is opened;
-- Project settings is read only: nothing in it writes, and it is made from the factory file's shape as text;
+- Project settings shows the factory file's shape as text. What a person who may write can change there is saved as a
+  change that waits like any other (tests/test_project_settings.py); to anybody else there is nothing to press;
 - no section asks GitHub anything new: the sections block calls no api(), no send() and no fetch();
 - on a phone the menu folds behind a Menu button;
 - run under Node where there is one: every section renders, the menu counts what waits, an unknown section falls back
@@ -253,7 +254,11 @@ const S = (tag, attrs) => { const n = new Node(tag); n.attrs = {...attrs}; retur
 function showAsk() { asked.push("my-requests"); const d = drawer("Request a change", []); d.append(el("div", "ask-top"), el("div", "act"), el("div", "talk"), el("div", "list", "Your requests")); return d; }
 function showCost() { asked.push("cost"); return drawer("What this factory cost to run", []); }
 function lineNow(id) { return "nothing held on " + id; }
-const opened = [];
+const opened = [], sent = [], watched = [], mayDecide = () => !!(access && access.may && access.may.includes("decide"));
+const api = async path => { asked.push(path); if (!given.settings) throw new Error("made up: not asked here"); return given.settings; };
+const send = async (path, body) => { sent.push([path, body]); if (given.refused) throw new Error(given.refused); return given.done; };
+const watchFor = what => watched.push(what), notice = () => {};
+class Option extends Node { constructor(t, v) { super("option"); this.textContent = t; this.value = v; } }
 function openChange(c) { opened.push(["change", c.number]); }
 function openGate(line, st) { opened.push(["gate", line.id]); }
 const short = (s, n) => String(s).slice(0, n);
@@ -266,6 +271,7 @@ def run_node(driver, **given):
         + PAGE[PAGE.index("const orgNow = "):PAGE.index("function waitingOf(")] + function("waitingOf") \
         + PAGE[PAGE.index("const waitingTotal = "):PAGE.index("\n", PAGE.index("const waitingTotal = "))] + "\n"
     shared += PAGE[PAGE.index("const canWrite = "):PAGE.index("\n", PAGE.index("const canWrite = "))] + "\n"
+    shared += PAGE[PAGE.index("/* ── a project's settings, changed here"):PAGE.index("/* ── a person's own settings ─")]
     pickers = function("picker") + "function closePickers() {}\n" + function("drawProjectPicker")
     start = PAGE.index('window.addEventListener("popstate"')
     pickers += PAGE[start:PAGE.index("});", start) + 3] + "\n"                 # the page's own back and forward
@@ -437,7 +443,8 @@ console.log(JSON.stringify({on, ticks, links, text: els.panel.text(), buttons: e
         self.assertEqual(len(out["on"]), 1)
         self.assertIn("Ordinary changes", out["on"][0])
         self.assertEqual(out["ticks"], ["This project"])                                     # one tick, beside the one in force
-        self.assertEqual(out["links"], [["Change in factory.yml", "https://github.com/example/shop/blob/HEAD/factory.yml", "_blank"]])
+        self.assertEqual(out["links"], [])                                                   # nobody is sent to GitHub to change one
+        self.assertNotIn("factory.yml", out["text"])
         self.assertNotIn("May only change", out["text"])                                     # what is not set is left out
         for said in ("npm test", "/, /checkout", "api/billing/**", "payments (moves money)", "web: releases by itself unless held"):
             self.assertIn(said, out["text"])

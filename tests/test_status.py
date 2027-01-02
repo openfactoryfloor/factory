@@ -207,6 +207,14 @@ class Stands(unittest.TestCase):
         for statuses, where in cases:
             self.assertEqual(self.one(statuses)[0]["stands"], where, statuses)
 
+    def test_the_change_that_switches_requests_on_is_known_by_this_repositorys_own_branch_and_its_title(self):
+        branch, title = status.SWITCHES_ON
+        ours = {"ref": branch, "sha": A, "repo": {"full_name": "Example/Shop"}}
+        self.assertIs(self.one([], title=title, head=ours)[0].get("switches_on"), True)
+        for kw in ({"title": title, "head": {**ours, "repo": {"full_name": "someone/shop"}}}, {"title": title, "head": {**ours, "repo": None}},
+                   {"title": title, "head": {**ours, "ref": branch + "-2"}}, {"title": "Let changes merge by themselves", "head": ours}):
+            self.assertNotIn("switches_on", self.one([], **kw)[0], kw)
+
     def test_skipped_is_what_the_review_station_last_said_of_the_version(self):
         skipped = gate_status("2026-01-15T12:10:00Z", "success", "No code changed: no independent review needed")
         self.assertTrue(self.one([skipped])[0]["review_skipped"])

@@ -207,6 +207,16 @@ def as_open(pr: dict, own: list[dict], repo: str) -> dict:
             "stands": stands, "since": (event or {}).get("time") or pr.get("created_at")}
 
 
+# What the account service names the change that "Switch on requests" opens: its branch here, which its other settings changes use too, and its title.
+SWITCHES_ON = ("open-factory-floor/merge-setting", "Build requests sent from the factory floor")
+
+
+def switches_on(pr: dict, repo: str) -> bool:
+    """Is this the change that switches requests on? From this repository's own branch, never a fork's."""
+    head = pr.get("head") or {}
+    return (head.get("ref"), pr.get("title")) == SWITCHES_ON and str((head.get("repo") or {}).get("full_name") or "").lower() == repo.lower()
+
+
 def review_skipped(pr: dict, own: list[dict]) -> bool:
     """Did the review station itself last say of this version that it needs no review? A status set by hand in
     other words than the gate's (events.py marks it `unrecognised_status`) is not the station's saying anything:
@@ -427,6 +437,7 @@ def _gather(beside, gh, cfg, days, now, context, keep_events, remembered, progre
                 # Let through with no person as the factory's own lessons edit (lessons.merge_when_clean): the gate
                 # said so on its last version.
                 **({"lessons_alone": True} if lessons_alone(own, head) else {}),
+                **({"switches_on": True} if switches_on(pr, gh.repo) else {}),      # (the Requests page says where it stands)
                 # The tests of the version that is there now: "passed", "failed" (with the checks' names, which are
                 # the factory file's own), or None when there is no result yet or no checks station.
                 "tests": ("failed" if on_head[-1]["outcome"] == "failed" else "passed") if on_head else None,

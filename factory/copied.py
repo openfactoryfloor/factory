@@ -424,7 +424,7 @@ PARTS = ("repository", "as_of", "days", "rules", "note", "open", "accepted", "cl
 READINGS = 2                     # the form of the reader's items. (1, of 0.160.20 alone, had `of` the other way about)
 OPENED = 2                       # seconds an opened reading is used again in a floor's memory: an open page asks that often
 OF_A_CHANGE = ("number", "title", "url", "draft", "labels", "opened", "updated", "head", "author", "events", "review_skipped", "sent_back", "item", "requester", "commit_authors", "builder_pushed",
-               "lessons_alone", "tests", "tests_failed", "test_failures", "versions", "last", "stands", "since", "waited", "by", "in_short", "passed_alone", "clashes", "merges_by_itself",
+               "lessons_alone", "switches_on", "tests", "tests_failed", "test_failures", "versions", "last", "stands", "since", "waited", "by", "in_short", "passed_alone", "clashes", "merges_by_itself",
                "ended", "took", "minutes")
 
 

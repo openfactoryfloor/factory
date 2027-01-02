@@ -254,6 +254,12 @@ class History:
                 pass
         return (now - max(read)).total_seconds() if read else None
 
+    def unsure_of_bin(self, number: int) -> bool:
+        """Was GitHub's answer lost when change `number` was last sent to the bin from the app?"""
+        with self.lock:
+            asked = [s for s in self.steps.values() if s.get("step") == "asked_bin" and s.get("change") == number]
+        return bool(asked and max(asked, key=lambda s: str(s.get("when"))).get("unsure"))
+
     def answer(self, report: dict) -> dict:
         """The history as the API gives it: every kept step, oldest first."""
         with self.lock:

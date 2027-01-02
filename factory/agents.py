@@ -938,8 +938,16 @@ class Agents:
     # WHAT IT IS ANSWERED.
 
     def _set_up(self, project: str) -> str:
-        account = self.offers.get("set_up")
-        return f"{account}?repository={urllib.parse.quote(project, safe='')}" if account and not re.search(r"[?#]", account) else self.guide
+        """Where a person adds a factory to this repository: the floor's own page for it, with its one button; the guide
+        where this floor cannot add one. Never the account service's address: the floor's button is the way to it."""
+        return f"{self.address}/#{project}/setup" if self.offers.get("set_up") else self.guide
+
+    def _to_add(self, body: dict) -> dict:
+        """A list, saying where the person adds a factory, in place of the addresses the page makes its buttons from."""
+        if not self.offers.get("set_up"):
+            return body
+        return {**{k: v for k, v in body.items() if k not in ("set_up", "connect", "guide")},
+                "to_add_a_factory": f"Your person opens {self.address}/#OWNER (the organisation's name, or their own) and presses Add factory beside the repository."}
 
     def _held_to(self, agent: Agent, name: str, body: dict) -> dict:
         """What of a list this agent is held to seeing."""
@@ -985,6 +993,8 @@ class Agents:
             code, body = 429, {"error": str(share.shut[1])}
         if code == 200:
             body = only_looks(action.agent, self._held_to(agent, action.agent, body), action.agent == "my_requests" and agent.sends and self.asking())
+            if action.agent in ("list_projects", "list_repositories"):
+                body = self._to_add(body)
         elif project and (code == 404 or body.get("not_set_up")):
             link = self._set_up(project)
             body = {**body, **({"link": link} if link else {})}
@@ -1445,9 +1455,10 @@ ASK_TOOLS = {one["name"]: one for one in (
           title={"type": "string", "description": "One line, 200 characters at most."}, body={"type": "string", "description": "What it should do, whole and finished: the builder asks no questions."}),
     _asks("talk", "Add words to one of your person's own requests, for the builder to read before its next version. Written on GitHub, as the request is. read_talk shows what has been said.",
           request={"type": "integer", "minimum": 1, "description": "The request's number."}, text={"type": "string", "description": "What to say, 4,000 characters at most."}))}
+TO_ADD = "To add a factory to a repository, use list_repositories: its answer says where your person does it. "
 ASKS_TOO = ("What a person's software factory is doing now, and a way to ask it for work. Start with list_projects, then state. To have something changed, agree the words with your person, then use ask; follow it with "
-            "my_requests and read_talk (work: 1). You cannot merge, release, send back or cancel: your person does. " + THEIRS)
-INSTRUCTIONS = ("What a person's software factory is doing now. It only looks. Start with list_projects, then state. " + THEIRS)
+            "my_requests and read_talk (work: 1). You cannot merge, release, send back or cancel: your person does. " + TO_ADD + THEIRS)
+INSTRUCTIONS = ("What a person's software factory is doing now. It only looks. Start with list_projects, then state. " + TO_ADD + THEIRS)
 
 
 def _given(tool: dict, given) -> bool:

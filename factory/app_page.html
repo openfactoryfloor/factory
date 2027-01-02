@@ -1310,6 +1310,8 @@ function showPictures(d, c, shot) {
   ask();
 }
 function openChange(c) {
+  const inBin = c.in_bin && state.hoppers.bin.items.find(i => i.change && i.number === c.number);      // (0.160.43) rejected: its window is the bin's
+  if (inBin) return openStuck(inBin);
   const shot = {head: null, none: false, told: null}, tell = () => { shot.told = shot.head; return shot.head ? NOTE_TOLD : null; };
   const note = () => shot.told ? {pictures: shot.told} : shot.none ? {pictures: "none"} : {}, noted = back => back && back.pictures_noted === false ? NOT_NOTED : "";
   // A change that has passed everything and waits for a person can be merged from here, when deciding is allowed.
@@ -1338,7 +1340,7 @@ function openChange(c) {
       confirm: ["Change #" + c.number + (c.title ? " “" + short(c.title, 80) + "”" : "") + " is rejected: it gets the label “" + shape.bin.label + "” on GitHub, as " + asWho() + ", and your reason is posted on it.",
         "It waits in the bin until a person takes it out. It is not closed."],
       run: async why => { const said = await send("projects/" + project + "/bin", {change: c.number, reason: why});
-        watchFor("#" + c.number + " landing in the bin", st => ((st.hoppers && st.hoppers.bin && st.hoppers.bin.items) || []).some(i => i.change && i.number === c.number) || !(st.open || []).some(x => x.number === c.number));
+        showBinned(c, said.note);      // (nothing to watch for: GitHub has the label)
         return said.note || "In the bin."; }}] : [])], "change|" + c.number);
   if (d && atMerge && c.item && c.head && shape.builder && shape.builder.show) showPictures(d, c, shot);
 }
@@ -1363,10 +1365,10 @@ function outOfBin(i) {
       watchFor("#" + i.number + " leaving the bin", st => !((st.hoppers && st.hoppers.bin && st.hoppers.bin.items) || []).some(x => x.number === i.number));
       return "Out of the bin."; }};
 }
-function openStuck(i) {
+function openStuck(i, note) {
   // A change the line could not carry further: it is in the bin, and it is still the change it was at the front door.
   const c = state && (state.open || []).find(x => x.number === i.number);
-  drawer(i.title || "Change #" + i.number, [["Change", "#" + i.number + (c && c.draft ? " (a draft)" : "")], ["Where it is", i.kind === "by_hand" ? "In the bin: a person rejected it" : "In the bin: it could not go further"], ["Why it is here", i.why], ["For", i.waited],
+  drawer(i.title || "Change #" + i.number, [["Change", "#" + i.number + (c && c.draft ? " (a draft)" : "")], ["Where it is", i.kind === "by_hand" ? "In the bin: a person rejected it" : "In the bin: it could not go further"], ["Your reason", note], ["Why it is here", i.why], ["For", i.waited],
     ["Where it stood at the front door", c && c.stands ? standLabel(c.stands) : null], ["Tests", c && c.tests === "failed" ? "Failed: " + (c.tests_failed || []).join(", ") : c && c.tests === "passed" ? "Passed" : null],
     ["Sent back", c && c.sent_back ? plural(c.sent_back, "time") : null], ["The review says", c && c.in_short, true], ["Author", c && c.author ? "@" + c.author : null]], i.url, null, outOfBin(i), "change|" + i.number);
 }
@@ -1375,6 +1377,15 @@ function showReleasing(id, back) {
   if (!state || !back) return;
   const fresh = {...state, lines: (state.lines || []).map(l => l.line !== id ? l : {...l, now: {what: "releasing", when: back.when, ago: "a moment", carries: back.carries || [], why: null, url: null}})};
   if (playing || at != null) state = fresh; else takeUp(fresh, past);
+}
+// (0.160.43) Just rejected: in the bin at once, everywhere, and its window is the bin's.
+function showBinned(c, note) {
+  if (!state) return;
+  const found = state.hoppers || {}, bin = found.bin || {}, item = {number: c.number, title: c.title, url: c.url, kind: "by_hand", why: "given the bin's label", waited: "a moment", change: true};
+  const fresh = {...state, open: (state.open || []).map(x => x.number !== c.number ? x : {...x, in_bin: true}),
+    hoppers: {...found, bin: {...bin, items: [...(bin.items || []).filter(i => i.number !== c.number), item]}}};
+  if (playing || at != null) state = fresh; else takeUp(fresh, past);
+  openStuck(item, note);
 }
 // (0.160.27) Just merged: shown as going at once, until GitHub's next reading has it among the accepted.
 function showMerging(number) {
@@ -3570,10 +3581,11 @@ function picker(host, name, items, current, pick, none, more) {
     else if (e.key === "Tab") close(false);
   });
   list.addEventListener("click", e => e.stopPropagation());
-  host.replaceChildren(button, list);
+  const had = host.contains(document.activeElement); host.replaceChildren(button, list); if (had) button.focus({preventScroll: true});      // (drawn again by a reading: the keyboard stays where it was)
   host.close = () => close(false);
   return host;
 }
+const pickerOpen = () => !!document.querySelector(".pick-list:not([hidden])");
 function closePickers() { for (const p of document.querySelectorAll(".picker")) if (p.close) p.close(); closeAccount(false); }
 // The account's small menu, at the foot of the menu: Settings, and Sign out.
 for (const on of ["pointerenter", "focus"]) document.getElementById("acct").addEventListener(on, e => {      // who, and "Read only" or the like: the rail of icons shows the initials alone
@@ -3957,16 +3969,18 @@ function sayFar(p) {
   for (const e of document.querySelectorAll(".far")) e.textContent = fresh ? " · " + text : "";
   if (fresh) farTimer = setTimeout(() => sayFar(null), left);      // no newer word by then: it is taken away, not left standing
 }
+// (0.160.43) The menu's numbers, "Waiting for you" and the section in front too, as when the page is read by hand: they kept what they said.
+const drawnAgain = () => { if (document.body.classList.contains("ready")) freshSection(); };
 function takeUp(fresh, again, words, stopTone) {
   // A newer reading has come while the person is looking at "now". The building is drawn for it (its counts, and
   // what each thing opens, are the reading's own), every crate that is in both is set down where it stood, and
   // each then rides to where the new reading has it, as crates do between steps of the history. Nothing jumps,
   // and the floor stays where it is on the screen whatever the words above it do. (Not when the lines that are
   // folded have changed, or the person has asked for less motion: then it is set down as it now is.)
-  if (drawingIs("transit")) { running++; state = fresh; past = again; build(); if (words !== undefined) notice(words, stopTone); stamp(); writeLog(); return snap(true); }
+  if (drawingIs("transit")) { running++; state = fresh; past = again; build(); if (words !== undefined) notice(words, stopTone); stamp(); writeLog(); drawnAgain(); return snap(true); }
   const stood = new Map(where), folds = foldsBuilt, box = svg ? svg.getAttribute("viewBox") : null;
   running++;
-  keeping(() => svg ? partY("main") : 0, () => { state = fresh; past = again; build(); if (words !== undefined) notice(words, stopTone); stamp(); writeLog(); });
+  keeping(() => svg ? partY("main") : 0, () => { state = fresh; past = again; build(); if (words !== undefined) notice(words, stopTone); stamp(); writeLog(); drawnAgain(); });
   const same = !reduced && box != null && foldsBuilt === folds && svg.getAttribute("viewBox") === box;
   if (same) for (const c of liveLayout()) { const was = stood.get(c.id); if (was) { setAt(crateFor(c), was.x, was.y); where.set(c.id, was); } }
   snap(same);
@@ -4162,13 +4176,13 @@ async function watchOn() {
   if (document.hidden) { const mine = newer, away = await front(); if (!watching || reading || newer !== mine) return; watching.until += away; }      // not asked while the tab is not in front
   try {
     let fresh = await api("projects/" + project + "/state?watch=1");
-    for (let i = 0; fresh.reading && i < 30 && watching; i++) { await sleep(6000); const away = await front(); if (!watching) return; watching.until += away; fresh = await api("projects/" + project + "/state"); }
+    for (let i = 0; fresh.reading && i < 30 && watching && !watching.shows(fresh); i++) { await sleep(6000); const away = await front(); if (!watching) return; watching.until += away; fresh = await api("projects/" + project + "/state"); }
     if (!watching || reading) return;
     const again = await api("projects/" + project + "/history");
     if (!playing && at == null) { waitingFloor = null; takeUp(fresh, again); }
     else waitingFloor = {state: fresh, past: again};         // not swapped under them: kept for "Back to now"
     const done = watching.shows(fresh);      // true, or the words for how it ended
-    if (done) { notice(typeof done === "string" ? done : watching.what.charAt(0).toUpperCase() + watching.what.slice(1) + " has come through."); watching = null; return; }
+    if (done) { notice(typeof done === "string" ? done : watching.what.charAt(0).toUpperCase() + watching.what.slice(1) + " has come through."); watching = null; if (fresh.reading) { tries = 0; lookBegan = Date.now(); newer = setTimeout(lookForNewer, waitFor(0)); } return; }
     if (Date.now() > watching.until) { notice("Stopped watching for " + watching.what + ": not seen yet. Press “Refresh” later."); watching = null; return; }
     notice("Watching GitHub for " + watching.what + " to come through…");
     newer = setTimeout(watchOn, 30000);
@@ -4721,6 +4735,7 @@ const tested = () => ((shape && shape.front_door) || []).some(st => st.kind === 
 // Where an open change stands, as a coloured pill, and the one action that fits. Each action opens today's window.
 const yourReview = c => canWrite() && c.author !== access.login;      // nobody reviews their own
 function changeStands(c) {
+  if (c.in_bin) return ["idle", "In the bin", "See"];
   if (c.merging) return ["go", "Merging now", "See"];
   if (c.draft) return ["idle", "A draft", "See"];
   if (c.clashes) return ["stop", "Doesn't fit: bring it up to date", "See"];
@@ -5028,12 +5043,14 @@ function listSections() {
   // (v0.140.0) the organisation's own entries under its name, then the project's sections under the project's name,
   // when the project shown is one of that organisation's; (0.144.0) for a repository with no factory, "Set up the factory" alone
   const shown = bare ? SECTIONS.filter(s => inMenu(s.id) || s.id === "setup") : SECTIONS.filter(s => inMenu(s.id) || (!orgWide(s.id) && s.id !== "setup" && projectChosen()));
+  const on = document.activeElement, had = on && list.contains(on) ? on.title : ""; let keep = null;      // (drawn again by a reading: the keyboard stays where it was)
   const heading = words => { const h = el("li", "group", words); h.setAttribute("role", "presentation"); return h; };
-  list.replaceChildren(...shown.flatMap(s => { const a = el("a", null, s.id === "setup" && !everything().some(x => x.id === bare && x.factory === "none") ? "Not checked" : s.label), n = count(s.id); a.href = address(s.id); a.title = s.label; const pic = icon(s.id); pic.setAttribute("class", "ico nav"); a.append(pic); if (s.id === section) a.setAttribute("aria-current", "page");
+  list.replaceChildren(...shown.flatMap(s => { const a = el("a", null, s.id === "setup" && !everything().some(x => x.id === bare && x.factory === "none") ? "Not checked" : s.label), n = count(s.id); a.href = address(s.id); a.title = s.label; if (had && had === s.label) keep = a; const pic = icon(s.id); pic.setAttribute("class", "ico nav"); a.append(pic); if (s.id === section) a.setAttribute("aria-current", "page");
     if (n) { const b = el("span", "n", String(n)); b.setAttribute("aria-label", plural(n, "thing", "things") + " waiting"); a.append(b); }
     if (keysHere() && (s.id === "settings" ? projectKeys && projectKeys.of === project && projectKeys.stopped : s.id === "home" && orgKeysOf === o && orgKeys && orgKeys.key && orgKeys.key.stopped)) a.append(icon("warn", "An AI key has stopped working"));
     a.addEventListener("click", e => { e.preventDefault(); goSection(s.id); }); const li = add(el("li"), a);
     return s.id === "home" ? [heading(o), li] : s.id === "floor" || s.id === "setup" ? [heading((bare || project).split("/")[1]), li] : [li]; }));
+  if (keep) keep.focus({preventScroll: true});
 }
 let shownAt = null;              // the address last given to a section (another organisation's home is another address)
 let listing = false;                                        // (0.160.30) is the list of projects still to come, behind a project opened at once?
@@ -5066,7 +5083,7 @@ function showSection(s) {
 // A new reading: the menu's numbers and the section in front, drawn again from it, leaving any window open over it.
 // Requests and Numbers and cost keep what they show (a request being written, the cost being asked) and are not asked again.
 function freshSection() {
-  drawProjectPicker();
+  if (typeof pickerOpen !== "function" || !pickerOpen()) drawProjectPicker();      // (a list being chosen from is left open)
   if (section === "me") { listSections(); return; }
   if (drawnSection !== project + "/" + section) return showSection(section);
   if (keysHere() && typingKey()) { listSections(); return; }      // (a key being pasted is not wiped)

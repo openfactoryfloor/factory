@@ -252,8 +252,8 @@ const THEMES = [{"name": "classic", "label": "Classic", "drawing": "factory"}, {
   /* The fonts the Transit drawing is set in, shipped with the app and served by it (factory/fonts, each beside its licence): nothing is fetched from anywhere else. A browser that cannot load them keeps the system faces its theme names after them. */
   @font-face { font-family: "Inter"; src: url("/fonts/InterVariable.woff2") format("woff2"); font-weight: 100 900; font-style: normal; font-display: swap; }
   @font-face { font-family: "IBM Plex Mono"; src: url("/fonts/IBMPlexMono-Variable.woff2") format("woff2"); font-weight: 100 700; font-style: normal; font-display: swap; }
-  /* THE SHELL: a menu down the left (the project, then its sections) and one working area. On a narrow screen the menu
-     folds away behind "Menu". The floor's drawing is one section; the windows that were opened over it (requests, the
+  /* THE SHELL: a menu down the left (the project, then its sections) and one working area. On a narrower
+     desktop window the menu is a rail of icons, in and out with one button; on a phone it opens over the page. The floor's drawing is one section; the windows that were opened over it (requests, the
      merge, the cost) are sections of their own, each with its own address: #OWNER/REPO/SECTION. */
   .shell { display: grid; grid-template-columns: 236px minmax(0, 1fr); min-height: 100vh; }
   #rail { position: sticky; top: 0; align-self: start; height: 100vh; overflow-y: auto; border-right: 1px solid var(--rule); background: var(--card); padding: 16px 12px 24px; display: flex; flex-direction: column; gap: 14px; }
@@ -277,11 +277,10 @@ const THEMES = [{"name": "classic", "label": "Classic", "drawing": "factory"}, {
   body:not(.ready):not(.no-read) #sections { display: none; }      /* (0.144.0) no-read: nothing to read, the menu is there at once */
   #work { min-width: 0; }
   #menu { display: none; }
-  /* (v0.139.0) No bar across the working area: on a phone, "Menu" and where you are; the rest is in the menu's foot. */
+  /* (v0.139.0) No bar across the working area: on a phone, the menu's button and where you are; the rest is in the menu's foot. */
   #topbar #where-asof { font-size: 12px; color: var(--soft); white-space: nowrap; margin-left: auto; }
   #topbar { display: none; align-items: center; gap: 10px; padding: 10px 10px 0; } #topbar #where { font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  /* The foot of the menu: one quiet line about the reading, then the account, with a small menu for signing out, the
-     theme and updating by itself. */
+  /* The foot of the menu: one quiet line about the reading, then the account, with a small menu: Settings and Sign out. */
   #rail .pick:has(#project:empty):has(#project-pick[hidden]) { display: none; }      /* no project yet (signed out): no empty box */
   #railfoot { margin-top: auto; border-top: 1px solid var(--rule); padding: 10px 6px 0; display: flex; flex-direction: column; gap: 8px; }
   #rail #railfoot .meta { margin: 0; display: flex; flex-wrap: wrap; gap: 2px 6px; align-items: baseline; justify-content: flex-start; font-size: 12px; color: var(--soft); }
@@ -293,11 +292,13 @@ const THEMES = [{"name": "classic", "label": "Classic", "drawing": "factory"}, {
   #railfoot .whois { flex: 1; min-width: 0; display: flex; flex-direction: column; } #railfoot .whois b { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   #railfoot .whois b:empty { display: none; } #railfoot .whois #who, #railfoot #foot-out { color: var(--soft); font-size: 12px; } #railfoot .whois #who:empty { display: none; }
   #rail #railfoot #acct { flex: none; min-height: 0; padding: 2px 8px; border: 1px solid var(--rule); border-radius: 6px; background: var(--card); color: var(--ink); font: 600 14px/1 var(--sans); cursor: pointer; }
-  #acct-pop { position: absolute; left: 0; right: 0; bottom: calc(100% + 6px); z-index: 25; display: flex; flex-direction: column; gap: 10px; padding: 10px 12px; background: var(--card);
-    border: 1px solid var(--rule); border-radius: 8px; box-shadow: 0 8px 24px color-mix(in srgb, var(--ink) 16%, transparent); font-size: 13px; }
-  #acct-pop[hidden] { display: none; } #acct-pop #signout-place:empty { display: none; } #acct-pop button { align-self: flex-start; padding: 4px 10px; font-size: 13px; min-height: 0; }
+  /* The account's menu: a list, Settings and Sign out. */
+  #acct-pop { position: absolute; left: 0; right: 0; bottom: calc(100% + 6px); z-index: 25; padding: 4px; background: var(--card);
+    border: 1px solid var(--rule); border-radius: 8px; box-shadow: 0 8px 24px color-mix(in srgb, var(--ink) 16%, transparent); }
+  #acct-pop[hidden] { display: none; } #signout-place { display: flex; flex-direction: column; }
+  #acct-pop button { display: flex; align-items: center; gap: 10px; padding: 9px 10px; border: 0; border-radius: 6px; background: none; text-align: left; font-size: 14px; } #acct-pop button:is(:hover, :focus) { background: color-mix(in srgb, var(--ink) 8%, var(--card)); }
+  #acct-pop .ico { width: 16px; height: 16px; color: var(--soft); }
   #acct-pop #auto, #acct-pop #auto[hidden] { display: none !important; }      /* (v0.142.0) always on: nothing to switch */
-  #acct-pop #auto { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 2px 6px; } #acct-pop .look select { font-size: 13px; }
   /* The picker: a button with the choice and a chevron, and its list directly under it, inside the menu. */
   .picker { position: relative; }
   .pick-btn { width: 100%; display: flex; align-items: center; gap: 8px; background: var(--floor); border: 1px solid var(--rule); border-radius: 8px; padding: 8px 10px; text-align: left; color: var(--ink); font: 600 14px var(--sans); cursor: pointer; }
@@ -381,17 +382,38 @@ const THEMES = [{"name": "classic", "label": "Classic", "drawing": "factory"}, {
   }
   body:has(#signin:not([hidden])) #menu { display: none; }      /* signed out, there is nothing in the menu to go to */
   body:not([data-section="floor"]) :is(#stage, #key, #history, #transit-below, #logbox, #next, #floorhead, #waiting) { display: none !important; }
-  /* (v0.140.0) Wider than that, the menu folds away on the floor too where the drawing would otherwise not fit beside
-     it (trFold): widening the window never makes the drawing worse. */
-  body.fold-rail .shell { grid-template-columns: minmax(0, 1fr); }
-  body.fold-rail #rail { position: fixed; inset: 0 auto 0 0; width: min(300px, 86vw); z-index: 45; transform: translateX(-105%); transition: transform .18s ease; box-shadow: 0 0 40px rgb(0 0 0 / .3); }
-  body.fold-rail.menu-open #rail { transform: none; } body.fold-rail #menu { display: inline-block; } body.fold-rail #topbar { display: flex; }
-  @media (max-width: 1100px) {      /* (v0.139.0) the menu folds away below 1100px: the floor has the whole width */
+  /* (0.160.42, the owner's word) IN AND OUT. One button at the top of the menu makes it a rail of icons and back again
+     (railNow). It begins as the rail below 1100px, and wherever the floor's drawing would not fit beside it open (trFold). */
+  .rail-top { display: flex; align-items: center; gap: 8px; } .rail-top h1 { flex: 1; min-width: 0; }
+  #rail-fold { flex: none; width: 32px; height: 32px; padding: 0; display: grid; place-items: center; border: 0; background: none; color: var(--soft); } #rail-fold:hover { background: var(--floor); color: var(--ink); }
+  #rail-fold .ico { width: 18px; height: 18px; } #rail-fold .x, #refresh .ico { display: none; }
+  #sections a > .ico.nav { order: -1; flex: none; width: 16px; height: 16px; color: inherit; }
+  body.rail-in .shell { grid-template-columns: 56px minmax(0, 1fr); }
+  body.rail-in #rail { overflow: visible; z-index: 30; padding: 12px 7px; gap: 8px; align-items: center; }
+  body.rail-in :is(#rail h1, #rail .pick .k, #rail .pick-btn :is(.name, .chev), #railfoot .whois, #railfoot .meta > :not(#refresh)) { display: none; }
+  body.rail-in #rail .pick { padding: 0; }
+  body.rail-in .pick-btn { width: 40px; height: 40px; padding: 0; justify-content: center; } body.rail-in .pick-btn[data-short]::before { content: attr(data-short); font: 600 11px var(--mono); }
+  body.rail-in .pick-list { left: calc(100% + 8px); right: auto; top: 0; width: 260px; }
+  body.rail-in #sections { min-height: 0; overflow: hidden auto; scrollbar-width: none; padding: 2px; }
+  body.rail-in #sections li.group { height: 1px; padding: 0; margin: 6px 8px; background: var(--rule); font-size: 0; } body.rail-in #sections li.group:first-child { display: none; }
+  body.rail-in #sections a { position: relative; box-sizing: border-box; width: 38px; height: 38px; min-height: 0; padding: 0; justify-content: center; font-size: 0; }
+  body.rail-in #sections a > .ico.nav { width: 18px; height: 18px; } body.rail-in #sections a > .ico:not(.nav) { position: absolute; left: 1px; top: 1px; }
+  body.rail-in #sections a .n { position: absolute; top: 0; right: 0; margin: 0; padding: 0 4px; font-size: 10px; line-height: 15px; }
+  body.rail-in #railfoot { width: 100%; padding: 8px 0 0; align-items: center; }
+  body.rail-in #rail #railfoot #refresh:not([hidden]) { display: grid; place-items: center; width: 38px; height: 38px; font-size: 0; color: var(--soft); } body.rail-in #refresh .ico { display: block; width: 18px; height: 18px; } body.rail-in #rail #railfoot #auto-note:not(:empty) ~ #refresh { color: var(--wait-ink); }
+  body.rail-in #railfoot .account { width: 38px; height: 38px; justify-content: center; } body.rail-in #railfoot .badge { width: 30px; height: 30px; }
+  body.rail-in #rail #railfoot .badge:not(:empty) ~ #acct { position: absolute; inset: 0; border-color: transparent; background: none; font-size: 0; }      /* the initials are the button */
+  body.rail-in #acct-pop { right: auto; width: 180px; }
+  body.rail-in #topbar { display: flex; padding: 12px 22px 0; }
+  @media (max-width: 760px) {      /* a phone: three lines, and the menu over the page */
     .shell { grid-template-columns: minmax(0, 1fr); }
-    #rail { position: fixed; inset: 0 auto 0 0; width: min(300px, 86vw); z-index: 45; transform: translateX(-105%); transition: transform .18s ease; box-shadow: 0 0 40px rgb(0 0 0 / .3); }
-    body.menu-open #rail { transform: none; }
-    #menu { display: inline-block; }
+    #rail { position: fixed; inset: 0 auto 0 0; width: min(300px, 86vw); z-index: 45; visibility: hidden; transform: translateX(-105%); transition: transform .18s ease, visibility 0s .18s; }
+    body.menu-open #rail { visibility: visible; transform: none; transition: transform .18s ease; box-shadow: 0 0 40px rgb(0 0 0 / .3); }
+    body.menu-open::before { content: ""; position: fixed; inset: 0; z-index: 44; background: rgb(0 0 0 / .38); }
     #topbar { display: flex; }
+    #menu { display: block; position: relative; flex: none; box-sizing: border-box; width: 44px; height: 44px; padding: 0; border: 0; background: none; font-size: 0; }      /* its name, "Menu", is its words; what is seen is the three lines */
+    #menu::before { content: ""; position: absolute; left: 12px; top: 15px; width: 20px; height: 2px; background: var(--ink); box-shadow: 0 6px var(--ink), 0 12px var(--ink); }
+    #rail-fold { width: 44px; height: 44px; margin: -6px 0; } #rail-fold .in { display: none; } #rail-fold .x { display: block; }
   }
   @media (max-width: 760px) {
     #panel { padding: 6px 10px 24px; } :is(#panel .win, .s-card) { padding: 14px; } #floorhead, #waiting { margin-left: 10px; margin-right: 10px; }
@@ -513,11 +535,17 @@ const THEMES = [{"name": "classic", "label": "Classic", "drawing": "factory"}, {
   #star { display: flex; align-items: center; justify-content: space-between; gap: 12px; max-width: 560px; margin: 18px auto 6px; padding: 10px 14px;
     background: var(--card); border: 1px solid var(--rule); border-radius: 10px; font-size: 13px; color: var(--soft); }
   #star p { margin: 0; } #star a { color: var(--accent); } #star button { font-size: 13px; padding: 4px 10px; flex: none; }
-  /* A person's own agents: a window of its own, over whatever is shown, so that no new reading takes a key away unread. */
-  #agents { width: min(560px, calc(100vw - 32px)); max-height: calc(100vh - 48px); overflow: auto; background: var(--card); color: var(--ink); border: 1px solid var(--rule); border-radius: 12px; padding: 20px 24px; }
-  #agents::backdrop { background: rgba(0, 0, 0, .45); } #agents h2 { margin: 0 0 6px; font-size: 18px; } #agents p { margin: 8px 0; } #agents code { display: block; overflow-wrap: anywhere; background: var(--floor); border: 1px solid var(--rule); border-radius: 6px; padding: 8px 10px; margin: 4px 0; }
-  #agents .one { border-top: 1px solid var(--rule); padding: 10px 0; } #agents .line { display: flex; align-items: center; justify-content: space-between; gap: 12px; } #agents .soft { color: var(--soft); font-size: 13px; }
-  #agents input[type="text"] { width: 100%; box-sizing: border-box; margin: 4px 0 10px; } #agents label { display: block; }
+  /* (0.160.42) A person's own settings, in the working area: their AI key, their agents, and how the page looks. */
+  #mine { display: contents; } #mine h2:focus, #mine h3:focus { outline: none; } body:not([data-section="me"]) #appearance { display: none; }
+  #appearance { margin: 0 22px 24px !important; max-width: 996px; box-sizing: border-box; } body[data-section="me"] #panel { padding-bottom: 16px; } #appearance .look { margin: 0; }
+  @media (max-width: 760px) { #appearance { margin: 0 10px 24px !important; } }
+  :is(#agents .join, .s-key) input { box-sizing: border-box; font: 14px var(--sans); color: var(--ink); background: var(--floor); border: 1px solid var(--rule); border-radius: 6px; padding: 6px 8px; }
+  body[data-section="me"] #topbar span { visibility: hidden; } body.rail-in[data-section="me"] #topbar { display: none; }      /* these are the person's, not the project's */
+  #agents p { margin: 8px 0; } #agents code { display: block; overflow-wrap: anywhere; background: var(--floor); border: 1px solid var(--rule); border-radius: 6px; padding: 8px 10px; margin: 4px 0; }
+  #agents .asks { list-style: none; display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0 14px; padding: 0; } #agents .asks li { padding: 6px 12px; border-radius: 14px 14px 14px 3px; background: var(--floor); }
+  #agents .one { border-top: 1px solid var(--rule); padding: 10px 0; } #agents .line { display: flex; align-items: center; justify-content: space-between; gap: 12px; } #agents .line button { flex: none; } #agents .soft { color: var(--soft); font-size: 13px; }
+  #agents details label { display: block; } #agents .join { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 4px 0 10px; } #agents .join input { width: min(260px, 60vw); }
+  #agents .go { background: var(--accent); border-color: var(--accent); color: var(--card); font-weight: 600; } #agents .said:empty { display: none; }
   body:not([data-section="floor"]) #star, #star[hidden], #signin:not([hidden]) ~ #star, #nofloor:not([hidden]) ~ #star, #looking:not([hidden]) ~ #star, #notsetup:not([hidden]) ~ #star { display: none; }
 </style>
 </head>
@@ -525,14 +553,14 @@ const THEMES = [{"name": "classic", "label": "Classic", "drawing": "factory"}, {
 <div id="unattended" class="unattended" role="alert" hidden><strong>Unattended mode is on</strong><span id="unattended-said"></span></div>
 <div class="shell">
 <nav id="rail" aria-label="Your factory">
-  <h1>Open Factory Floor</h1>
+  <div class="rail-top"><h1>Open Factory Floor</h1><button id="rail-fold" type="button" aria-controls="rail" aria-expanded="true" aria-label="Menu" title="Collapse"><svg class="ico in" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 3h12v10H2z M6 3v10"/></svg><svg class="ico x" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 3.5l9 9 M12.5 3.5l-9 9"/></svg></button></div>
   <div class="pick" id="org-box" hidden><span class="k">Organisation</span><div class="picker" id="org-pick"></div></div>
   <div class="pick"><span class="k" id="project-k">Project</span><div class="picker" id="project-pick" hidden></div><span class="project" id="project" title="Your project's factory floor"></span><select class="project" id="floors" hidden aria-label="Your project's factory floor" title="Choose a project to see it."></select><button id="floors-more" type="button" hidden>Show more projects</button><span id="floors-said" role="status" hidden></span></div>
   <ul id="sections"></ul>
   <div id="railfoot">
-    <p class="meta" id="reading-line"><span id="showing" hidden></span><span id="asof"></span> <span id="auto-note" role="status"></span> <button id="refresh" class="textbtn" type="button">Refresh</button><button id="cost" type="button" hidden>Cost</button><button id="ask" type="button" hidden>Request</button></p>
-    <div class="account"><span class="badge" id="badge" aria-hidden="true"></span><span class="whois"><b id="login"></b><span id="who"></span><span id="foot-out" hidden>Not signed in</span></span><button id="acct" type="button" aria-expanded="false" aria-controls="acct-pop" title="Signing out and the theme">⋯</button>
-      <div id="acct-pop" hidden><span id="signout-place"></span><span id="auto" hidden><label for="auto-on"><input type="checkbox" id="auto-on" checked> Update by itself</label> <span id="auto-said" role="status"></span></span><span class="look"><label for="theme">Theme</label> <select id="theme"></select></span></div></div>
+    <p class="meta" id="reading-line"><span id="showing" hidden></span><span id="asof"></span> <span id="auto-note" role="status"></span> <button id="refresh" class="textbtn" type="button" title="Refresh"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M13 8a5 5 0 1 1-1.5-3.6 M13 2v3h-3"/></svg>Refresh</button><button id="cost" type="button" hidden>Cost</button><button id="ask" type="button" hidden>Request</button></p>
+    <div class="account"><span class="badge" id="badge" aria-hidden="true"></span><span class="whois"><b id="login"></b><span id="who"></span><span id="foot-out" hidden>Not signed in</span></span><button id="acct" type="button" aria-expanded="false" aria-haspopup="menu" aria-controls="acct-pop" aria-label="Your account" title="Your account">⋯</button>
+      <div id="acct-pop" hidden><span id="signout-place"></span><span id="auto" hidden><label for="auto-on"><input type="checkbox" id="auto-on" checked> Update by itself</label> <span id="auto-said" role="status"></span></span></div></div>
   </div>
 </nav>
 <div id="work">
@@ -590,9 +618,9 @@ const THEMES = [{"name": "classic", "label": "Classic", "drawing": "factory"}, {
 <section id="transit-below" hidden></section>
 <section id="logbox" hidden><h2>The history, to read</h2><ol id="log"></ol></section>
 <div id="panel"></div>
+<section id="appearance" class="s-card"><h3>Appearance</h3><span class="look"><label for="theme">Theme</label> <select id="theme"></select></span></section>
 <div id="shade" hidden></div>
 <div id="wins"></div>
-<dialog id="agents" aria-labelledby="agents-title"></dialog>
 <aside id="star" class="star" hidden aria-label="A request"><p><a href="https://github.com/openfactoryfloor/factory" target="_blank" rel="noopener noreferrer">★ Star us on GitHub</a></p><button id="star-dismiss" type="button" aria-label="Dismiss">✕</button></aside>
 </div>
 </div>
@@ -2956,14 +2984,14 @@ function transitBuild() {
 // are then about 9px. Where it would have to be smaller than that, it is laid out down the page instead: each place
 // of the map, in the map's order (what comes in, the main line, then each release line), one under another, with
 // its number and the very label the map shows, which opens the same window. The changes' dots are on the map only.
-const TR_FLOOR = 0.85, TR_PHONE = 700, TR_RAIL = 236;
-// Whether the menu folds away on the floor: where the drawing, in its tightest spacing, fits the window's width at
-// TR_FLOOR but not beside the menu. Decided from the room the drawing has, so a wider window is never worse.
+const TR_FLOOR = 0.8, TR_PHONE = 700, TR_RAIL = 236, TR_RAIL_IN = 56;
+// Whether the menu begins as its rail of icons: where the drawing, in its tightest spacing, fits beside the rail at
+// TR_FLOOR but not beside the open menu. Decided from the room the drawing has, so a wider window is never worse.
 function trFold() {
-  const want = section === "floor" && !!shape && window.innerWidth > 1100 && (() => {
+  railTight = !!shape && window.innerWidth > 1100 && (() => {
     const least = transitPlan(shape, 320, {...TRANSIT, ...TR_TIGHTER[TR_TIGHTER.length - 1]}).W * TR_FLOOR;
-    return window.innerWidth - TR_RAIL < least && window.innerWidth >= least; })();
-  document.body.classList.toggle("fold-rail", want);
+    return window.innerWidth - TR_RAIL < least && window.innerWidth - TR_RAIL_IN >= least; })();
+  railNow();
 }
 // The map's spacing, from the roomiest to the tightest: the first that fits the width there is is the one drawn. The
 // tightest keeps every minimum the map's labels need (a station's words, a hopper's name) and the spacing its tests
@@ -3365,6 +3393,7 @@ function hashParts() {
   // #OWNER/REPO, or #OWNER/REPO/SECTION: the project, and which of its sections is shown (the floor when none is named).
   let name = ""; try { name = decodeURIComponent(location.hash.slice(1)); } catch (e) { /* not a name */ }
   if (name === "/agents") return {name: "", section: "", agents: true};      // back from GitHub, to be given an agent's key (no organisation is called this)
+  if (name === "/settings") return {name: "", section: "me"};      // (0.160.42) the person's own settings: no project's, and no organisation's
   if (OWNER.test(name)) return {name: "", section: "home", org: name};      // (v0.140.0) #OWNER: the organisation's "All projects"
   const wide = name.split("/");
   if (wide.length === 3 && wide[1] === "-" && wide[2] !== "home" && orgWide(wide[2]) && OWNER.test(wide[0])) return {name: "", section: wide[2], org: wide[0]};      // (0.145.3) #OWNER/-/people
@@ -3421,6 +3450,7 @@ function picker(host, name, items, current, pick, none, more) {
   const button = el("button", "pick-btn"), list = el("ul", "pick-list"), shown = el("span", "name" + (chosen ? "" : " none"), chosen ? chosen.button || chosen.label : none || "Choose one");
   button.type = "button"; button.id = "picker-" + n; list.id = "picker-" + n + "-list";
   button.setAttribute("aria-haspopup", "listbox"); button.setAttribute("aria-expanded", "false"); button.setAttribute("aria-controls", list.id);
+  button.title = name + ": " + (chosen ? chosen.label : "none"); if (!(chosen && chosen.badge)) button.dataset.short = chosen ? String(chosen.button || chosen.label).replace(/[^A-Za-z0-9]/g, "").slice(0, 2).toUpperCase() : "…";      // (what the rail of icons shows)
   button.setAttribute("aria-label", name + ": " + (chosen ? chosen.label : "none"));      // (`button`: the shorter words on the button itself, where an entry has them)
   add(button, chosen && chosen.badge ? el("span", "badge", chosen.badge) : null, shown, el("span", "chev", "▾"));      // (the counts are in the list, as the picture has them)
   list.setAttribute("role", "listbox"); list.setAttribute("aria-label", name); list.tabIndex = -1; list.hidden = true;
@@ -3487,13 +3517,48 @@ function picker(host, name, items, current, pick, none, more) {
   return host;
 }
 function closePickers() { for (const p of document.querySelectorAll(".picker")) if (p.close) p.close(); closeAccount(false); }
-// The account's small menu, at the foot of the menu: signing out, the theme, and updating by itself.
+// The account's small menu, at the foot of the menu: Settings, and Sign out.
 function closeAccount(back) { const pop = document.getElementById("acct-pop"), b = document.getElementById("acct"); if (pop.hidden) return; pop.hidden = true; b.setAttribute("aria-expanded", "false"); if (back) b.focus(); }
 document.getElementById("acct").addEventListener("click", e => { e.stopPropagation(); const pop = document.getElementById("acct-pop");
   if (!pop.hidden) return closeAccount(true); for (const p of document.querySelectorAll(".picker")) if (p.close) p.close();
   pop.hidden = false; document.getElementById("acct").setAttribute("aria-expanded", "true"); const first = [...pop.querySelectorAll("button, input, select")].find(x => x.offsetParent !== null); if (first) first.focus(); });      // the first one shown
 document.getElementById("acct-pop").addEventListener("click", e => e.stopPropagation());
-document.getElementById("acct-pop").addEventListener("keydown", e => { if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); closeAccount(true); } });
+document.getElementById("acct-pop").addEventListener("keydown", e => { if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); closeAccount(true); return; }
+  const all = [...document.querySelectorAll("#signout-place button")], i = all.indexOf(document.activeElement), to = {ArrowDown: i + 1, ArrowUp: i - 1 + all.length, Home: 0, End: all.length - 1}[e.key];
+  if (to !== undefined) { e.preventDefault(); all[to % all.length].focus(); } else if (e.key === "Tab") closeAccount(true); });
+function menuItem(b, picture) { b.type = "button"; b.setAttribute("role", "menuitem"); b.prepend(icon(picture)); return b; }
+queueMicrotask(() => {      // (when the icons, at the foot of this script, are there)
+  const place = document.getElementById("signout-place"), b = menuItem(el("button", null, "Settings"), "settings"); place.setAttribute("role", "menu"); place.setAttribute("aria-label", "Your account");
+  b.addEventListener("click", () => { closeAccount(false); goSection("me"); const h = document.querySelector("#mine h2"); if (h) h.focus({preventScroll: true}); }); place.prepend(b);
+});
+/* ── the menu, in and out ─── */
+// (0.160.42) Open, or a rail of icons. What the person chose with the button is kept in this browser, once for a wide window
+// and once for a narrow one; until they choose, it is the rail where there is little room. On a phone it opens over the page.
+const PHONE = window.matchMedia("(max-width: 760px)"), NARROW = window.matchMedia("(max-width: 1100px)"), MENU_KEY = "factory.menu";
+let railChosen = {};      // {wide: "in" or "out", narrow: the same}
+try { railChosen = JSON.parse(localStorage.getItem(MENU_KEY)) || {}; } catch (e) { /* a browser that keeps nothing */ }
+const railWidth = () => NARROW.matches ? "narrow" : "wide";
+let railTight = false;      // (trFold) the floor's drawing fits beside the rail, and not beside the open menu
+function railNow() {
+  const kept = railChosen[railWidth()], b = document.getElementById("rail-fold");
+  const shut = !PHONE.matches && (kept === "in" || (kept !== "out" && (NARROW.matches || railTight)));
+  document.body.classList.toggle("rail-in", shut); b.setAttribute("aria-expanded", String(!shut)); b.title = PHONE.matches ? "Close" : shut ? "Expand" : "Collapse";
+}
+// The menu over a phone's page: what is behind it cannot be reached while it is open, and the keyboard goes in with it and back.
+function menuMoved(open) {
+  const work = document.getElementById("work"), was = work.inert; work.inert = open;
+  if (open) document.getElementById("rail-fold").focus(); else if (was) document.getElementById("menu").focus();
+}
+function menuShut() { if (!document.body.classList.contains("menu-open")) return; document.body.classList.remove("menu-open"); document.getElementById("menu").setAttribute("aria-expanded", "false"); menuMoved(false); }
+document.getElementById("rail-fold").addEventListener("click", () => {
+  if (PHONE.matches) return menuShut();
+  railChosen = {...railChosen, [railWidth()]: document.body.classList.contains("rail-in") ? "out" : "in"};
+  try { localStorage.setItem(MENU_KEY, JSON.stringify(railChosen)); } catch (e) { /* kept for as long as the page is open */ }
+  railNow();
+});
+document.addEventListener("click", e => { if (e.target.id !== "menu" && !document.getElementById("rail").contains(e.target)) menuShut(); });
+for (const q of [PHONE, NARROW]) q.addEventListener("change", () => { menuShut(); railNow(); });
+railNow();
 document.addEventListener("click", closePickers);
 function listFloors() {
   // The floors loaded so far: one is named, two or more are a chooser. "Show more projects" is there while the
@@ -3766,7 +3831,7 @@ function nothingRead() {
   const login = myLogin();
   document.getElementById("login").textContent = login ? "@" + login : "";
   document.getElementById("badge").textContent = login ? login.replace(/[^A-Za-z0-9]/g, "").slice(0, 2).toUpperCase() : "";
-  showSection(bare ? "setup" : orgWide(section) ? section : "home");
+  showSection(bare ? "setup" : orgWide(section) || section === "me" ? section : "home");
 }
 // (0.144.0) What the person can reach, asked once as the page opens on a floor that signs people in: kept ten minutes
 // by the server for this person, so opening the pickers or All projects again asks GitHub nothing more.
@@ -4348,7 +4413,8 @@ function servedLink(said) {
   said.append(" ", a);
 }
 /* ── a person's own agents, where the floor lets them in ─── */
-// Name it, go once through GitHub, and be shown its key, here and only now. The key is in this window and nowhere else.
+// Name it, go once through GitHub, and be shown its key, here and only now. The key is in this part of Settings and nowhere else:
+// no new reading draws that page again, and leaving it lets the key go.
 function pressed(b, does, said) {
   b.type = "button";
   b.addEventListener("click", async () => { b.disabled = true; said.textContent = ""; try { await does(); } catch (e) { said.textContent = String(e.message || e); } b.disabled = false; });
@@ -4376,21 +4442,23 @@ function whereItLooks(agent, said) {
   }, said));
 }
 function drawAgents(d, list, made) {
-  const said = el("p", "said"), title = el("h2", null, made ? made.label + " can look now" : "Your agents"), close = el("button", null, made ? "Done" : "Close"); said.setAttribute("role", "status"); title.id = "agents-title";
-  pressed(close, async () => { d.close(); d.replaceChildren(); }, said);
-  if (made) return d.replaceChildren(title, el("p", null, "Copy its key. You will not see this again."), ...copied("export FACTORY_AGENT_KEY=" + made.key, said), el("p", null, "Give your agent this address:"), ...copied(made.address, said), said, close);
-  const name = el("input"), label = el("label", null, "Name"), go = el("button", "go", "Connect an agent"); name.type = "text"; name.maxLength = 30; name.id = "agents-name"; name.placeholder = "Claude"; name.autocomplete = "off"; label.htmlFor = name.id;
+  const said = el("p", "said"), title = el("h3", null, made ? made.label + " can look now" : "Your agents"); said.setAttribute("role", "status"); title.tabIndex = -1;
+  if (made) return d.replaceChildren(title, el("p", null, "Copy its key. You will not see this again."), ...copied("export FACTORY_AGENT_KEY=" + made.key, said), el("p", null, "Give your agent this address:"), ...copied(made.address, said),
+    el("p", null, "Then ask it: “What is waiting in my factory?”"), said, pressed(el("button", null, "Done"), openAgents, said));
+  const name = el("input"), label = el("label", null, "Name it"), go = el("button", "go", "Connect an agent"); name.type = "text"; name.maxLength = 30; name.id = "agents-name"; name.placeholder = "Claude"; name.autocomplete = "off"; label.htmlFor = name.id;
   pressed(go, async () => { await send("agents/start", {label: name.value.trim() || name.placeholder, all: true}); location.assign("/signin/agent"); }, said);
   const rows = list.agents.map(a => { const off = pressed(el("button", null, "Turn off"), async () => { await send("agents/off", {id: a.id}); await openAgents(); }, said); off.setAttribute("aria-label", "Turn off " + a.label);
     return add(el("div", "one"), add(el("div", "line"), add(el("span"), el("b", null, a.label), el("span", "soft", " Read only. " + (a.used ? "Last used " + a.used + "." : "Not used yet."))), off), whereItLooks(a, said)); });
-  d.replaceChildren(title, el("p", null, "An agent such as Claude or Codex can look at what you see here. It can change nothing. What it reads goes to whoever makes it."), ...rows, label, name,
-    el("p", "soft", "It goes on when you sign out, for up to six months."), go, said, close);
+  d.replaceChildren(title, el("p", null, "Ask your own AI, such as Claude Code or Codex, how your factory is doing, without opening this page:"),
+    add(el("ul", "asks"), ...["What is waiting for me?", "Why was this change sent back?", "What is ready to release?"].map(q => el("li", null, "“" + q + "”"))),
+    label, add(el("div", "join"), name, go), said, el("p", "soft", "It can look, not press. What it reads goes to whoever makes it. It goes on when you sign out, for up to six months."), ...rows);
 }
 async function openAgents() {
-  const d = document.getElementById("agents"); let list, made = null;
-  try { list = await api("agents"); if (list.ready) { made = await send("agents/finish", {}); } }
-  catch (e) { list = list || {agents: []}; drawAgents(d, list, null); d.querySelector(".said").textContent = String(e.message || e); if (!d.open) d.showModal(); return; }
-  drawAgents(d, list, made); if (!d.open) d.showModal();
+  const here = () => document.getElementById("agents"); let list = null, made = null, wrong = "";      // (gone, where the person has left Settings meanwhile)
+  try { list = await api("agents"); if (list.ready) made = await send("agents/finish", {}); } catch (e) { wrong = String(e.message || e); }
+  const d = here(); if (!d) return;
+  drawAgents(d, list || {agents: []}, made); if (wrong) d.querySelector(".said").textContent = wrong;
+  if (list && list.ready) { d.querySelector("h3").focus(); }      // back from GitHub
 }
 async function signOut() { try { await send("sign-out", {}); } catch (e) { /* signed out or not, the page starts afresh */ } location.reload(); }
 document.getElementById("nofloor-out").addEventListener("click", signOut);
@@ -4428,6 +4496,7 @@ function stopLoading() {
   document.body.classList.remove("loading");
   for (const e of document.querySelectorAll("[aria-busy]")) e.removeAttribute("aria-busy");
   for (const e of document.querySelectorAll(".sk-stage")) e.remove();
+  if (section === "me") drawMine(document.getElementById("panel"));
   if (section !== "floor" && !document.body.classList.contains("ready")) drawSection();      // (a section's own grey rows go)
   document.getElementById("history").hidden = !past;
   document.getElementById("logbox").hidden = !(past && past.steps.length);
@@ -4447,10 +4516,9 @@ queueMicrotask(drawSection);                              // (when the address h
     const kept = document.getElementById("signin-kept"); kept.textContent = stayWords(me); kept.hidden = !kept.textContent;
     return askToSignIn();
   }
-  if (me && me.sign_in) { const out = el("button", null, "Sign out"); out.type = "button"; out.addEventListener("click", signOut); document.getElementById("signout-place").append(out);
-    if (me.agents) { const b = el("button", null, "Your agents"); b.type = "button"; b.addEventListener("click", openAgents); document.getElementById("signout-place").prepend(b); if (hashParts().agents) { history.replaceState(null, "", "/"); openAgents(); } }
-    if (me.ai_keys) { const b = el("button", null, "Your AI key"); b.type = "button"; b.addEventListener("click", openMyKey); document.getElementById("signout-place").prepend(b); }
+  if (me && me.sign_in) { const out = menuItem(el("button", null, "Sign out"), "out"); out.addEventListener("click", signOut); document.getElementById("signout-place").append(out);
     const words = stayWords(me); if (words) { out.title = words; document.getElementById("nofloor-out").title = words; } }
+  if (section === "me") drawSection();
   if (opened) { await read(); if (project) { listedQuietly = true; startAgain().then(() => { listedQuietly = false; }); } askRepositories(); return; }
   askRepositories();
   read();
@@ -4520,7 +4588,7 @@ function projectKeysCard() {
     const save = level === "project" && got.may ? async body => { const r = await send("projects/" + project + "/keys", body); projectKeys = {...r, of: project}; keyBanner(); drawSection(); } : null;
     const row = keyRow(KEY_LEVEL[level], got.keys[level], save, state_(level)), acts = row.querySelector(".acts");
     if (level === "organisation" && orgKeys && orgKeys.may && orgKeysOf === to.organisation) acts.append(smallButton("Change", false, () => goSection("home")));
-    if (level === "person") acts.append(smallButton(got.keys.person ? "Change" : "Add", false, openMyKey));
+    if (level === "person") acts.append(smallButton(got.keys.person ? "Change" : "Add", false, () => goSection("me")));
     box.append(row);
   }
   return box;
@@ -4530,12 +4598,23 @@ function orgKeyCard(o) {
   const own = orgKeys.level === "person", save = async body => { orgKeys = await send("keys", own ? body : {...body, of: o}); await askKeys(true); };
   return add(card(own ? "Your AI key" : "AI key"), keyRow("", orgKeys.key, save), el("p", "note", own ? "Used where a project and its organisation have none." : "For every project here without its own."));
 }
-async function openMyKey() {
-  const d = document.getElementById("agents"), title = el("h2", null, "Your AI key"), body = el("div"), close = el("button", null, "Close"), said = el("p", "said"); title.id = "agents-title";
-  pressed(close, async () => { d.close(); d.replaceChildren(); }, said);
+function myKeyCard() {
+  const box = card("Your AI key"), body = add(el("div"), keyWait()), said = el("p", "warn"); said.setAttribute("role", "status");
   const draw = got => body.replaceChildren(got.given ? el("p", null, "Whoever runs this floor has set one for everybody.") : got.here ? keyRow("", got.key, async b => { draw(await send("keys", b)); askKeys(true); }) : el("p", null, "Keys are not kept here."));
-  body.append(keyWait()); d.replaceChildren(title, el("p", "soft", "Used where a project and its organisation have none."), body, said, close); if (!d.open) d.showModal();
-  try { draw(await api("keys")); } catch (e) { body.replaceChildren(); said.textContent = String(e.message || e); }
+  api("keys").then(draw, e => { body.replaceChildren(); said.textContent = String(e.message || e); });
+  return add(box, body, said, el("p", "note", "Used where a project and its organisation have none."));
+}
+/* ── a person's own settings ─── */
+// (0.160.42, the owner's word) At #/settings: their AI key, their agents, and Appearance (the page's own, under the panel).
+// Drawn once and then left alone, so that no new reading takes a key being pasted, or an agent's key, away unread.
+function drawMine(panel) {
+  const known = me && me.sign_in && me.signed_in ? "in" : loadingNow() && !me ? "waiting" : "out", was = document.getElementById("mine");
+  if (was && was.dataset.known === known) return;
+  const page = el("div"), head = sectionHead("Settings"); page.id = "mine"; page.dataset.known = known; head.querySelector("h2").tabIndex = -1;
+  panel.replaceChildren(add(page, head, known === "waiting" ? add(card(null), waitRows(3)) : null));
+  if (known !== "in") return;
+  if (me.ai_keys) page.append(myKeyCard());
+  if (me.agents) { const d = card("Your agents"); d.id = "agents"; page.append(add(d, keyWait())); openAgents(); }
 }
 /* ── the sections ───────────────────────────────────────────────────────────── */
 const keysHere = () => !!me && !!me.ai_keys;      // people may keep AI keys of their own on this floor (above)
@@ -4547,7 +4626,11 @@ const MERGE_SAID = {"nothing": ["Nothing", "A person merges every change."],
   "ordinary": ["Ordinary changes", "Risky changes wait for a person."],
   "everything": ["Everything that passes", "High-risk changes still need a person's review."]};
 // (0.150.0) An icon where one says it: drawn here, with its name for a screen reader and on hover; without a name it is decoration.
-const ICONS = {lock: "M4 7h8v6H4z M5.5 7V5a2.5 2.5 0 0 1 5 0v2", again: "M13 8a5 5 0 1 1-1.5-3.6 M13 2v3h-3", plus: "M8 3v10 M3 8h10", check: "M3 8.5l3.5 3.5L13 4.5",
+const ICONS = {home: "M2.5 2.5H7V7H2.5z M9 2.5h4.5V7H9z M2.5 9H7v4.5H2.5z M9 9h4.5v4.5H9z", people: "M6 7.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5z M1.5 13.5c0-2.5 2-4 4.5-4s4.5 1.5 4.5 4 M10.5 2.7a2.5 2.5 0 0 1 0 4.6 M12 9.8c1.6.5 2.5 1.8 2.5 3.7", billing: "M2 3.5h12v9H2z M2 6.5h12",
+  floor: "M4.5 12.5a1.5 1.5 0 1 0-3 0 1.5 1.5 0 0 0 3 0z M14.5 3.5a1.5 1.5 0 1 0-3 0 1.5 1.5 0 0 0 3 0z M3 11v-.5A2.5 2.5 0 0 1 5.5 8h5A2.5 2.5 0 0 0 13 5.5V5", requests: "M2.5 3h11v8H8l-3 2.5V11H2.5z",
+  changes: "M4 5.5v5 M4 5.5a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3z M4 13.5a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3z M12 13.5a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3z M12 10.5V7a3 3 0 0 0-3-3H7.5", releases: "M8 10V2.5 M5 5.5l3-3 3 3 M2.5 10v3.5h11V10",
+  numbers: "M3 13.5V9 M8 13.5V3 M13 13.5V6.5", settings: "M2 5h6 M11.5 5H14 M2 11h2.5 M8 11h6 M9.75 6.75a1.75 1.75 0 1 0 0-3.5 1.75 1.75 0 0 0 0 3.5z M6.25 12.75a1.75 1.75 0 1 0 0-3.5 1.75 1.75 0 0 0 0 3.5z", setup: "M8 3v10 M3 8h10", out: "M6.5 2.5H3v11h3.5 M7 8h6.5 M10.5 5l3 3-3 3",
+  lock: "M4 7h8v6H4z M5.5 7V5a2.5 2.5 0 0 1 5 0v2", again: "M13 8a5 5 0 1 1-1.5-3.6 M13 2v3h-3", plus: "M8 3v10 M3 8h10", check: "M3 8.5l3.5 3.5L13 4.5",
   key: "M10.5 2.5a3.25 3.25 0 1 0 0 6.5 3.25 3.25 0 0 0 0-6.5z M8.2 8.1L3 13.3 M4.8 11.5l1.8 1.8", warn: "M8 2.5l6 11H2z M8 6.5v3.2 M8 11.6v.1"};
 function icon(name, label) {
   const s = S("svg", {class: "ico", viewBox: "0 0 16 16", ...(label ? {role: "img", "aria-label": label} : {"aria-hidden": "true"})});
@@ -4848,11 +4931,11 @@ const SECTIONS = [{id: "home", label: "All projects", show: sectionHome}, {id: "
   {id: "floor", label: "Floor", show: sectionFloor}, {id: "requests", label: "Requests", show: sectionRequests}, {id: "changes", label: "Changes", show: sectionChanges},
   {id: "releases", label: "Releases", show: sectionReleases}, {id: "numbers", label: "Numbers and cost", show: sectionNumbers}, {id: "settings", label: "Project settings", show: sectionSettings},
   {id: "setup", label: "Add factory", show: sectionSetup}];
-function address(s) { return s === "home" ? "#" + orgNow() : orgWide(s) ? "#" + orgNow() + "/-/" + s : s === "setup" ? "#" + bare + "/setup" : "#" + project + (s && s !== "floor" ? "/" + s : ""); }
+function address(s) { return s === "me" ? "#/settings" : s === "home" ? "#" + orgNow() : orgWide(s) ? "#" + orgNow() + "/-/" + s : s === "setup" ? "#" + bare + "/setup" : "#" + project + (s && s !== "floor" ? "/" + s : ""); }
 function goSection(s) {
-  document.body.classList.remove("menu-open"); document.getElementById("menu").setAttribute("aria-expanded", "false");
+  document.body.classList.remove("menu-open"); document.getElementById("menu").setAttribute("aria-expanded", "false"); if (typeof menuMoved === "function") menuMoved(false);
   s = sectionFor(s);
-  const somewhere = !!(project || bare || (orgWide(s) && orgNow()));
+  const somewhere = !!(s === "me" || project || bare || (orgWide(s) && orgNow()));
   if (somewhere && (s !== section || address(s) !== shownAt)) history.pushState(null, "", address(s));      // its own address: a link to it, and the back button, work
   shownAt = somewhere ? address(s) : null;
   showSection(s);
@@ -4860,6 +4943,7 @@ function goSection(s) {
 // (0.144.0) The section that can be shown: a repository with no factory has "Set up the factory" alone; with no
 // project read, All projects.
 function sectionFor(s) {
+  if (s === "me") return s;      // (0.160.42) the person's own settings, whatever project is shown or none
   if (!SECTIONS.some(x => x.id === s)) s = "floor";
   if (bare) return orgWide(s) ? s : "setup";
   if (s === "setup") return project ? "floor" : "home";
@@ -4877,7 +4961,7 @@ function listSections() {
   // when the project shown is one of that organisation's; (0.144.0) for a repository with no factory, "Set up the factory" alone
   const shown = bare ? SECTIONS.filter(s => inMenu(s.id) || s.id === "setup") : SECTIONS.filter(s => inMenu(s.id) || (!orgWide(s.id) && s.id !== "setup" && projectChosen()));
   const heading = words => { const h = el("li", "group", words); h.setAttribute("role", "presentation"); return h; };
-  list.replaceChildren(...shown.flatMap(s => { const a = el("a", null, s.id === "setup" && !everything().some(x => x.id === bare && x.factory === "none") ? "Not checked" : s.label), n = count(s.id); a.href = address(s.id); if (s.id === section) a.setAttribute("aria-current", "page");
+  list.replaceChildren(...shown.flatMap(s => { const a = el("a", null, s.id === "setup" && !everything().some(x => x.id === bare && x.factory === "none") ? "Not checked" : s.label), n = count(s.id); a.href = address(s.id); a.title = s.label; const pic = icon(s.id); pic.setAttribute("class", "ico nav"); a.append(pic); if (s.id === section) a.setAttribute("aria-current", "page");
     if (n) { const b = el("span", "n", String(n)); b.setAttribute("aria-label", plural(n, "thing", "things") + " waiting"); a.append(b); }
     if (keysHere() && (s.id === "settings" ? projectKeys && projectKeys.of === project && projectKeys.stopped : s.id === "home" && orgKeysOf === o && orgKeys && orgKeys.key && orgKeys.key.stopped)) a.append(icon("warn", "An AI key has stopped working"));
     a.addEventListener("click", e => { e.preventDefault(); goSection(s.id); }); const li = add(el("li"), a);
@@ -4888,6 +4972,7 @@ let listing = false;                                        // (0.160.30) is the
 let drawnSection = null;          // the project and section last drawn from a reading, so a new reading redraws it in place rather than afresh
 function drawSection() {
   const panel = document.getElementById("panel");
+  if (section === "me") { listSections(); drawFloorBits(); drawnSection = null; drawMine(panel); return; }
   panel.replaceChildren();
   listSections();
   drawFloorBits();
@@ -4901,28 +4986,29 @@ function drawSection() {
   try { SECTIONS.find(x => x.id === section).show(); } finally { sectionHost = null; }
 }
 function showSection(s) {
-  section = sectionFor(s);
+  const was = section; section = sectionFor(s);
   document.body.dataset.section = section;
-  if (typeof trFold === "function") trFold();      // (the floor alone may fold the menu away: trFold)
+  if (typeof trFold === "function") trFold();      // (the menu begins as its rail where the floor needs the room: trFold)
   drawProjectPicker();      // (v0.142.1) both pickers say where you are, and the phone's top bar: another organisation chosen, or come back to by an address
   closeAll(); drawSection();
   if (section === "people") askRole();
   if (keysHere()) { keyBanner(); askKeys(); }
-  window.scrollTo(0, 0);
+  if (section !== "me" || was !== "me") window.scrollTo(0, 0);
 }
 // A new reading: the menu's numbers and the section in front, drawn again from it, leaving any window open over it.
 // Requests and Numbers and cost keep what they show (a request being written, the cost being asked) and are not asked again.
 function freshSection() {
   drawProjectPicker();
+  if (section === "me") { listSections(); return; }
   if (drawnSection !== project + "/" + section) return showSection(section);
   if (keysHere() && typingKey()) { listSections(); return; }      // (a key being pasted is not wiped)
   if (section === "home") { drawSection(); return; }
   if (section === "requests" || section === "numbers") { listSections(); return; }
   drawSection();
 }
-document.getElementById("menu").addEventListener("click", () => { const open = document.body.classList.toggle("menu-open"); document.getElementById("menu").setAttribute("aria-expanded", String(open)); });
-document.addEventListener("keydown", e => { if (e.key === "Escape" && document.body.classList.contains("menu-open")) { document.body.classList.remove("menu-open"); document.getElementById("menu").setAttribute("aria-expanded", "false"); } });
-{ const asked = hashParts(); org = asked.org || null; section = asked.section || (asked.name ? "floor" : "home"); }      // (v0.140.0) nothing named: the organisation's home
+document.getElementById("menu").addEventListener("click", () => { const open = document.body.classList.toggle("menu-open"); document.getElementById("menu").setAttribute("aria-expanded", String(open)); if (typeof menuMoved === "function") menuMoved(open); });
+document.addEventListener("keydown", e => { if (e.key === "Escape" && document.body.classList.contains("menu-open")) { document.body.classList.remove("menu-open"); document.getElementById("menu").setAttribute("aria-expanded", "false"); menuMoved(false); } });
+{ const asked = hashParts(); org = asked.org || null; section = asked.agents ? "me" : asked.section || (asked.name ? "floor" : "home"); if (asked.agents) history.replaceState(null, "", address("me")); }      // (v0.140.0) nothing named: the organisation's home
 document.body.dataset.section = section;
 </script>
 </body>

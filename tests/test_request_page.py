@@ -12,7 +12,7 @@ import unittest
 import urllib.parse
 from unittest import mock
 
-from factory import app, config, decide, hoppers, intake, kept, review_gate
+from factory import app, config, decide, hoppers, intake, kept, review_gate, store
 import made_up_http as httperror
 from test_builder import Answer, Wire
 from test_events import RULES
@@ -75,6 +75,8 @@ class Shop:
             return self.workflow.encode()
         if path == "contents/factory.yml":
             return ASKED.encode()
+        if path == "issues?state=open&per_page=100&page=1":      # everybody's, to count what is in operation
+            return [i for i in self.issues.values() if i["state"] == "open"]
         if path == "issues?creator=alice&state=all&sort=created&direction=desc&per_page=100":
             return sorted(self.issues.values(), key=lambda i: i["created_at"], reverse=True)
         if path.startswith("issues/") and path.split("/")[1].isdigit() and path.count("/") == 1:
@@ -147,6 +149,11 @@ class Floor:
 
     def _config(self, project):
         return config.parse(ASKED)
+
+    most = intake.IN_OPERATION
+
+    def requests_most(self, project):
+        return self.most
 
 
 class Sending(unittest.TestCase):
@@ -256,6 +263,63 @@ class Sending(unittest.TestCase):
             self.shop.issue(40 + n, f"Pull {n}", pr=True)
             self.shop.issue(50 + n, f"Moved {n}", repo="example/elsewhere")
         self.assertEqual(self.send()["started"], True)
+
+    def test_as_many_in_operation_as_the_project_may_have_whoever_sent_them(self):
+        other = {"login": "robin", "id": 8}
+        for n in range(5):
+            self.shop.issue(10 + n, f"Old {n}", author=other if n % 2 else ME, ago=86400 * 30)
+        with self.assertRaises(intake.PageRefused) as said:
+            self.send()
+        self.assertEqual(str(said.exception), "This project has 5 requests in operation, which is as many as it may have. Dealing with one frees a place: merge it, cancel it or send it to the bin.")
+        self.assertEqual(self.shop.wrote, [])
+        self.floor.most = 6                                                     # its admin's number
+        self.assertTrue(self.send()["started"])
+
+    def test_what_a_person_has_dealt_with_frees_its_place_and_what_only_failed_does_not(self):
+        built, gave = {}, {}
+        get = self.shop.get
+        self.shop.get = lambda path: (built.get(int(path.split("item-")[1].split("&")[0]), []) if path.startswith("pulls?state=all&head=") else
+                                      [{"event": "labeled", "label": {"name": "factory-bin"}, "actor": {"login": gave[int(path.split("/")[1])]}}] if "/events" in path else get(path))
+
+        def change(number, **more):
+            return [{"number": 60, "state": "open", "merged_at": None, "labels": [], "head": {"ref": f"factory/item-{number}", "repo": {"full_name": PROJECT}}, **more}]
+
+        def full():
+            return self.page._in_operation(self.gh, hoppers.settings(config.parse(ASKED)), 5) >= 5
+        for n in range(5):
+            self.shop.issue(10 + n, f"Old {n}")
+        plain, binned = self.shop.issues[10]["labels"], [{"name": "request"}, {"name": "factory-bin"}]
+        self.assertTrue(full())
+        for case, frees in (("closed", True), ("merged", True), ("binned by a person", True), ("its change binned by a person", True), ("taken out of its hopper", True),
+                            ("put in the bin by the factory", False), ("sent back: its change is open", False), ("who put it in the bin is not known", False)):
+            built.clear(), gave.clear()
+            self.shop.issues[10].update(state="open", labels=plain)
+            if case == "closed":
+                self.shop.issues[10]["state"] = "closed"
+            elif case == "merged":
+                built[10] = change(10, state="closed", merged_at=stamp(5))
+            elif case == "taken out of its hopper":
+                self.shop.issues[10]["labels"] = []
+            elif case == "its change binned by a person":
+                built[10], gave[60] = change(10, labels=[{"name": "factory-bin"}]), "robin"
+            elif case.startswith("sent back"):
+                built[10] = change(10)
+            else:
+                self.shop.issues[10]["labels"], gave[10] = binned, {"binned by a person": "robin", "put in the bin by the factory": "github-actions[bot]"}.get(case)
+            with self.subTest(case):
+                self.assertEqual(full(), not frees)
+
+    def test_the_same_words_again_while_the_first_is_in_operation_are_refused(self):
+        self.send()
+        self.page.sent.clear()
+        self.shop.issues[100]["created_at"] = stamp(86400 * 9)
+        with self.assertRaises(intake.PageRefused) as said:
+            self.send()
+        self.assertIn("You have sent this already, and it is still in operation: request 100.", str(said.exception))
+        self.assertEqual(self.send(body="Other words.")["number"], 101)
+        self.shop.issues[100]["state"], self.page.sent = "closed", {}
+        self.shop.issues[101]["created_at"] = stamp(86400 * 9)
+        self.assertTrue(self.send()["started"])
 
     def test_one_send_at_a_time(self):
         self.page.sending.acquire()
@@ -1105,6 +1169,26 @@ class ThroughTheApp(unittest.TestCase):
             floor._page(PROJECT)._builder_limit = lambda gh, projects: FREE
             floor._page(PROJECT)._writes = lambda gh: lambda login: True
             self.assertEqual([(r["number"], r["status"]) for r in floor.my_requests(PROJECT)["requests"]], [(31, "asked")])
+
+    def test_only_an_admin_changes_how_many_may_be_in_operation(self):
+        shop, where = Shop(), f"/api/v1/projects/{PROJECT}/requests-most"
+        get, rights = shop.get, {"push": True}
+        shop.get = lambda path: {**get(path), "id": 9, "permissions": rights} if path == "" else get(path)
+        with mock.patch("urllib.request.urlopen", Writing(shop)):
+            floor = self.floor()
+            floor.talk_store = store.Memory()
+            self.assertEqual(floor.requests_most(PROJECT), 5)
+            self.assertEqual(app.act(floor, where, {}, b'{"most": 9}')[0], 409)
+            rights["admin"] = True
+            for wrong in (b'{"most": 0}', b'{"most": 51}', b'{"most": "9"}', b'{"most": true}', b"{}"):
+                self.assertEqual(app.act(floor, where, {}, wrong)[0], 409, wrong)
+            self.assertEqual(floor.requests_most(PROJECT), 5)
+            self.assertEqual(app.act(floor, where, {}, b'{"most": 9}'), (200, {"most": 9}))
+            self.assertEqual((floor.requests_most(PROJECT), floor.my_requests(PROJECT)["most"]), (9, 9))
+            looking = self.floor(deciding=False)
+            looking.talk_store = floor.talk_store
+            self.assertEqual(app.act(looking, where, {}, b'{"most": 3}')[0], 409)
+        self.assertEqual(shop.wrote, [])
 
     def test_a_send_through_the_floor(self):
         shop = Shop()

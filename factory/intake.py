@@ -32,12 +32,13 @@ THE CHECKS, IN ORDER, so that a caller without a valid key learns nothing about 
     3. the key: one of this project's (401, identical for a wrong key, another project's key, an unknown project and
        a malformed header; past FLOOD refusals a minute, 429)
     4. the key's allowances, PER_HOUR an hour (checked before the body is read, so that a key past it has nothing read,
-       and again under the lock) and its own per_day a day (429, with Retry-After); written down before the body is
+       and again under the lock) (429, with Retry-After); written down before the body is
        read, or nothing is opened (503): an allowance that cannot be written down would not hold
     5. what was sent (400). (The body itself is read after 4, outside the door's one-at-a-time lock, so that a slow
        sender with a key holds up nobody else; it is at most LARGEST bytes, as it said before anything was read.)
     6. asked before, by the same key with the same id: the issue opened then (200)
-    7. the hopper (404), the project archived (409), the factory file (409)
+    7. the hopper (404), as many requests in operation as the project may have (429), the project archived (409), the
+       factory file (409)
     8. the issue (201); GitHub refused (502); not known whether it was opened (504)
 
 NEVER WRITTEN anywhere: a key, or a request's body. The history gets a step with the source's name and the issue's
@@ -92,8 +93,7 @@ PERSON = "person"                         # the kind line of a request sent from
 MADE_KINDS = KINDS                        # the kinds a key can be made with
 PERSON_MERGES_DEFAULT = True              # a new key's built changes wait for a person to merge, unless it is made --merges-by-itself
 BUILDER_START = "factory-builder.yml"    # the builder starter's file: started at once for an owner's brief (docs/REQUESTS.md)
-PER_DAY = 10                     # requests one key may make in a day, unless it was made with another number
-PER_DAY_MOST = 100
+IN_OPERATION, IN_OPERATION_MOST = 5, 50      # requests a project may have in operation at once (Door._in_operation), unless its admin says another number; and the most they may say
 BUILDS_MOST = 20                 # the most builds a key may allow a request; without a number of its own, bin.sent_back
 FLOOD = 60                       # refused keys in a minute, after which a refusal is a 429 (only so that nothing is flooded)
 DUMMY = hashlib.sha256(b"not a key").hexdigest()
@@ -114,7 +114,8 @@ UNMARKED = (502, {"error": "GitHub did not keep the request's mark, so the issue
 REFUSED = (502, {"error": "GitHub refused to open the issue, so nothing was opened."})
 NOT_KNOWN = (504, {"error": "GitHub did not answer in time: it is not known whether the issue was opened. Look on GitHub before asking again."})
 ALLOWANCE = {"error": "This key has made its allowance of requests for the hour. Try again later."}
-PER_DAY_ALLOWANCE = {"error": "This key has made its allowance of requests for the day. Try again later."}
+AS_MANY = "This project has {there} requests in operation, which is as many as it may have. Dealing with one frees a place: merge it, cancel it or send it to the bin."
+UNCOUNTED = (503, {"error": "How many requests are in operation could not be read just now, so nothing was opened. Try again shortly."})
 UNSAVED = (503, {"error": "The request door cannot read or write down what it keeps just now, so it opened nothing. Try again shortly."})
 ASK_ALLOWANCE = {"error": "This key has asked about its requests as often as it may this hour. Try again later."}
 GONE = (409, {"error": "That request's issue is no longer the one the door opened, so nothing is said or done about it."})
@@ -176,31 +177,25 @@ def stored(place) -> list[dict]:
 
 
 def keys_of(place) -> list[dict]:
-    """The project's live keys: [{"label", "hash", "made", "kind", "per_day", "builds", "person_merges"}]. A record that is tampered
+    """The project's live keys: [{"label", "hash", "made", "kind", "builds", "person_merges"}]. A record that is tampered
     with or half written falls to the least a key may do: its kind is "own" or "agent" only when it is exactly that
-    word, and ordinary otherwise; its limits are whole numbers in range, and otherwise the defaults (never none).
-    The one exception: a record with no "per_day" at all was made before keys had one, and has the hour's
-    allowance only (per_day None), as it always had."""
+    word, and ordinary otherwise; its builds are a whole number in range, and otherwise the project's."""
     return [settled(k) for k in stored(place)]
 
 
 def settled(record: dict) -> dict:
     """One key's record as it is used: the kind and the limits read strictly, as keys_of says."""
     kind = record.get("kind") if record.get("kind") in KINDS else "ordinary"
-    per_day = record.get("per_day")
     builds = record.get("builds")
-    # A key made before keys had a day's allowance has no "per_day" at all: it keeps the hour's allowance only, as it
-    # had. One whose "per_day" is there but damaged falls to the default.
     # Merging: a person merges a change built from its requests unless the record says exactly false. Missing, or
     # anything but true or false: a person merges (the safe way, whatever went wrong with the record).
     return {**record, "kind": kind, "person_merges": record.get("person_merges") is not False,
-            "per_day": None if "per_day" not in record else per_day if type(per_day) is int and 1 <= per_day <= PER_DAY_MOST else PER_DAY,
             "builds": builds if type(builds) is int and 1 <= builds <= BUILDS_MOST else None}
 
 
-def new_key(place, label: str, now: datetime.datetime | None = None, kind: str = "ordinary", per_day: int | None = None,
+def new_key(place, label: str, now: datetime.datetime | None = None, kind: str = "ordinary",
             builds: int | None = None, person_merges: bool = PERSON_MERGES_DEFAULT) -> str:
-    """Make a key, keep its hash, and give the key back: the only time it is ever seen. `kind`, `per_day` and
+    """Make a key, keep its hash, and give the key back: the only time it is ever seen. `kind` and
     `builds` are set here, by the person making it, and nowhere else: nothing the door is sent can change them."""
     if not LABEL.fullmatch(label or ""):
         raise IntakeError("A key's label is letters, digits, `.`, `_` and `-`, 40 at most, such as zapier-form.")
@@ -208,8 +203,6 @@ def new_key(place, label: str, now: datetime.datetime | None = None, kind: str =
         raise IntakeError("A key is ordinary (a program's), agent (an agent's) or own (the owner's: its requests are given the go-ahead).")
     if type(person_merges) is not bool:
         raise IntakeError("Whether a person merges what is built from a key's requests is yes or no.")
-    if per_day is not None and not (type(per_day) is int and 1 <= per_day <= PER_DAY_MOST):
-        raise IntakeError(f"--per-day is a whole number from 1 to {PER_DAY_MOST}.")
     if builds is not None and not (type(builds) is int and 1 <= builds <= BUILDS_MOST):
         raise IntakeError(f"--builds is a whole number from 1 to {BUILDS_MOST}.")
     keys = keys_of(place)
@@ -219,7 +212,7 @@ def new_key(place, label: str, now: datetime.datetime | None = None, kind: str =
     while not KEY.fullmatch(key):                    # token_urlsafe(32) is 43 characters; made again in the rare other case
         key = PREFIX + secrets.token_urlsafe(32)
     made = (now or datetime.datetime.now(datetime.timezone.utc)).strftime("%Y-%m-%dT%H:%M:%SZ")
-    record = {"label": label, "hash": hashed(key), "made": made, "kind": kind, "per_day": per_day if per_day is not None else PER_DAY,
+    record = {"label": label, "hash": hashed(key), "made": made, "kind": kind,
               "person_merges": person_merges,
               **({"builds": builds} if builds is not None else {})}
     place.save(KEYS, json.dumps({"keys": [*stored(place), record]}))      # the others as they were kept, not as read
@@ -445,11 +438,8 @@ class Door:
             mine = counts.get(matched["hash"], [])
             if len(mine) >= PER_HOUR:
                 return 429, ALLOWANCE, (("Retry-After", str(max(1, int(3600 - (now - min(mine))) + 1))),)
-            refused_today = self._past_today(state, matched, now)
-            if refused_today:
-                return refused_today
             counts[matched["hash"]] = mine + [now]
-            state["counts"] = counts                 # (a day counts the requests filed: added below, as one is opened)
+            state["counts"] = counts
             if not self._keep(state):
                 # Not written down, the allowance would not hold: the next request would read the old count.
                 return (*UNSAVED, (("Retry-After", "60"),))
@@ -476,10 +466,6 @@ class Door:
             if state is None:
                 return (*UNSAVED, (("Retry-After", "60"),))
             now = self.clock()
-            # The day's allowance asked again: another request of this key may have been filed while this body arrived.
-            refused_today = self._past_today(state, matched, now)
-            if refused_today:
-                return refused_today
             try:
                 sent = json.loads(raw)
             except (ValueError, UnicodeDecodeError, RecursionError):
@@ -520,15 +506,19 @@ class Door:
                     self._keep(state)
                     return 200, {"number": found, "url": f"https://github.com/{self.project}/issues/{found}", "already": True}, ()
             try:
+                most = projects.requests_most(self.project)
+                there = self._in_operation(gh, wanted, most)
+            except Exception:                            # noqa: BLE001  not known: nothing is opened on a guess
+                return (*UNCOUNTED, (("Retry-After", "60"),))
+            if there >= most:
+                return 429, {"error": AS_MANY.format(there=there)}, ()
+            try:
                 repo = gh.get("") or {}
                 if repo.get("archived"):
                     return (*ARCHIVED, ())
                 ids[asked["id"]] = {"opening": True, "at": now}       # written down before GitHub is asked
-                # The day's count with it: a later save that fails cannot lose it. Taken back only where GitHub
-                # refused and nothing was opened.
-                state["days"][matched["hash"]] = state["days"].get(matched["hash"], []) + [now]
                 if not self._keep(state):
-                    # Not written down, neither the allowances nor a retry's search would know of it: nothing is opened.
+                    # Not written down, a retry's search would not know of it: nothing is opened.
                     return (*UNSAVED, (("Retry-After", "60"),))
                 # The builds line wherever the key has a number of its own, even one no lower than the project's today:
                 # if the project later allows more, the request still gets no more than its key allowed.
@@ -545,10 +535,7 @@ class Door:
             except urllib.error.HTTPError as e:
                 if e.code >= 500:                            # GitHub's own failure: it may have opened it, so the "opening" record stays
                     return (*NOT_KNOWN, ())
-                ids.pop(asked["id"], None)                   # refused: nothing was opened, and nothing counted
-                taken = state["days"].get(matched["hash"], [])
-                if now in taken:
-                    taken.remove(now)
+                ids.pop(asked["id"], None)                   # refused: nothing was opened
                 self._keep(state)
                 return (*REFUSED, ())
             except (urllib.error.URLError, OSError, ValueError):
@@ -625,16 +612,6 @@ class Door:
                 "why": "the builder was started; it takes requests in turn between requesters, so this one may not be the one it builds now"}
 
     @staticmethod
-    def _past_today(state: dict, matched: dict, now: float):
-        """The 429 for a key that has filed its per_day requests in the last day (days pruned into `state`), or None."""
-        days = {k: [t for t in v if isinstance(t, (int, float)) and now - t < 86400] for k, v in (state.get("days") or {}).items() if isinstance(v, list)}
-        state["days"] = days
-        today = days.get(matched["hash"], [])
-        if matched["per_day"] is not None and len(today) >= matched["per_day"]:
-            return 429, PER_DAY_ALLOWANCE, (("Retry-After", str(max(1, int(86400 - (now - min(today))) + 1))),)
-        return None
-
-    @staticmethod
     def _tidy(state: dict, keys: list[dict], now: float) -> dict:
         """The ids still remembered: of live keys only, and asked within KEPT_DAYS."""
         live = {k["hash"] for k in keys}
@@ -644,7 +621,7 @@ class Door:
                             if isinstance(v, dict) and isinstance(v.get("at"), (int, float)) and now - v["at"] < KEPT_DAYS * 86400}
                         for h, ids in held.items() if h in live}
         state["counts"] = {h: v for h, v in (state.get("counts") or {}).items() if h in live}
-        state["days"] = {h: v for h, v in (state.get("days") or {}).items() if h in live}
+        state.pop("days", None)                              # (what an older version counted by the day)
         state["asks"] = {h: v for h, v in (state.get("asks") or {}).items() if h in live}
         return state["ids"]
 
@@ -757,6 +734,30 @@ class Door:
         if str(((issue.get("user") or {}).get("login")) or "").lower() != me.lower():
             return False
         return str(issue.get("body") or "").replace("\r\n", "\n").startswith(hoppers.DOOR + "\n" + token_line(token) + "\n")
+
+    def _in_operation(self, gh, wanted: dict, most: int) -> int:
+        """How many requests the project has in operation, whoever sent them, counted as far as `most`. From GitHub alone: an
+        open issue with the door's mark, in a hopper (which only somebody who may write can put it in). It stops counting when
+        a person deals with it: it is closed (cancelled, or closed by its merge), what was built for it is merged, or a person
+        gave it, or what was built for it, the bin's label. Sent back, it is being built again, and counts. What failed
+        counts too: the factory's own label in the bin is no person's. Raises where GitHub cannot be read."""
+        listed = gh.pages("issues?state=open", hoppers.MAX_ISSUES)
+        here = [i for i in listed if isinstance(i, dict) and "pull_request" not in i and type(i.get("number")) is int and hoppers.came_through_door(i) and hoppers.hopper_of(i, wanted)]
+        if len(here) < most:
+            return len(here)
+        label, gave, count = str((wanted.get("bin") or {}).get("label") or "").lower(), self._gave(gh), 0
+
+        def by_a_person(one: dict) -> bool:
+            who = gave(one["number"], label) if label and label in hoppers._labels(one) else None
+            return who is not None and not who.endswith("[bot]")
+        for issue in here:
+            if by_a_person(issue):
+                continue
+            built = self._built(gh, issue["number"])
+            count += not any(p.get("merged_at") or (p.get("state") == "open" and by_a_person(p)) for p in built)
+            if count >= most:
+                break
+        return count
 
     def _built(self, gh, number: int) -> list[dict]:
         """The pull requests built for item `number` (its branch, factory/item-N, in this repository), open or not."""
@@ -1223,7 +1224,6 @@ def pictures_said(cfg: dict, opened: list[dict]) -> dict:
 
 # ── the Request page: a person's own way through the door ─────────────────────────────────────────────────────────
 PAGE_HOPPER = "requests"         # the hopper the page files into: its id, and it must say `pick_up: agent`
-PAGE_PER_DAY = 10                # requests one person may send from the page in a day, on one project (counted from GitHub)
 PAGE_AGAIN = 600                 # seconds within which the same title from the same person is taken as the same request
 PAGE_SHOWN = 5                   # the person's newest requests shown under "Your requests"
 PAGE_PULLS = 100                 # the newest pull requests read once for the whole list, to find what was built for each
@@ -1564,7 +1564,7 @@ class Page(Door):
             may, said = True, ""
         except PageRefused as e:
             may, said = False, str(e)
-        found, now = mine.result(), self.clock()
+        found = mine.result()
         shown = []
         if found:
             self._share(gh, pool)
@@ -1588,16 +1588,16 @@ class Page(Door):
                               **{k: where[k] for k in ("built", "review", "head", "base", "unbin", "resolve") if where.get(k)}})
         finally:
             self._unshare()
-        today = sum(1 for i in found if (lambda age: age is not None and age < 86400)(self._age(i, now)))
-        return {"ready": True, "may": may, **({"why": said} if said else {}), "requests": shown, "today": today, "per_day": PAGE_PER_DAY,
+        return {"ready": True, "may": may, **({"why": said} if said else {}), "requests": shown,
                 **({"branch": self._branch} if getattr(self, "_branch", None) else {})}
 
-    def send(self, gh, projects, cfg: dict, me: dict, title, body, talk: bool = False) -> dict:
+    def send(self, gh, projects, cfg: dict, me: dict, title, body, talk: bool = False, agent=None) -> dict:
         """Send one request as the person, with the go-ahead, and start the builder for it when its limits would start
         it now (named by its item, as "Run workflow" with an item number does). {"number", "url", "said", "started"}
         ("not_known" where GitHub did not say whether it opened the issue). PageRefused when nothing was sent.
         `talk` (a conversation first, v0.131.0): opened WITHOUT the go-ahead label, and nothing is started: the go-ahead
-        comes with the agreed version (go_ahead)."""
+        comes with the agreed version (go_ahead). `agent`: the person's own agent that brings it (agents.Sender), which the
+        issue says."""
         hopper, wanted, why = self.setup(cfg)
         if hopper is None:
             raise PageRefused(why)
@@ -1623,10 +1623,18 @@ class Page(Door):
             same = next((i for i in found if str(i.get("title") or "") == name and (lambda age: age is not None and age < PAGE_AGAIN)(self._age(i, now))), None)
             if same is not None:
                 return self._already(same["number"])
-            if sum(1 for i in found if (lambda age: age is not None and age < 86400)(self._age(i, now))) >= PAGE_PER_DAY:
-                raise PageRefused(f"You have sent {PAGE_PER_DAY} requests to this project in the last day, which is as many as may be sent from here. Try again tomorrow.")
+            words = carried_words(issue_body(me["login"], asked["body"]))
+            same = next((i for i in found if i.get("state") == "open" and str(i.get("title") or "") == name and carried_words(i.get("body")) == words), None)
+            if same is not None:
+                raise PageRefused(f"You have sent this already, and it is still in operation: request {same['number']}. Nothing was sent.")
+            most = projects.requests_most(self.project)
+            there = self._in_operation(gh, wanted, most)
+            if there >= most:
+                raise PageRefused(AS_MANY.format(there=there))
             go = str(wanted["builder"]["go"])
             sentence = f"This request was sent by `{me['login']}` from the Request page of the project's factory floor. What follows is their words."
+            if agent is not None:
+                sentence = AGENT_SENT.format(who=me["login"], agent=agent.label)
             self.sent[name] = (now, None)            # from here on a second press is "already sent", whatever GitHub answers
             try:
                 made = json.loads(post_once(gh, "issues", {"title": name, "body": issue_body(me["login"], asked["body"], kind=PERSON, person_merges=True, sentence=sentence),
@@ -1659,7 +1667,7 @@ class Page(Door):
             raise PageRefused(UNMARKED[1]["error"])
         try:
             projects.histories[self.project].note({"when": datetime.datetime.fromtimestamp(now, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-                                                   "request": number, "step": "requested", "source": "the Request page", "hopper": hopper["id"],
+                                                   "request": number, "step": "requested", "source": "the Request page" if agent is None else f"{me['login']}'s agent ({agent.label})", "hopper": hopper["id"],
                                                    "kind": PERSON, "by": me["login"]})
             projects.histories[self.project].save()
         except Exception:                                # noqa: BLE001 - the issue is open; the history is a picture of it
@@ -1852,9 +1860,10 @@ class Page(Door):
             raise PageRefused("That is not one of your requests.")
         return issue
 
-    def add_words(self, gh, me: dict, number: int, text) -> dict:
+    def add_words(self, gh, me: dict, number: int, text, agent=None) -> dict:
         """The person's words added to their own request, as them: at the end of its issue, quoted as the door quotes, under a line that says who
-        and when. The builder reads the whole issue each time it builds, so its next version has them. -> the issue as it was."""
+        and when. The builder reads the whole issue each time it builds, so its next version has them. `agent`: the person's own agent that brings them,
+        which the next line says. -> the issue as it was."""
         if not isinstance(text, str) or not text.strip():
             raise PageRefused("Say something first.")
         if len(text) > TALK_MESSAGE:
@@ -1865,7 +1874,7 @@ class Page(Door):
             raise PageRefused("That request is finished: send a new one.")
         when = datetime.datetime.fromtimestamp(self.clock(), datetime.timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
         rows = quoted(text.strip())
-        body = str(issue.get("body") or "").replace("\r\n", "\n").rstrip() + "\n\n" + "\n".join([ADDED.format(who=me["login"], when=when), "", *rows]) + "\n"
+        body = str(issue.get("body") or "").replace("\r\n", "\n").rstrip() + "\n\n" + "\n".join([ADDED.format(who=me["login"], when=when), *([AGENT_ADDED.format(agent=agent.label)] if agent is not None else []), "", *rows]) + "\n"
         if CUT in rows or len(body) > WHOLE:
             raise PageRefused("The request and what was added to it are as long as an issue can hold. Send a new request.")
         if any(hoppers.DOOR_CUT_BEFORE.fullmatch(row) for row in rows):
@@ -1951,7 +1960,6 @@ class Page(Door):
 # the factory proposes a numbered snapshot, and Go ahead writing exactly the version the page showed. Who answers is
 # AN ENGINE, behind one narrow seam (Engine, below); none ships, so the conversation is off unless one is fitted.
 TALK_DAYS = 30                   # a conversation is kept this long after its last change, then it is gone
-TALK_PER_DAY = 10                # conversations one person may begin on one project in a day
 TALK_REPLIES = 8                 # the factory's replies in one conversation, at most
 TALK_MESSAGE = 4000              # characters of one message of a person's
 TALK_PIECE = 2000                # characters of one piece of a reply, as the engine hands it over
@@ -1964,6 +1972,11 @@ TALK_GONE = "The conversation could not be read just now, so nothing was done. T
 
 ADDED = "Added from the Request page by `{who}` on {when} UTC:"
 ADDED_SEEN = re.compile(r"Added from the Request page by `([A-Za-z0-9_-]{1,80})` on (\d{4}-\d\d-\d\d) (\d\d:\d\d:\d\d) UTC:")
+
+# What says that a person's own agent did it (agents.py). The name is the person's for it, held to agents.LABEL: it can carry no mention, link or mark.
+AGENT_SENT = "This request was sent by `{who}`'s agent ({agent}), for them, through the project's factory floor. What follows is the agent's words."
+AGENT_ADDED = "Written by their agent ({agent})."
+AGENT_ADDED_SEEN = re.compile(r"Written by their agent \(([A-Za-z0-9 .-]{1,30})\)\.")
 
 
 def unquoted(rows: list[str]) -> str:
@@ -1985,6 +1998,8 @@ def added(body) -> list[dict]:
         seen = ADDED_SEEN.fullmatch(line)
         if seen:
             found.append({"who": "person", "by": seen[1], "at": f"{seen[2]}T{seen[3]}Z", "text": []})
+        elif found and not found[-1]["text"] and (by := AGENT_ADDED_SEEN.fullmatch(line)):
+            found[-1]["by"] += f"'s agent ({by[1]})"
         elif found:
             found[-1]["text"].append(line)
     return [{**one, "text": unquoted(one["text"])} for one in found]
@@ -2077,19 +2092,15 @@ class Talks:
         return self.reply_for(number, turn, [{"who": t["who"], "text": t["text"]} for t in value["turns"][:turn]])
 
     def reserve(self, me: dict) -> None:
-        """Before anything is opened: count this conversation against the person's day, with a conditional write, which
-        also proves the store can be written now. TalkError where refused (past the day's bound, or no store)."""
+        """Before anything is opened: show that the store can be written now. TalkError where it cannot."""
         from . import store as stores
-        day = datetime.datetime.fromtimestamp(self.clock(), datetime.timezone.utc).strftime("%Y%m%d")
         try:
-            count = self.store.count(f"talk-day/{self.project.lower()}/{int(me['id'])}/{day}", 1, self.clock() + 2 * 86400)
+            self.store.put(f"talk-ready/{self.project.lower()}/{int(me['id'])}", {}, self.clock() + 3600)
         except stores.StoreError:
             raise TalkError(TALK_GONE) from None
-        if count > TALK_PER_DAY:
-            raise TalkError(f"You have begun {TALK_PER_DAY} conversations on this project today, which is as many as may be begun.")
 
     def begin(self, number: int, me: dict, brief: str) -> dict:
-        """A conversation on request `number`, its brief as the first message (counted already: `reserve`). One
+        """A conversation on request `number`, its brief as the first message (`reserve` went before). One
         conversation for a request."""
         from . import store as stores
         try:
@@ -2247,17 +2258,16 @@ def main(argv: list[str] | None = None) -> int:
                          help="new: a person merges what is built from its requests (the default)")
     merging.add_argument("--merges-by-itself", dest="person_merges", action="store_const", const=False,
                          help="new: what is built from its requests may merge by itself, as factory.yml's merge_by_itself says")
-    key.add_argument("--per-day", type=int, default=None, help=f"new: requests a day, 1 to {PER_DAY_MOST} ({PER_DAY} unless said)")
     key.add_argument("--builds", type=int, default=None, help=f"new: builds a request may use, 1 to {BUILDS_MOST} (the project's bin.sent_back unless said, and never more)")
     args = parser.parse_args(argv)
-    if args.action != "new" and (args.kind, args.per_day, args.builds, args.person_merges) != (None, None, None, None):
-        print(f"--kind, --per-day, --builds, --person-merges and --merges-by-itself are for making a key (key new), not for key {args.action}. To change what a key may do, "
+    if args.action != "new" and (args.kind, args.builds, args.person_merges) != (None, None, None):
+        print(f"--kind, --builds, --person-merges and --merges-by-itself are for making a key (key new), not for key {args.action}. To change what a key may do, "
               "revoke it and make another.", file=sys.stderr)
         return 2
     try:
         place = place_for(args.project, args.keep)
         if args.action == "new":
-            made = new_key(place, args.label or "", kind=args.kind or "ordinary", per_day=args.per_day, builds=args.builds,
+            made = new_key(place, args.label or "", kind=args.kind or "ordinary", builds=args.builds,
                            person_merges=PERSON_MERGES_DEFAULT if args.person_merges is None else args.person_merges)
             print(made)                                  # the key, once, and nothing else on standard output
             print(f"Made key {args.label} for {args.project}. It is shown this once: put it in the tool that will send requests, as a secret. "
@@ -2266,8 +2276,7 @@ def main(argv: list[str] | None = None) -> int:
             keys = keys_of(place)
             for k in keys:
                 kind = "own (the owner's: its requests are given the go-ahead)" if k["kind"] == "own" else k["kind"]
-                day = f"{k['per_day']} a day" if k["per_day"] is not None else "no day's allowance (made before keys had one; the hour's applies)"
-                print(f"{k['label']}  {kind}, {day}, "
+                print(f"{k['label']}  {kind}, "
                       f"{str(k['builds']) + ' builds' if k['builds'] else 'builds as the project allows'}, "
                       f"{'a person merges' if k['person_merges'] else 'may merge by itself'}, made {k.get('made') or 'at an unknown time'}")
             if not keys:

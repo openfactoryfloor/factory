@@ -540,13 +540,13 @@ const THEMES = [{"name": "classic", "label": "Classic", "drawing": "factory"}, {
   #mine { display: contents; } #mine h2:focus, #mine h3:focus { outline: none; } body:not([data-section="me"]) #appearance { display: none; }
   #appearance { margin: 0 22px 24px !important; max-width: 996px; box-sizing: border-box; } body[data-section="me"] #panel { padding-bottom: 16px; } #appearance .look { margin: 0; }
   @media (max-width: 760px) { #appearance { margin: 0 10px 24px !important; } }
-  :is(#agents .join, .s-key) input { box-sizing: border-box; font: 14px var(--sans); color: var(--ink); background: var(--floor); border: 1px solid var(--rule); border-radius: 6px; padding: 6px 8px; }
+  :is(#agents .join, #at-once, .s-key) input { box-sizing: border-box; font: 14px var(--sans); color: var(--ink); background: var(--floor); border: 1px solid var(--rule); border-radius: 6px; padding: 6px 8px; }
   body[data-section="me"] #topbar span { visibility: hidden; } body.rail-in[data-section="me"] #topbar { display: none; }      /* these are the person's, not the project's */
   #agents p { margin: 8px 0; } #agents code { display: block; overflow-wrap: anywhere; background: var(--floor); border: 1px solid var(--rule); border-radius: 6px; padding: 8px 10px; margin: 4px 0; }
   #agents .asks { list-style: none; display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0 14px; padding: 0; } #agents .asks li { padding: 6px 12px; border-radius: 14px 14px 14px 3px; background: var(--floor); }
   #agents .one { border-top: 1px solid var(--rule); padding: 10px 0; } #agents .line { display: flex; align-items: center; justify-content: space-between; gap: 12px; } #agents .line button { flex: none; } #agents .soft { color: var(--soft); font-size: 13px; }
   #agents details label { display: block; } #agents .join { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 4px 0 10px; } #agents .join input { width: min(260px, 60vw); }
-  #agents .go { background: var(--accent); border-color: var(--accent); color: var(--card); font-weight: 600; } #agents .said:empty { display: none; }
+  #agents .go { background: var(--accent); border-color: var(--accent); color: var(--card); font-weight: 600; } #agents a.go { display: inline-block; padding: 6px 12px; border-radius: 6px; text-decoration: none; } #agents .said:empty { display: none; }
   body:not([data-section="floor"]) #star, #star[hidden], #signin:not([hidden]) ~ #star, #nofloor:not([hidden]) ~ #star, #looking:not([hidden]) ~ #star, #notsetup:not([hidden]) ~ #star { display: none; }
 </style>
 </head>
@@ -1073,7 +1073,7 @@ function showAsk() {
     form.hidden = !got.may || !!talking; go.disabled = !!got.at || sending;
     need.replaceChildren(); if (got.may && got.talk_needs) need.append(needsKey(got.talk_needs));
     if (!got.may) top.append(el("p", null, got.why || "You need write access to send requests."));
-    else top.append(el("p", "quiet", (got.today || 0) + " of " + got.per_day + " requests used in the last day"));
+    else if (got.most) top.append(el("p", "quiet", "At most " + got.most + " requests in operation at once. Dealing with one frees a place."));
     list.append(el("div", "k", "Your requests"));
     if (!(got.requests || []).length) list.append(el("p", "quiet", "None yet."));
     for (const r of got.requests || []) {
@@ -4534,17 +4534,33 @@ function whereItLooks(agent, said) {
     await send("agents/limit", all.checked ? {id: agent.id, all: true} : {id: agent.id, organisations: on}); await openAgents();
   }, said));
 }
+// Claude's own page for adding a connector, filled in with this floor's name and address (never the key):
+// claude.com/docs/connectors/building/directory-vs-custom
+function toClaude(address) {
+  const a = el("a", "go", "Connect to Claude"); a.target = "_blank"; a.rel = "noopener noreferrer";
+  a.href = "https://claude.ai/customize/connectors?modal=add-custom-connector&connectorName=" + encodeURIComponent("Open Factory Floor") + "&connectorUrl=" + encodeURIComponent(address);
+  return a;
+}
+const steps = (...all) => add(el("ol"), ...all.map(one => add(el("li"), ...one)));
 function drawAgents(d, list, made) {
-  const said = el("p", "said"), title = el("h3", null, made ? made.label + " can look now" : "Your agents"); said.setAttribute("role", "status"); title.tabIndex = -1;
-  if (made) return d.replaceChildren(title, el("p", null, "Copy its key. You will not see this again."), ...copied("export FACTORY_AGENT_KEY=" + made.key, said), el("p", null, "Give your agent this address:"), ...copied(made.address, said),
+  const said = el("p", "said"), title = el("h3", null, made ? "Give " + made.label + " its key" : "Connect your AI assistant (MCP)"); said.setAttribute("role", "status"); title.tabIndex = -1;
+  if (made) return d.replaceChildren(title, el("p", null, "You will not see this again. Copy it before you leave this page."), ...copied(made.key, said),
+    el("h4", null, "Claude"), steps([toClaude(made.address), " opens Claude in a new tab, filled in."], ["Under sign-in choose ", el("b", null, "API key"), ", sent as ", el("b", null, "Authorization: Bearer"), "."], ["Paste the key, then press ", el("b", null, "Add"), "."]),
+    el("p", "soft", "Use your own Claude plan. On a Team or Enterprise plan, everybody there would use your key."),
+    el("h4", null, "Claude Code"), el("p", null, "Paste this into a terminal:"), ...copied("export FACTORY_AGENT_KEY=" + made.key + " && claude mcp add --transport http --scope user factory " + made.address + " --header \"Authorization: Bearer $FACTORY_AGENT_KEY\"", said),
+    el("h4", null, "Anything else"), el("p", null, "Give it this address, and the key:"), ...copied(made.address, said),
     el("p", null, "Then ask it: “What is waiting in my factory?”"), said, pressed(el("button", null, "Done"), openAgents, said));
   const name = el("input"), label = el("label", null, "Name it"), go = el("button", "go", "Connect an agent"); name.type = "text"; name.maxLength = 30; name.id = "agents-name"; name.placeholder = "Claude"; name.autocomplete = "off"; label.htmlFor = name.id;
   pressed(go, async () => { await send("agents/start", {label: name.value.trim() || name.placeholder, all: true}); location.assign("/signin/agent"); }, said);
   const rows = list.agents.map(a => { const off = pressed(el("button", null, "Turn off"), async () => { await send("agents/off", {id: a.id}); await openAgents(); }, said); off.setAttribute("aria-label", "Turn off " + a.label);
-    return add(el("div", "one"), add(el("div", "line"), add(el("span"), el("b", null, a.label), el("span", "soft", " Read only. " + (a.used ? "Last used " + a.used + "." : "Not used yet."))), off), whereItLooks(a, said)); });
-  d.replaceChildren(title, el("p", null, "Ask your own AI, such as Claude Code or Codex, how your factory is doing, without opening this page:"),
-    add(el("ul", "asks"), ...["What is waiting for me?", "Why was this change sent back?", "What is ready to release?"].map(q => el("li", null, "“" + q + "”"))),
-    label, add(el("div", "join"), name, go), said, el("p", "soft", "It can look, not press. What it reads goes to whoever makes it. It goes on when you sign out, for up to six months."), ...rows);
+    const asks = (a.may || []).includes("ask") && list.asking, lets = el("input"); lets.type = "checkbox"; lets.checked = asks;
+    lets.addEventListener("change", async () => { lets.disabled = true; said.textContent = ""; try { await send("agents/limit", {id: a.id, asks: lets.checked}); await openAgents(); } catch (e) { lets.checked = !lets.checked; lets.disabled = false; said.textContent = String(e.message || e); } });
+    return add(el("div", "one"), add(el("div", "line"), add(el("span"), el("b", null, a.label), el("span", "soft", (asks ? " Can send requests. " : " Read only. ") + (a.used ? "Last used " + a.used + "." : "Not used yet."))), off), list.asking ? add(el("label"), lets, document.createTextNode(" Let it send requests")) : null, whereItLooks(a, said)); });
+  d.replaceChildren(title, el("p", null, list.asking ? "Ask Claude, or another assistant, what your factory is doing, and have it send requests." : "Ask Claude, or another assistant, what your factory is doing: “What is waiting for me?”"),
+    steps(["Name it. This is just a label."], ["Press ", el("b", null, "Connect an agent"), ". GitHub checks who you are and brings you back here."], ["Copy the key you are shown, and give it to your assistant."]),
+    label, add(el("div", "join"), name, go), said,
+    add(el("ul", "soft"), el("li", null, list.asking ? "It can read, and send requests where you let it. It can never merge or release." : "It can read. It can never merge or release."),
+      el("li", null, "What it reads goes to whoever makes it."), el("li", null, "It goes on when you sign out, for up to six months. Turn it off here.")), ...rows);
 }
 async function openAgents() {
   const here = () => document.getElementById("agents"); let list = null, made = null, wrong = "";      // (gone, where the person has left Settings meanwhile)
@@ -4693,6 +4709,22 @@ function projectKeysCard() {
   }
   return box;
 }
+// How many requests the project may have in operation at once: for an admin to change, for the rest of its writers to read.
+// It comes with the person's own requests; where requests are off there is none.
+let atOnce = null;
+function atOnceCard() {
+  const box = card("Requests in operation"), body = add(el("div"), keyWait()), said = el("p", "said"), of = project; box.id = "at-once"; said.setAttribute("role", "status");
+  const draw = most => {
+    if (!most) return box.remove();
+    atOnce = {of, most};
+    if (access.standing !== "admin") return body.replaceChildren(el("p", null, "At most " + most + " at once."));
+    const number = el("input"), label = el("label", null, "At most, at once "); number.type = "number"; number.min = 1; number.max = 50; number.value = most;
+    body.replaceChildren(add(label, number), " ", pressed(el("button", null, "Save"), async () => { draw((await send("projects/" + of + "/requests-most", {most: Number(number.value)})).most); said.textContent = "Saved."; }, said));
+  };
+  if (atOnce && same(atOnce.of, of)) draw(atOnce.most);
+  else api("projects/" + of + "/my-requests").then(got => draw(got.most), e => { body.replaceChildren(); said.textContent = String(e.message || e); });
+  return add(box, body, said, el("p", "note", "Being built, or waiting for a person. At this many, no more can be sent until one is dealt with."));
+}
 function orgKeyCard(o) {
   if (!keysHere() || orgKeysOf !== o || !orgKeys || !orgKeys.here || !orgKeys.may) return null;
   const own = orgKeys.level === "person", save = async body => { orgKeys = await send("keys", own ? body : {...body, of: o}); await askKeys(true); };
@@ -4702,7 +4734,8 @@ function myKeyCard() {
   const box = card("Your AI key"), body = add(el("div"), keyWait()), said = el("p", "warn"); said.setAttribute("role", "status");
   const draw = got => body.replaceChildren(got.given ? el("p", null, "Whoever runs this floor has set one for everybody.") : got.here ? keyRow("", got.key, async b => { draw(await send("keys", b)); askKeys(true); }) : el("p", null, "Keys are not kept here."));
   api("keys").then(draw, e => { body.replaceChildren(); said.textContent = String(e.message || e); });
-  return add(box, body, said, el("p", "note", "Used where a project and its organisation have none."));
+  return add(box, body, said, el("p", "note", "Used where a project and its organisation have none."),
+    el("p", "note", "A Claude subscription cannot be used here: it needs an API key." + (me.agents ? " To use your subscription, connect your own Claude below." : "")));
 }
 /* ── a person's own settings ─── */
 // (0.160.45, the owner's word) At #/settings: their AI key, their agents, and Appearance (the page's own, under the panel).
@@ -4714,7 +4747,7 @@ function drawMine(panel) {
   panel.replaceChildren(add(page, head, known === "waiting" ? add(card(null), waitRows(3)) : null));
   if (known !== "in") return;
   if (me.ai_keys) page.append(myKeyCard());
-  if (me.agents) { const d = card("Your agents"); d.id = "agents"; page.append(add(d, keyWait())); openAgents(); }
+  if (me.agents) { const d = card("Connect your AI assistant (MCP)"); d.id = "agents"; page.append(add(d, keyWait())); openAgents(); }
 }
 /* ── the sections ───────────────────────────────────────────────────────────── */
 const keysHere = () => !!me && !!me.ai_keys;      // people may keep AI keys of their own on this floor (above)
@@ -4910,6 +4943,7 @@ function sectionSettings() {
   for (const [id, [title, words]] of Object.entries(MERGE_SAID)) merging.append(add(el("div", "s-opt" + (shape.merge_by_itself === id ? " on" : "")), shape.merge_by_itself === id ? icon("check", "This project") : el("span", "ico"), add(el("div"), el("b", null, title), el("div", "note", words))));
   put(merging);
   if (keysHere()) put(projectKeysCard());
+  if (access && (access.may || []).includes("decide")) put(atOnceCard());
   const b = shape.builder, builder = card("The builder"), set = rows => rows.filter(r => r[1]);      // what is not set is left out
   if (shape.hoppers_error) builder.append(el("p", "warn", "The hoppers in factory.yml cannot be used: " + short(shape.hoppers_error, 150)));
   if (!b) builder.append(el("p", "note", "No builder."));

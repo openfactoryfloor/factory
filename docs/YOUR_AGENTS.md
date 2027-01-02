@@ -1,14 +1,21 @@
 # Your agents
 
-Ask your own AI (Claude Code, Codex, a script) how your factory is doing, without opening the floor: what is waiting for you, why a change was sent back, what is ready to release. **It can look, and nothing else.**
+Ask your own AI (Claude Code, Codex, a script) how your factory is doing, without opening the floor: what is waiting for you, why a change was sent back, what is ready to release. Where whoever runs the floor and you both let it, it can also send requests. **It can never merge, release, send back or cancel.**
 
 From 0.157.0. **Off on every floor unless whoever runs it turns it on, and not yet run against a real GitHub or a real AWS.** Everything below is tested against made-up ones.
 
 ## Connect one
 
-1. On your factory's page, open the menu beside your name, press **Settings**, and look under **Your agents**.
-2. Name it and press **Connect an agent**. GitHub is asked who you are, once.
-3. Copy the key and the address, and give both to your agent. The key is shown once.
+1. On your factory's page, open the menu beside your name, press **Settings**, and look under **Connect your AI assistant (MCP)**.
+2. Name it (just a label) and press **Connect an agent**. GitHub is asked who you are, once.
+3. Copy the key. It is shown once.
+4. Give it to your assistant:
+   - **Claude:** press **Connect to Claude**. Claude opens with the name and address filled in. Choose **API key**, sent as **Authorization: Bearer**, and paste the key. Where it is not offered, choose **No sign-in** and add a request header, `authorization`, with `Bearer` and the key. Use your own plan: on a Team or Enterprise plan only an owner can add it, and everybody there would use your key. A free plan has room for one.
+   - **Claude Code:** paste the line shown. `claude mcp list` says whether it worked.
+
+   ```
+   claude mcp add --transport http --scope user factory https://YOUR-FLOOR/mcp --header "Authorization: Bearer $FACTORY_AGENT_KEY"
+   ```
 
 An agent that speaks [MCP](https://modelcontextprotocol.io) is given the address `https://YOUR-FLOOR/mcp` and the key as a header, `Authorization: Bearer KEY`. Anything else can ask by address: `/agent/...` answers what the page's own `/api/v1/...` answers.
 
@@ -16,13 +23,13 @@ An agent that speaks [MCP](https://modelcontextprotocol.io) is given the address
 curl -H "Authorization: Bearer $FACTORY_AGENT_KEY" https://YOUR-FLOOR/agent/projects
 ```
 
-A few apps take an address and no key. Those cannot be connected yet.
+A few apps take an address and no key. Those cannot be connected yet. Connecting to Claude this way follows [its documentation](https://claude.com/docs/connectors/building/directory-vs-custom) and has not been tried against Claude itself.
 
 ## What it can do
 
-It has the looks on [the one list](API.md#every-address-on-one-list): your projects, where every change stands, what happened, what it cost, your own requests. It sees what you see and no more. Its answers say what *it* may do, look, and never what you may decide.
+It has the looks on [the one list](API.md#every-address-on-one-list): your projects, where every change stands, what happened, what it cost, your own requests. It sees what you see and no more. Its answers say what *it* may do, and never what you may decide.
 
-It cannot ask for work, merge, reject, release or give a go-ahead. When something needs you, its answer has one link.
+It cannot merge, reject, release, send back, cancel or give a go-ahead. When something needs you, its answer has one link.
 
 **What it reads goes to whoever makes it.** If your project is private, that is private work going to them.
 
@@ -32,13 +39,27 @@ It cannot ask for work, merge, reject, release or give a go-ahead. When somethin
 
 **Titles and names are other people's words.** Each answer by MCP says so first. An agent that does as a title tells it is a risk of the agent's own, and looking is all it could do here.
 
+## Let it send requests
+
+**Off unless whoever runs the floor [switched it on](#for-whoever-runs-a-floor).** Then each of your agents has a box under it, **Let it send requests**, not ticked. Ticked, the agent has two more tools, by MCP only:
+
+- `ask` sends a request for one project, as the Requests page does. The builder starts on it as soon as it is free.
+- `talk` adds words to one of your own requests, for the builder's next version. One still being talked over on the page is yours to answer there.
+
+It brings finished words, so this spends no AI key. The builder spends what it always does.
+
+- **On GitHub** the request is opened by your account and says "This request was sent by `you`'s agent (Claude), for them". Words it adds say so too.
+- **What comes of it always waits for a person to merge**, whatever `merge_by_itself` says.
+- It shares the project's [limit on requests in operation](REQUESTS.md) with everybody else.
+- Take the tick away, or turn the agent off, and its next try is refused.
+
 ## Keep it to some organisations
 
-Under **Your agents**, open "In all your organisations" and tick those it may look in. It then sees no other, nor any you join later. Only the box "All, and any you join later" lets it see all of them again.
+Under it, open "In all your organisations" and tick those it may look in. It then sees no other, nor any you join later. Only the box "All, and any you join later" lets it see all of them again.
 
 ## Turn one off
 
-**Your agents**, then **Turn off**. It stops at its next question. **It goes on when you sign out.** Losing a project on GitHub stops them seeing it, within five minutes.
+In the same place, **Turn off**. It stops at its next question. **It goes on when you sign out.** Losing a project on GitHub stops them seeing it, within five minutes.
 
 One also ends by itself: after 30 days unused, or six months.
 
@@ -48,6 +69,14 @@ One also ends by itself: after 30 days unused, or six months.
 |---|---|
 | `FACTORY_AGENTS=on` (`--agents on`) | Lets people connect agents. Only on a floor [serving the records in its store](SERVERLESS.md#serving-the-records-factory_projectsstore) that signs people in with one click. Anything else: nothing is started |
 | `FACTORY_AGENTS_SINCE=2027-01-31T09:00:00Z` | Refuses every agent made before then |
+
+**To let agents send requests** on the floor, or to stop them, at once and for everybody. Nothing else changes, and nobody's agent sends any until its person ticks its box:
+
+```
+.venv/bin/python -m factory.agents --hosted https://YOUR-FLOOR --store dynamodb://TABLE asking on
+```
+
+The privacy notice people see must say first that an agent may send requests.
 
 To turn off one person's, from your copy of Open Factory Floor (`gh api users/LOGIN --jq .id` says the number; they can connect again):
 
@@ -139,7 +168,7 @@ Then `--agents off`, and the `off all` it prints. The agent gets 404, and the co
 
 | In the store | What it holds |
 |---|---|
-| `agent/HASH` | Under a hash of the key, which is never kept: whose it is (GitHub's number), its name, the organisations it is held to (`null` for all of them, never an empty list), when it was made, the day it was last used, which `agentpass` it looks with |
+| `agent/HASH` | Under a hash of the key, which is never kept: whose it is (GitHub's number), its name, the organisations it is held to (`null` for all of them, never an empty list), whether its person lets it send requests, when it was made, the day it was last used, which `agentpass` it looks with |
 | `agents/PERSON` | That person's agents, ten at most, and the name of their `agentpass` |
 | `agentpass/PERSON.ID` | One pair of GitHub tokens for all of that person's agents, **locked** for words that name its kind and the person. It is kept and renewed as [a sign-in is](SERVERLESS.md), for six months at most, and only while it is used. Refused by GitHub, it ends, and its agents with it |
 | `agentpass-renewing/…`, `agentpass-refused/…` | As `renewing/` and `refused/`, for it |
@@ -148,10 +177,12 @@ Then `--agents off`, and the `off all` it prints. The agent gets 404, and the co
 | `agentspent/PERSON` | How many questions that person's agents had GitHub charge for, by the minute, for the last hour |
 | `agenttrips/PERSON` | When GitHub made a token for this person in the last hour |
 | `connecting/HASH`, `agentattempt/HASH` | An agent being connected, ten minutes at most: its name, and for a moment the pair and the verifier, both **locked** |
+| `settings/agents-ask` | Whether agents may send requests on this floor. Not there: no |
 | `agentfresh/PERSON/PROJECT` | For a minute: a new reading was asked for |
 
 - **An agent never holds your GitHub access, only its key.** The floor looks with a pass of its own, apart from your sign-in.
-- **The floor cannot write for an agent.** What answers it holds a word in place of a token. The token is put on in one place, which sends a `GET` to `api.github.com` and refuses everything else, GraphQL and redirects included.
+- **The floor cannot write for an agent that looks.** What answers it holds a word in place of a token. The token is put on in one place, which sends a `GET` to `api.github.com` and refuses everything else, GraphQL and redirects included.
+- **For an agent that asks, three exact writes to that one project, and no other:** an issue opened as a request a person merges; a request's issue given its words again with more at the end, or closed; and the builder started for one item. The floor's switch, the person's tick and the person's rights on GitHub are all asked afresh for each.
 - **So two things differ from the page.** An agent is told whether there are pictures and given a link, never a picture: which ones the page showed *you* is written down with what you decide, and an agent's look must never pass for yours. And a reading made for an agent lacks what only GraphQL says, so it is kept apart (`agents.reading.json`), never shown to people and never put in the project's history. An agent is given a person's reading when that is the newer.
 - **Connecting is held to three an hour**, and refused when GitHub has already made six tokens for the person in the hour. GitHub drops the oldest past ten, which would sign somebody out. Nothing an agent does begins a trip through GitHub.
 - **An agent may ask 60 times a minute and 1,000 an hour**, and "Read again" once a minute for each project, if [the tenth](#what-it-can-do) allows it. The first two are counted by each copy of the function alone, so with several copies running the true limit is higher; the routes' own limits hold for all.

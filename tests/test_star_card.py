@@ -53,11 +53,11 @@ class WhatThePrivacyNoticeSays(unittest.TestCase):
         kept = set(re.findall(r'localStorage\.setItem\(("[^"]+"|[A-Z_]+)', PAGE))
         names = {k.strip('"') if k.startswith('"') else re.search(k + r' = "([^"]+)"', PAGE).group(1) for k in kept}
         # how the page looks; what was folded open; which project's floor; whether it reads again by itself; a dismissed request
-        self.assertEqual(names, {"factory.theme", "factory.folds", "factory.floor", "factory.refresh", "factory.star"})
+        self.assertEqual(names, {"factory.theme", "factory.folds", "factory.floor", "factory.refresh", "factory.star", "factory.menu"})
         briefly = set(re.findall(r'briefly\("([^"]+)", ', PAGE))
         self.assertEqual(briefly, {"factory.left", "factory.ended"})       # (for the tab's life only: why it left a project or signed you out)
         self.assertIn("sessionStorage.setItem(key, value)", PAGE)
-        self.assertEqual(PAGE.count("localStorage.setItem("), 5)
+        self.assertEqual(PAGE.count("localStorage.setItem("), 6)
 
 
 if __name__ == "__main__":

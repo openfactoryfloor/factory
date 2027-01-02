@@ -62,6 +62,15 @@ console.log(JSON.stringify({at, still: section, pushed, panel: els.panel.text(),
         self.assertLess(fresh.index('if (section === "me") { listSections(); return; }'), fresh.index("drawnSection"))
         self.assertIn("if (was && was.dataset.known === known) return;", function("drawMine"))
 
+    def test_get_a_key_is_the_providers_own_documented_page_in_a_new_tab_wherever_a_key_is_asked_for(self):
+        self.assertIn('anthropic: {name: "Anthropic", get: "https://platform.claude.com/keys/api-keys"}', PAGE)      # as platform.claude.com/docs/en/get-api-key names it
+        link = function("getKey")
+        for need in ('a.href = KEY_KIND[KEY_NEW].get', 'a.target = "_blank"', 'a.rel = "noopener noreferrer"'):
+            self.assertIn(need, link)
+        self.assertIn("getKey()", function("keyRow"))                              # the field itself: personal, project and organisation
+        self.assertIn("getKey()", function("needsKey"))
+        self.assertNotIn("openMyKey", PAGE)                                        # the window it opened is gone: Settings has the key
+
 
 if __name__ == "__main__":
     unittest.main()

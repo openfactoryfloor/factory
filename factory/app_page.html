@@ -965,9 +965,9 @@ const whyOf = why => why ? add(el("p", "warn"), icon("warn", "Warning"), " " + w
 // EVERY PART THAT NEEDS AN AI KEY says so in its own place with this one line, where none works for this person here: `needs` is the server's
 // word ("key": there is none; "working": what there is has stopped). The link goes to the project's own for its admin, else to the person's.
 function needsKey(needs) {
-  const a = el("a", null, needs === "key" ? "Add a key" : "Replace it"); a.href = address("settings");
-  a.addEventListener("click", e => { e.preventDefault(); if (!access || access.standing !== "admin") return openMyKey(); goSection("settings"); const at = document.querySelector("#keys input, #keys button"); if (at) at.focus(); });
-  return add(el("p", "warn"), icon("key"), needs === "key" ? " You need to add an AI key to talk a request through first. " : " The AI key here has stopped working. ", a);
+  const a = el("a", null, needs === "key" ? "Add a key" : "Replace it"); const own = !access || access.standing !== "admin"; a.href = address(own ? "me" : "settings");
+  a.addEventListener("click", e => { e.preventDefault(); goSection(own ? "me" : "settings"); if (own) return; const at = document.querySelector("#keys input, #keys button"); if (at) at.focus(); });
+  return add(el("p", "warn"), icon("key"), needs === "key" ? " You need to add an AI key to talk a request through first. " : " The AI key here has stopped working. ", a, " · ", getKey());
 }
 let asksAgain = null, asksFirst = null, asksKept = null;      // (asksFirst: openAtOnce; asksKept: this person's requests as last listed, and of which project)
 // (0.160.30) What is still to come in a section: grey rows, in the one loading style (`.sk`), until the answer takes their place.
@@ -4591,9 +4591,16 @@ queueMicrotask(drawSection);                              // (when the address h
 // PEOPLE'S OWN AI KEYS (0.160.31): this project's, its organisation's, the person's own. The nearest wins. The page is only ever told a
 // key's kind, its last four characters, who put it there and when: what is pasted here is sent once and let go.
 let projectKeys = null, orgKeys = null, orgKeysOf = null;
-const KEY_KIND = {anthropic: "Anthropic"}, KEY_LEVEL = {project: "This project", organisation: "Organisation", person: "You"};
+// (0.160.45, the owner's word) Each provider: its name, and its own page for making a key (Anthropic's as its documentation gives it:
+// https://platform.claude.com/docs/en/get-api-key). A plain link, pressed by the person: nothing is fetched from there, and nothing comes back.
+const KEY_KIND = {anthropic: {name: "Anthropic", get: "https://platform.claude.com/keys/api-keys"}}, KEY_NEW = "anthropic";      // (KEY_NEW: the one a new key is for)
+function getKey() {
+  const a = add(el("a", null, "Get a key"), "\u00a0", icon("away")); a.href = KEY_KIND[KEY_NEW].get; a.target = "_blank"; a.rel = "noopener noreferrer"; a.title = "Opens " + KEY_KIND[KEY_NEW].name + " in a new tab";
+  return a;
+}
+const KEY_LEVEL = {project: "This project", organisation: "Organisation", person: "You"};
 const KEY_BAD = {project: "This project's AI key", organisation: "The organisation's AI key", person: "Your AI key"};
-const keyName = k => (Object.hasOwn(KEY_KIND, k.kind) ? KEY_KIND[k.kind] : "AI key") + " · …" + k.last4;
+const keyName = k => (Object.hasOwn(KEY_KIND, k.kind) ? KEY_KIND[k.kind].name : "AI key") + " · …" + k.last4;
 const keyWhy = k => k.stopped.why === "credit" ? "has no credit left, or is over its limit" : "has stopped working";
 const ownKeys = o => !!o && !!myLogin() && same(o, myLogin());
 async function askKeys(again) {
@@ -4617,18 +4624,18 @@ function keyBanner() {
 }
 // One key: what it is and who set it, or the field to paste one. `save(body)` sends, where this person may.
 function keyRow(name, k, save, state_) {
-  const row = el("div", "s-key"), said = el("p", "warn"), acts = el("div", "acts"); said.hidden = true; said.setAttribute("role", "status");
+  const row = el("div", "s-key"), said = el("p", "warn"), acts = el("div", "acts"), hint = add(el("p", "note"), getKey(), " Make a key there, copy it, paste it here."); hint.hidden = true; said.hidden = true; said.setAttribute("role", "status");
   const doing = (b, body) => async () => { b.disabled = true; said.hidden = true; try { await save(body()); } catch (e) { said.textContent = String(e.message || e); said.hidden = false; b.disabled = false; } };
   const field = () => {
     const i = el("input"), b = smallButton("Save", true, () => go()), go = doing(b, () => { const key = i.value.trim(); i.value = ""; return {key}; });
-    i.type = "password"; i.placeholder = "Paste an Anthropic API key"; i.autocomplete = "off"; i.spellcheck = false; i.setAttribute("aria-label", "API key: " + name);
+    i.type = "password"; i.placeholder = "Paste an " + KEY_KIND[KEY_NEW].name + " API key"; i.autocomplete = "off"; i.spellcheck = false; i.setAttribute("aria-label", "API key: " + name);
     i.addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); go(); } });
-    acts.replaceChildren(i, b); return i;
+    acts.replaceChildren(i, b); hint.hidden = false; return i;
   };
   const at = k && Number.isInteger(k.at) ? (Date.now() / 1000 - k.at) : null;
   const words = add(el("div", "what"), name ? el("b", null, name) : null, k ? add(el("span"), icon("key"), " " + keyName(k)) : el("span", "note", "No key"), state_ || null,
     k && k.by ? el("small", "note", "Set by @" + k.by + (at == null ? "" : at < 90 ? ", just now" : ", " + agoWords(at) + " ago")) : null);
-  add(row, words, acts);
+  add(row, words, acts, hint);
   if (k && k.stopped) { const s = k.stopped; row.append(add(el("p", "warn stop"), icon("warn", "Warning"), " This key " + keyWhy(k) + "." + (s.status ? " (" + s.status + ")" : ""), s.words ? el("q", null, s.words) : null)); }
   if (save && k) {
     const gone = smallButton("Remove", false, async () => { if (gone.dataset.sure !== "yes") { gone.dataset.sure = "yes"; gone.textContent = "Yes, remove it"; return; } await doing(gone, () => ({remove: true}))(); });
@@ -4691,7 +4698,7 @@ const ICONS = {home: "M2.5 2.5H7V7H2.5z M9 2.5h4.5V7H9z M2.5 9H7v4.5H2.5z M9 9h4
   floor: "M4.5 12.5a1.5 1.5 0 1 0-3 0 1.5 1.5 0 0 0 3 0z M14.5 3.5a1.5 1.5 0 1 0-3 0 1.5 1.5 0 0 0 3 0z M3 11v-.5A2.5 2.5 0 0 1 5.5 8h5A2.5 2.5 0 0 0 13 5.5V5", requests: "M2.5 3h11v8H8l-3 2.5V11H2.5z",
   changes: "M4 5.5v5 M4 5.5a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3z M4 13.5a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3z M12 13.5a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3z M12 10.5V7a3 3 0 0 0-3-3H7.5", releases: "M8 10V2.5 M5 5.5l3-3 3 3 M2.5 10v3.5h11V10",
   numbers: "M3 13.5V9 M8 13.5V3 M13 13.5V6.5", settings: "M2 5h6 M11.5 5H14 M2 11h2.5 M8 11h6 M9.75 6.75a1.75 1.75 0 1 0 0-3.5 1.75 1.75 0 0 0 0 3.5z M6.25 12.75a1.75 1.75 0 1 0 0-3.5 1.75 1.75 0 0 0 0 3.5z", setup: "M8 3v10 M3 8h10", out: "M6.5 2.5H3v11h3.5 M7 8h6.5 M10.5 5l3 3-3 3",
-  lock: "M4 7h8v6H4z M5.5 7V5a2.5 2.5 0 0 1 5 0v2", again: "M13 8a5 5 0 1 1-1.5-3.6 M13 2v3h-3", plus: "M8 3v10 M3 8h10", check: "M3 8.5l3.5 3.5L13 4.5",
+  away: "M6.5 3.5h-3v9h9v-3 M9.5 3H13v3.5 M13 3L7.5 8.5", lock: "M4 7h8v6H4z M5.5 7V5a2.5 2.5 0 0 1 5 0v2", again: "M13 8a5 5 0 1 1-1.5-3.6 M13 2v3h-3", plus: "M8 3v10 M3 8h10", check: "M3 8.5l3.5 3.5L13 4.5",
   key: "M10.5 2.5a3.25 3.25 0 1 0 0 6.5 3.25 3.25 0 0 0 0-6.5z M8.2 8.1L3 13.3 M4.8 11.5l1.8 1.8", warn: "M8 2.5l6 11H2z M8 6.5v3.2 M8 11.6v.1"};
 function icon(name, label) {
   const s = S("svg", {class: "ico", viewBox: "0 0 16 16", ...(label ? {role: "img", "aria-label": label} : {"aria-hidden": "true"})});

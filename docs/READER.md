@@ -35,7 +35,7 @@ Of a reading, these and nothing else (`PARTS` and `OF_A_CHANGE` in `factory/copi
 | Of | Fields |
 |---|---|
 | The reading | `repository`, `as_of`, `days`, `rules`, `note`, `open_cut_short`, `closed_cut_short`, `review_station`, `unattended`, `numbers`, `summary` |
-| Each change, in `open`, `accepted` and `closed` | `number`, `title`, `url`, `draft`, `labels`, `opened`, `updated`, `head`, `author`, `events`, `review_skipped`, `sent_back`, `item`, `requester`, `commit_authors`, `builder_pushed`, `lessons_alone`, `tests`, `tests_failed`, `test_failures`, `versions`, `last`, `stands`, `since`, `waited`, `by`, `in_short`, `passed_alone`, `clashes`, `merges_by_itself`, `ended`, `took`, `minutes` |
+| Each change, in `open`, `accepted` and `closed` | `number`, `title`, `url`, `draft`, `labels`, `opened`, `updated`, `head`, `author`, `events`, `review_skipped`, `sent_back`, `item`, `requester`, `commit_authors`, `builder_pushed`, `lessons_alone`, `switches_on`, `tests`, `tests_failed`, `test_failures`, `versions`, `last`, `stands`, `since`, `waited`, `by`, `in_short`, `passed_alone`, `clashes`, `merges_by_itself`, `ended`, `took`, `minutes` |
 | Releases, requests and the rest | `lines`, `hoppers`, `lessons`, `sending`: numbers, titles, names, times, states and links. Never the words of a description, a comment or a file |
 
 Beside it, GitHub's own answers cut to the fields of [the stored copy](SERVERLESS.md#the-stored-copy), so that the next reading asks only what moved. With both go the project's number, its name and whether it is public.

@@ -246,7 +246,7 @@ const document = {body: new Node("body"), getElementById: id => els[id], addEven
 if (given.ready) document.body.classList.add("ready");
 const el = (tag, cls, text) => { const n = new Node(tag); if (cls) n.className = cls; if (text != null) n.textContent = text; return n; };
 const add = (p, ...k) => { for (const x of k) if (x) p.append(x); return p; };
-let deeper = false; const asked = [];
+let deeper = false, asksAgain = null; const asked = [];
 function drawer(title, rows) { const d = el(sectionHost && !deeper ? "section" : "aside", "win"); d.append(el("h3", null, title)); if (sectionHost && !deeper) sectionHost.append(d); return d; }
 function closeAll() {}
 let pickerSeq = 0;
@@ -435,6 +435,31 @@ console.log(JSON.stringify([links.map(a => [a.textContent, a.href]), top.all().s
                             ({"access": admin, "added": "key"}, [[see, ["add your AI's key", at]], True, True])):
             with self.subTest(given=given):
                 self.assertEqual(run_node(drive, **{**EVERY, "repos": self.REPOS, "got": off, **given}), want)
+
+    def test_while_the_change_that_switches_requests_on_is_open_the_page_says_so_and_what_it_waits_for(self):
+        start, off = PAGE.index("const justSetUp = "), {"ready": False, "off": True, "why": "Requests aren't switched on for this project yet."}
+        drive = ("const openChange = c => opened.push(c.number), ago = new Date(Date.now() - 60000).toISOString(); state = {...state}; for (const k of ['open', 'accepted', 'closed']) state[k] = (given[k] || []).map(c => ({ended: ago, ...c}));\n"
+                 "let justAdded = '', addedTo = '';\n" + PAGE[start:PAGE.index("function showAsk()", start)]
+                 + """const top = add(el("div"), ...notReady(given.got)), links = top.all().filter(n => n.tag === "a");
+for (const a of links) if (a.textContent === "See the change") a.click();
+console.log(JSON.stringify([top.text(), links.map(a => [a.textContent, a.href]), opened, switchingOn(given.got)]));""")
+        at, url = "https://account.example.com/setup?repository=example%2Fshop", "https://github.com/example/shop/pull/50"
+        change = {"number": 50, "author": "edd", "url": url, "switches_on": True, "tests": None}
+        admin, button = {"standing": "admin", "login": "edd", "archived": False, "may": ["look"]}, [["Switch on requests", at]]
+
+        def page(**given):
+            return run_node(drive, **{**EVERY, "repos": self.REPOS, "access": admin, "got": off, **given})
+        for stands, more, words, link in (("waiting", {}, "Waiting for review", ["Continue setup", at]), ("person", {}, "Needs a person's review", ["How to review it", url]),
+                                          ("ready", {"tests": "passed"}, "Ready to merge", None), ("waiting", {"tests": "failed"}, "Sent back: tests fail", None)):
+            with self.subTest(stands=stands, words=words):
+                said, links, opened, _ = page(open=[{**change, "stands": stands, **more}])
+                self.assertIn("Switching on: waiting for a change to merge.", said)
+                self.assertIn(words, said)
+                self.assertEqual(([one[0] for one in links], links[1:], opened), (["See the change", *([link[0]] if link else [])], [link] if link else [], [50]))
+        said, links, _, polls = page(accepted=[change])                            # merged a minute ago: looked at again until it is there
+        self.assertEqual(([one[0] for one in links], "Switching on…" in said, polls), (["See the change"], True, True))
+        for given in ({"closed": [change]}, {"open": [{**change, "switches_on": None, "stands": "waiting"}]}, {"accepted": [{**change, "ended": "2026-01-01T00:00:00Z"}]}):
+            self.assertEqual(page(**given)[1::2], [button, False])
 
     def test_settings_are_read_from_the_factory_file(self):
         out = run_node("""showSection("settings"); const on = els.panel.all().filter(n => n.className === "s-opt on").map(n => n.text());

@@ -949,11 +949,30 @@ const STAGE_WORDS = {"checking": "Being checked", "revising": "Being revised", "
 // The colour of a request's stage (v0.138.0): green ready, amber waiting on somebody, red stuck, grey done with.
 const askTone = r => r.stage === "ready" ? "go" : r.stage === "conflicts" || r.status === "stuck" ? "stop" : r.stage === "person" ? "wait" : "idle";
 // (0.160.29) Requests not switched on here. An admin gets the one press "Add factory" and "Finish setup" are (the account
-// service adds what is missing); back from it, the ring, until the parts are there, for twelve minutes at most.
+// service adds what is missing); back from it, the ring, until the parts are there, for twelve minutes at most. The press opens
+// a change: while that is open, where it stands and what it waits for, in the button's place; just merged, the ring again.
 const justSetUp = () => !!(justAdded && addedTo && same(addedTo, project)), openedAt = Date.now();
-const switchingOn = got => !!(got && got.off && justSetUp() && Date.now() - openedAt < 720000);
+const switchesOn = list => ((state && state[list]) || []).find(c => c.switches_on);
+const switchingOn = got => {
+  const done = switchesOn("accepted"), shut = switchesOn("closed");      // (shut: closed unmerged since this page was opened)
+  return !!(got && got.off && (justSetUp() && Date.now() - openedAt < 720000 && !(shut && Date.parse(shut.ended) > openedAt) || done && Date.now() - Date.parse(done.ended) < 720000));
+};
+function waitsToSwitchOn(c) {
+  const words = changeStands(c), see = el("a", null, "See the change"), at = access && access.standing === "admin" ? setUpLink(project) : null; see.href = address("changes");
+  see.addEventListener("click", e => { e.preventDefault(); openChange(c); });
+  const first = add(el("p"), el("span", null, "Switching on: waiting for a change to merge. "), see), stands = add(el("p"), pill(words[0], words[1]));
+  if (words[1] === "Waiting for review" && at) {
+    const on = el("a", null, "Continue setup"); on.href = at; on.rel = "noopener";
+    return [first, stands, add(el("p"), el("span", null, "Your AI can't review it until you add its key. Not added it yet? "), on)];
+  }
+  if (c.stands !== "person" || !c.url) return [first, stands];
+  const how = el("a", null, "How to review it"); how.href = c.url; how.target = "_blank"; how.rel = "noopener noreferrer";
+  return [first, stands, add(el("p"), how)];
+}
 const aiKeyNext = () => { const at = justSetUp() && justAdded === "key" ? setUpLink(project) : null; if (!at) return null; const a = el("a", null, "add your AI's key"); a.href = at; a.rel = "noopener"; return add(el("p"), document.createTextNode("Next step: "), a); };
 function notReady(got) {
+  const change = got.off && switchesOn("open");
+  if (change) return waitsToSwitchOn(change);
   if (switchingOn(got)) {
     const see = el("a", null, "See the change"); see.href = "https://github.com/" + project + "/pulls"; see.target = "_blank"; see.rel = "noopener noreferrer";
     return [add(el("p"), el("span", "spin"), document.createTextNode(" Switching on… "), see), aiKeyNext()];
@@ -1170,7 +1189,7 @@ function showAsk() {
     fill(got); if (switchingOn(got)) later(15000); else if (moving(withSent(got))) later(); else clearTimeout(timer);
   };
   if (asksKept && asksKept.of === project && asksKept.got.ready) fill(asksKept.got);
-  asksAgain = () => { if (d.isConnected && last && !last.ready) fill(last); };      // (who is looking, or the account service's address, came after the list)
+  asksAgain = () => { if (!d.isConnected || !last || last.ready) return; fill(last); if (!switchesOn("open") && switchesOn("accepted") && switchingOn(last)) read(); };      // (who is looking, the account service's address or a newer reading came after the list)
   go.addEventListener("click", async () => {
     if (sending) return;                                       // one press is one request
     if (!title.value.trim()) { said.textContent = "Give it a title."; title.focus(); return; }
@@ -5239,6 +5258,7 @@ function freshSection() {
   if (drawnSection !== project + "/" + section) return showSection(section);
   if (typingHere()) { listSections(); return; }      // (a key being pasted is not wiped, nor anything else being typed)
   if (section === "home") { drawSection(); return; }
+  if (section === "requests" && asksAgain) asksAgain();      // (does nothing where requests are on: a request being written stays)
   if (section === "requests" || section === "numbers") { listSections(); return; }
   drawSection();
 }

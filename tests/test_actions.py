@@ -400,7 +400,7 @@ class NeverAPassingReview(unittest.TestCase):
             p + "my-requests/N/send-back": lambda: self.of_a_built_change("send-back", {"head": "c" * 40, **why}),
             p + "my-requests/N/cancel": lambda: self.of_a_built_change("cancel", why),
             p + "my-requests": lambda: self.of_a_request(),
-            p + "my-requests/N/talk": lambda: self.of_a_request(("talk", {"text": FORGED})),
+            p + "my-requests/N/talk": lambda: self.of_a_request(("talk", {"text": FORGED}), ("talk", {"text": FORGED, "work": True})),
             p + "my-requests/N/go": lambda: self.of_a_request(("go", {})),
             p + "requests": lambda: self.at_the_door(),
             p + "requests/N/cancel": lambda: self.at_the_door(cancel=True),

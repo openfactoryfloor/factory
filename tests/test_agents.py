@@ -1091,10 +1091,10 @@ class Asking(Case):
     def test_as_many_as_the_project_may_have_is_refused_in_plain_words(self):
         self.switch(), self.let()
         self.tool("ask", title="Export orders", body="Add a button.")
-        for n in range(4):
+        for n in range(3):
             self.shop.issue(10 + n, f"Another person's {n}")
         said = str(self.tool("ask", title="One more", body="x")[1])
-        self.assertIn("This project has 5 requests in operation", said)
+        self.assertIn("This project has 4 requests in operation. The last place is kept for a person, so an agent can add no more.", said)
         self.assertIn("Dealing with one frees a place", said)
         self.assertEqual(len([w for w in self.sent if w[1] == "issues"]), 1)
 

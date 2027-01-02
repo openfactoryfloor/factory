@@ -50,7 +50,7 @@ It brings finished words, so this spends no AI key. The builder spends what it a
 
 - **On GitHub** the request is opened by your account and says "This request was sent by `you`'s agent (Claude), for them". Words it adds say so too.
 - **What comes of it always waits for a person to merge**, whatever `merge_by_itself` says.
-- It shares the project's [limit on requests in operation](REQUESTS.md) with everybody else.
+- It shares the project's [limit on requests in operation](REQUESTS.md) with everybody else, and never takes the last place: that is kept for a person.
 - Take the tick away, or turn the agent off, and its next try is refused.
 
 ## Keep it to some organisations

@@ -87,7 +87,7 @@ class Door(unittest.TestCase):
         self.dir = tempfile.TemporaryDirectory()
         self.addCleanup(self.dir.cleanup)
         self.place = keep.under(keep.Files(pathlib.Path(self.dir.name)), PROJECT)
-        self.key = intake.new_key(self.place, "zapier-form")
+        self.key = intake.new_key(self.place, "zapier-form", per_day=intake.PER_DAY_MOST)      # (the day's limit has tests of its own)
         self.clock = [1_800_000_000.0]
         self.door = intake.Door(PROJECT, self.place, clock=lambda: self.clock[0])
         self.projects = Projects()
@@ -125,6 +125,10 @@ class Door(unittest.TestCase):
         hub.get, real = lambda path: [] if path.startswith("pulls?") else real(path), hub.get
         code, body, _ = self.ask()
         self.assertEqual((code, body), (429, {"error": intake.AS_MANY.format(there=5)}))
+        agents_own = intake.new_key(self.place, "helper", kind="agent")
+        four = hub.pages("", 0)[:4]
+        hub.pages = lambda path, limit: four
+        self.assertEqual(self.ask(key=agents_own)[1], {"error": intake.FOR_A_PERSON.format(there=4)})      # the last place is a person's
         hub.pages = mock.Mock(side_effect=OSError("down"))
         self.assertEqual(self.ask()[:2], intake.UNCOUNTED)
         self.assertEqual(hub.opened, [])

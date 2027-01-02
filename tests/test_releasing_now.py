@@ -1,4 +1,5 @@
-"""(0.160.26) A release that is going says so, everywhere it was said to be held, and is not offered again. (0.160.27) So does a merge."""
+"""(0.160.26) A release that is going says so, everywhere it was said to be held, and is not offered again. (0.160.27) So does a merge.
+(0.160.43) And a change a person sent to the bin is in the bin."""
 import datetime
 import json
 import unittest
@@ -86,6 +87,28 @@ class FromThePress(unittest.TestCase):
         self.assertEqual(says(), ["merge_failed"])
         self.assertEqual((press(), says()), (200, ["merging"]))         # so it may be tried again
 
+    def test_a_change_sent_to_the_bin_is_there_at_once_then_what_github_says(self):
+        made, reading = projects(True), {**report(change={"stands": "person", "title": "Old", "url": "https://github.test/pull/12"}), "as_of": ago(200), "accepted": [], "closed": []}
+        made._report = lambda project: reading
+        said = lambda: made.state("example/shop")      # noqa: E731
+        says = lambda: (said()["open"][0].get("in_bin"), [(i["number"], i["kind"]) for i in said()["hoppers"]["bin"]["items"]])      # noqa: E731
+        press = lambda what, body: app.act(made, "/api/v1/projects/example/shop/" + what, {}, body)[0]      # noqa: E731
+        self.assertEqual((says(), app.summary_of(said())["review"]), ((None, []), 1))
+        self.assertEqual(press("bin", b'{"change": 12, "reason": "Too old."}'), 200)
+        self.assertEqual((says(), app.summary_of(said())["review"]), ((True, [(12, "by_hand")]), 0))
+        steps = made.histories["example/shop"].steps
+        next(s for s in steps.values() if s["step"] == "asked_bin")["when"] = ago(30)
+        self.assertEqual((press("unbin", b'{"item": 12}'), says()), (200, (None, [])))      # taken out again before GitHub was read
+        for name in [k for k, s in steps.items() if s["step"] == "asked_unbin"]:
+            del steps[name]
+        next(s for s in steps.values() if s["step"] == "asked_bin")["when"] = ago(1000)
+        reading["as_of"] = ago(2000)
+        self.assertEqual(says(), (True, [(12, "by_hand")]))             # for as long as nobody has read GitHub since
+        reading["as_of"] = ago(5)
+        self.assertEqual(says(), (None, []))                            # read since, and the label is gone
+        reading["hoppers"]["bin"]["items"] = [{"number": 12, "kind": "by_hand", "change": True}]
+        self.assertEqual(says(), (True, [(12, "by_hand")]))             # or there
+
     def test_it_is_releasing_at_once_and_a_later_reading_is_believed(self):
         made, hold = projects(True), {"what": "held", "when": "2026-01-15T10:00:00Z", "carries": [7, 9]}
         reading = {"as_of": ago(200), "open": [], "accepted": [], "closed": [], "lines": [{"line": "api", "now": hold}]}
@@ -151,6 +174,43 @@ showSection("changes"); console.log(JSON.stringify({waits, text: els.panel.text(
         out = pressing.run_page("""const c = state.open.find(x => x.number === 13); openChange({...c, merging: true});
 console.log(JSON.stringify([!!press("Merge this change"), !!press("Send back…"), els.wins.text().includes("Merging now")]));""", pressing.MAY)
         self.assertEqual(out, [False, False, True])
+
+    def test_a_change_in_the_bin_waits_for_nobody(self):
+        before, during = self.changes(stands="person"), self.changes(stands="person", in_bin=True)
+        self.assertEqual((before["buttons"], during["buttons"]), (["Review"], ["See"]))
+        self.assertIn("1 change needs", before["waits"])
+        self.assertNotIn("change needs", during["waits"])
+        self.assertIn("In the bin", during["text"])
+
+    def test_sent_to_the_bin_its_window_says_so_and_offers_only_to_take_it_out(self):
+        pressing = test_floor_shell.BeforeADecidingPress()
+        for note in (None, "It is in the bin, but your reason could not be posted."):
+            out = pressing.run_page("let playing = false, at = null; const takeUp = fresh => { Object.assign(state, fresh); };\n"
+                                    + test_floor_shell.function("openStuck") + test_floor_shell.function("showBinned") + """
+Object.assign(globalThis, {openStuck, showBinned});
+answer = () => ({ok: true, json: async () => (%s)}); openChange(state.open.find(x => x.number === 14));
+press("Reject: send to the bin…").click(); const why = els.wins.all().find(n => n.tag === "textarea"); why.value = "Too old."; press("Yes, send it to the bin").click(); await new Promise(r => setTimeout(r, 5));
+const seen = () => [els.wins.text().includes("In the bin: a person rejected it"), els.wins.text().includes("could not be posted"), els.wins.all().filter(n => n.tag === "button" && n.textContent !== "Close").map(n => n.textContent)];
+const first = seen(); els.wins.replaceChildren(); openChange(state.open.find(x => x.number === 14)); console.log(JSON.stringify([first, seen()]));""" % json.dumps({"note": note} if note else {}), pressing.MAY)
+            self.assertEqual(out, [[True, bool(note), ["Take out of the bin"]], [True, False, ["Take out of the bin"]]])
+
+    def test_the_section_in_front_is_drawn_again_with_a_reading_that_comes_by_itself(self):
+        page = test_floor_shell.PAGE
+        out = test_floor_shell.run_node("""let running = 0; const drawingIs = () => true, build = () => {}, stamp = () => {}, writeLog = () => {}, snap = () => {};
+""" + page[page.index("const drawnAgain = "):page.index("function takeUp(")] + test_floor_shell.function("takeUp") + """
+showSection("changes"); const button = () => els.panel.all().find(n => n.tag === "button").textContent, before = button();
+takeUp({...state, open: state.open.map(c => ({...c, in_bin: true}))}, {}); console.log(JSON.stringify([before, button(), els.panel.text().includes("In the bin")]));""",
+                                        **{**EVERY, "state": {**STATE, "open": [next(c for c in STATE["open"] if c["number"] == 14)]}})
+        self.assertEqual(out, ["Review", "See", True])
+
+    def test_a_watch_ends_at_the_first_answer_that_shows_it(self):
+        # though a newer reading is still being made: that one is then looked for as any other
+        out = test_floor_shell.run_node("""let watching = null, newer = null, reading = false, playing = false, at = null, waitingFloor = null, tries = 0, lookBegan = 0; const notices = [], asked = [], timers = [];
+const document = {hidden: false}, setTimeout = (f, ms) => { timers.push(f.name); return 1; }, clearTimeout = () => {}, notice = w => notices.push(w), takeUp = () => {}, front = async () => 0, sleep = async () => {}, waitFor = () => 1, lookForNewer = function lookForNewer() {};
+const api = async p => { asked.push(p.split("/").pop()); return p.endsWith("history") ? {} : {reading: true, done: asked.length >= 2}; };
+""" + test_floor_shell.function("watchFor") + test_floor_shell.PAGE[test_floor_shell.PAGE.index("async function watchOn() {"):test_floor_shell.PAGE.index("// A tab that is not in front asks nothing")] + """
+watchFor("it", st => st.done); watchOn().then(() => console.log(JSON.stringify({asked, last: notices.pop(), watching, timers})));""", **EVERY)
+        self.assertEqual(out, {"asked": ["state?watch=1", "state", "history"], "last": "It has come through.", "watching": None, "timers": ["watchOn", "lookForNewer"]})
 
     def test_finish_setup_says_what_it_does(self):
         drive = """showSection("settings"); console.log(JSON.stringify(els.panel.text().includes("Adds this project to your factory's list and switches on its merger.")));"""

@@ -1421,12 +1421,11 @@ class Projects:
                 shared = _LOCAL_TALKS
         return shared
 
-    def _hand_over(self, project: str, number: int, value: dict) -> None:
+    def _hand_over(self, project: str, number: int, value: dict, talks=None) -> None:
         """The conversation's newest reply, open and empty, handed to the engine to write."""
         from . import intake
         turns = value["turns"]
-        history = [{"who": t["who"], "text": t["text"]} for t in turns[:-1]]
-        reply = self._talks(project).reply_for(number, len(turns) - 1, history)
+        reply = (talks or self._talks(project)).reply_to(number, len(turns) - 1, value)
         if self.talk_engine is not None:
             return self.talk_engine.begin(reply)
         from . import talker                             # the floor itself, with a key people put in (ai_keys.py)
@@ -1436,7 +1435,7 @@ class Projects:
         except (urllib.error.URLError, OSError, ValueError):
             owners = []
         if self.talk_later is not None:                  # (a copy whose work is done by whichever copy has the chance: shared.SignIns)
-            return self.talk_later(project, number, len(turns) - 1, owners)
+            return self.talk_later(project, number, len(turns) - 1, owners, *(["work"] if reply.work else []))
         threading.Thread(target=talker.write, args=(reply, self.ai_keys, owners), daemon=True).start()
 
     def _talking(self, project: str, number: int) -> tuple:
@@ -1618,6 +1617,73 @@ class Projects:
             raise decide.Refused(str(e)) from None
         self._hand_over(project, number, value)
         return talks.view(value, len(value["turns"]) - 2, 0)
+
+    by_agent = False                 # True on an agent's floors (agents.Looking): the person's words on their request are the person's to send
+
+    def work_read(self, project: str, number: int, answer: bool) -> dict:
+        """What was said of one of the person's requests once it was sent: {"said": [...]}, oldest first (intake.Page.story, with the factory's
+        answers). `answer`: the newest answer alone, which asks GitHub nothing."""
+        from . import intake
+        if project not in self.hubs:
+            raise NotFound(project)
+        page, gh, me = self._asker(project)
+        answers = intake.Answers(self._talks(project).store, project)
+        try:
+            value = answers.read(number)
+        except intake.TalkError:
+            value = None                                 # (the rest still shows)
+        if value is not None and (value.get("by") or {}).get("id") != me["id"]:
+            value = None
+        if answer:
+            return {"said": answers.told(value, last=True)}
+        try:
+            said = page.story(gh, lambda: self._config(project), me, number)
+        except intake.PageRefused as e:
+            raise decide.Refused(str(e)) from None
+        except (urllib.error.URLError, OSError, ValueError) as e:
+            raise CannotAnswer("GitHub could not be read just now. Try again in a moment.") from e
+        finally:
+            self._let_go(gh)
+        return {"said": sorted([*said, *answers.told(value)], key=lambda one: one["at"])}
+
+    def work_say(self, project: str, number: int, text) -> dict:
+        """The person's words on their own request, as them; and, where an AI key works for them here, an answer begun. {"said", "answering"}."""
+        from . import intake
+        if self.by_agent:                                # (whatever an agent may come to be let do)
+            raise decide.Refused(WORDS_ARE_THEIRS)
+        page, gh, me = self._asker(project)
+        try:
+            return self._work_said(page, gh, me, project, number, text)
+        finally:
+            self._let_go(gh)
+
+    @staticmethod
+    def _let_go(gh) -> None:
+        """No connection outlives what it was opened for (as `my_requests`)."""
+        way = kept.way_of(gh)
+        if way is not None:
+            way.close()
+
+    def _work_said(self, page, gh, me: dict, project: str, number: int, text) -> dict:
+        from . import intake
+        try:
+            issue = page.add_words(gh, me, number, text)
+        except intake.PageRefused as e:
+            raise decide.Refused(str(e)) from None
+        except (urllib.error.URLError, OSError, ValueError) as e:
+            raise decide.Refused("GitHub could not be read just now, so nothing was sent. Try again in a moment.") from e
+        answering = False
+        if self._talks_here() and (self.talk_engine is not None or self._may_talk_over(gh).get("talk")):
+            answers = intake.Answers(self._talks(project).store, project)
+            try:                                         # (sent already: whatever goes wrong from here, there is only no answer)
+                about = "\n\n".join([f"The request: {issue.get('title')}", intake.carried_words(issue.get("body")), "What was said of it since:",
+                                      *(f"{one.get('by') or one['who']}{' (' + one['verdict'] + ')' if one.get('verdict') else ''}: {one['text']}" for one in page.story(gh, lambda: self._config(project), me, number)[-20:])])
+                value = answers.ask(number, me, text, about)
+                self._hand_over(project, number, value, answers)
+                answering = True
+            except (intake.TalkError, intake.PageRefused, CannotAnswer, urllib.error.URLError, OSError, ValueError):
+                pass
+        return {"said": "Sent. The builder reads it before its next version.", "answering": answering}
 
     def talk_go(self, project: str, number: int, version, digest) -> dict:
         from . import intake
@@ -2796,6 +2862,8 @@ def answer(projects: Projects, path: str, headers, guide: str = SETUP_GUIDE, off
             name = talk["project"]
             if isinstance(projects, Floors):
                 projects, name = projects.opened(name)
+            if asked.get("work"):                        # what was said of the work, whole; or ("answer") the newest answer alone
+                return 200, projects.work_read(name, int(talk["number"]), asked["work"][0] == "answer")
             return 200, projects.talk_read(name, int(talk["number"]), max(0, turn), max(0, at))
         except NotFound:
             return 404, {"error": "This server does not answer for that project."}
@@ -2891,7 +2959,7 @@ def ask(projects: Projects, path: str, headers, body: bytes) -> tuple[int, dict]
         if route["number"] and route["what"] == "accept":
             return 200, projects.accept_request(name, int(route["number"]), asked.get("head"), asked.get("pictures"))
         if route["number"] and route["what"] == "talk":
-            return 200, projects.talk_say(name, int(route["number"]), asked.get("text"))
+            return 200, (projects.work_say if asked.get("work") is True else projects.talk_say)(name, int(route["number"]), asked.get("text"))
         if route["number"] and route["what"] == "go":
             return 200, projects.talk_go(name, int(route["number"]), asked.get("version"), asked.get("digest"))
         if route["number"]:
@@ -2905,6 +2973,7 @@ def ask(projects: Projects, path: str, headers, body: bytes) -> tuple[int, dict]
         return 409, {"error": str(e)}
 
 
+WORDS_ARE_THEIRS = "Only the person can add words to their request while it is built."
 _LOCAL_TALKS = None                 # a floor with no shared store keeps its conversations in this process (intake.Talks)
 _LOCAL_TALKS_LOCK = threading.Lock()
 

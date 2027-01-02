@@ -686,7 +686,7 @@ class WhoIsShownIt(unittest.TestCase):
 
 
 class APersonsOwnRequests(unittest.TestCase):
-    """(0.160.40) The list a person's Requests page last had, kept to show that person at once while GitHub is read."""
+    """(0.160.42) The list a person's Requests page last had, kept to show that person at once while GitHub is read."""
     LISTED = {"ready": True, "may": True, "today": 1, "per_day": 10, "talk_needs": "key", "requests": [
         {"number": 31, "title": "A banner", "url": "u", "status": "being built", "stage": "ready", "why": "it passed", "pr": 61, "head": "a" * 40, "may_cancel": True, "built": {"did": ["words of the builder"]}},
         {"number": 32, "title": "Another", "url": "u", "status": "stuck", "why": "it tried to change private/file.py"}]}

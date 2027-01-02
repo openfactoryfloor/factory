@@ -44,6 +44,12 @@ In each answer:
 
 Use plain words, no jargon and no emojis. Keep it short."""
 
+WORK = """You answer a person about a software change they asked for, which a coding agent is building or has built. First you are given the request and what was said of it since; then come the person's messages. Each message is already on the request, where the coding agent reads it before its next version.
+
+You cannot see the project's code, and you cannot change, start or stop anything. Answer what they ask from what you were given, and say so where it does not tell you. Where they ask for something different, say back in one sentence what you take it to mean, and ask one question at most, only if it would change what gets built. Never say that something has been done.
+
+Use plain words, no jargon and no emojis. Three short sentences at most."""
+
 SAID = {ai_keys.REFUSED: "{key} was refused.", ai_keys.CREDIT: "{key} has no credit left, or is over its limit.", "down": "The AI service isn't answering right now.",
         "declined": "The AI would not answer that.", "none": "You need to add an AI key that works."}
 WHOSE = {"project": "This project's AI key", "organisation": "The organisation's AI key", "person": "Your AI key", None: "This floor's AI key"}
@@ -76,10 +82,10 @@ def _why(status: int | None, kind: str, code: str, words: str) -> str:
     return "down"
 
 
-def ask(key: str, model: str, history: list[dict], opener=signin.straight, clock=time.monotonic):
+def ask(key: str, model: str, history: list[dict], opener=signin.straight, clock=time.monotonic, brief: str = BRIEF):
     """The reply's words, as they come. Failed where there are none to be had, or they stop part-way."""
     turns = [{"role": "user" if one["who"] == "person" else "assistant", "content": one["text"]} for one in history if one["text"].strip()]
-    body = {"model": model, "max_tokens": LONGEST, "stream": True, "output_config": {"effort": "low"}, "system": BRIEF, "messages": turns}
+    body = {"model": model, "max_tokens": LONGEST, "stream": True, "output_config": {"effort": "low"}, "system": brief, "messages": turns}
     req = urllib.request.Request(ADDRESS, method="POST", data=json.dumps(body).encode("utf-8"),
                                  headers={"content-type": "application/json", "x-api-key": key, "anthropic-version": VERSION, "User-Agent": "factory"})
     until, ended = clock() + WHOLE, False
@@ -145,7 +151,7 @@ class Apart:
 
 def write(reply, keys, owners: list, opener=signin.straight, clock=time.monotonic) -> None:
     """One reply, whole: with the first key of `owners` ([level, number], the nearest first) that works. It always ends the reply."""
-    passed, brief = None, next((one["text"] for one in reply.history if one["who"] == "person"), None) if len(reply.history) == 1 else None
+    passed, brief = None, next((one["text"] for one in reply.history if one["who"] == "person"), None) if len(reply.history) == 1 and not reply.work else None
     for level, number in (owners if not keys.given else [(None, None)]):
         try:
             found = keys.opened(level, number)
@@ -156,7 +162,7 @@ def write(reply, keys, owners: list, opener=signin.straight, clock=time.monotoni
         version, key = found
         apart, waiting, kept, said = Apart(), "", clock(), False
         try:
-            for text in ask(key, keys.model, reply.history, opener, clock):
+            for text in ask(key, keys.model, reply.history, opener, clock, WORK if reply.work else BRIEF):
                 waiting += apart.more(text)
                 while waiting and (len(waiting) > PIECE or clock() - kept >= EVERY):
                     if not reply.piece(waiting[:PIECE]):

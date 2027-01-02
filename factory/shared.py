@@ -1029,11 +1029,11 @@ class SignIns(app.SignIns):
         mine.maker = make
         return self.up_front(mine)                       # (app.SignIns.up_front: A WALK, each floor made as their floors are)
 
-    def _leave_reply(self, project: str, number: int, turn: int, owners: list) -> None:
+    def _leave_reply(self, project: str, number: int, turn: int, owners: list, *work) -> None:
         """A reply of a conversation (intake.Talks) left to be written by a run of its own, as the jobs are: which reply, and whose AI keys may
-        be used, by number. Never a key, nor any words."""
+        be used, by number. Never a key, nor any words. `work`: it is an answer about work under way (intake.Answers)."""
         def leave(waiting):
-            return {"replies": [*((waiting or {}).get("replies") or [])[-49:], [number, turn, owners]]}
+            return {"replies": [*((waiting or {}).get("replies") or [])[-49:], [number, turn, owners, *work]]}
         try:
             change(self.store, f"replies/{project.lower()}", leave, until=self.clock() + 600)
         except stores.StoreError:
@@ -1059,11 +1059,12 @@ class SignIns(app.SignIns):
             change(self.store, f"replies/{project.lower()}", take, until=self.clock() + 600)
             if not taken:
                 return done
-            (number, turn, owners), talks = taken[0], intake.Talks(self.store, project)
+            number, turn, owners, *work = taken[0]
+            talks = (intake.Answers if work else intake.Talks)(self.store, project)
             value = talks.read(number)
             if value is None or not turn < len(value["turns"]) or value["turns"][turn]["sealed"]:
                 continue
-            talker.write(talks.reply_for(number, turn, [{"who": one["who"], "text": one["text"]} for one in value["turns"][:turn]]), self.ai_keys, owners)
+            talker.write(talks.reply_to(number, turn, value), self.ai_keys, owners)
             done += 1
 
     def run_jobs(self, only: str | None = None) -> int:
@@ -2236,7 +2237,7 @@ class Projects(app.Projects):
         return listed
 
     def last_requests(self, project: str) -> dict | None:
-        """(0.160.40) This person's own requests as last listed, to show while GitHub is read (copied.Copies.last_asked)."""
+        """(0.160.42) This person's own requests as last listed, to show while GitHub is read (copied.Copies.last_asked)."""
         copies, person = self.room.copies if self.room is not None else None, (self.login() or {}).get("id")
         try:
             return copies.last_asked(self, project, person) if copies is not None and type(person) is int and self._decides() else None

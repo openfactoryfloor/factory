@@ -699,7 +699,7 @@ class APersonsOwnRequests(unittest.TestCase):
 
     def test_it_is_shown_cut_down_to_the_same_person_alone_and_lapses(self):
         kept = self.floor.projects.last_requests(mb.SHOP)
-        self.assertEqual(kept, {"at": self.floor.clock(), "ready": True, "may": True, "today": 1, "per_day": 10, "requests": [
+        self.assertEqual(kept, {"at": self.floor.clock(), "ready": True, "may": True, "requests": [
             {"number": 31, "title": "A banner", "url": "u", "status": "being built", "stage": "ready", "why": "it passed", "pr": 61}, {"number": 32, "title": "Another", "url": "u", "status": "stuck"}]})
         self.assertEqual(app.opening(self.floor.projects, mb.SHOP)["requests"], kept)
         self.assertIsNone(self.copies.last_asked(self.floor.projects, mb.SHOP, 9))

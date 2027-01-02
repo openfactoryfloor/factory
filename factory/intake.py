@@ -782,7 +782,9 @@ class Door:
         gave it, or what was built for it, the bin's label. Sent back, it is being built again, and counts. What failed
         counts too: the factory's own label in the bin is no person's. Raises where GitHub cannot be read."""
         listed = gh.pages("issues?state=open", hoppers.MAX_ISSUES)
-        here = [i for i in listed if isinstance(i, dict) and "pull_request" not in i and type(i.get("number")) is int and hoppers.came_through_door(i) and hoppers.hopper_of(i, wanted)]
+        ours = f"/repos/{self.project}".lower()             # (one moved to another repository is that one's)
+        here = [i for i in listed if isinstance(i, dict) and "pull_request" not in i and type(i.get("number")) is int and hoppers.came_through_door(i) and hoppers.hopper_of(i, wanted)
+                and str(i.get("repository_url") or ours).lower().endswith(ours)]
         if len(here) < most:
             return len(here)
         label, gave, count = str((wanted.get("bin") or {}).get("label") or "").lower(), self._gave(gh), 0

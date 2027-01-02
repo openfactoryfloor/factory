@@ -248,15 +248,11 @@ class Sending(unittest.TestCase):
     def test_ten_a_day_counted_from_github_whatever_the_labels_open_or_closed(self):
         for n in range(10):
             self.shop.issue(10 + n, f"Old {n}", ago=3600 + n, labels=() if n % 2 else ("request",), state="closed" if n % 3 else "open")
-        with self.assertRaises(intake.PageRefused) as said:
-            self.send()
-        self.assertIn("10 requests", str(said.exception))
-        self.shop.issues[10]["created_at"] = stamp(86400 + 5)
-        self.assertEqual(self.send()["started"], True)
+        self.assertEqual(self.send()["started"], True)                              # no day's number: only those in operation count
 
     def test_what_is_not_the_persons_own_door_issue_does_not_count(self):
         other = {"login": "alice", "id": 8}                                         # the same name, another account (a rename)
-        for n in range(10):
+        for n in range(4):
             self.shop.issue(10 + n, f"Old {n}", author=other)
         for n in range(5):
             self.shop.issue(30 + n, f"Plain {n}", body="no mark here")
@@ -568,7 +564,7 @@ class YourRequests(unittest.TestCase):
         said = self.page.listing(self.gh, Floor(), config.parse(ASKED), ME)
         self.assertEqual([(r["number"], r["status"], r["may_cancel"]) for r in said["requests"]],
                          [(22, "done", False), (21, "cancelled", False), (20, "asked", True)])
-        self.assertEqual((said["ready"], said["may"], said["today"], said["per_day"]), (True, True, 3, 10))
+        self.assertEqual((said["ready"], said["may"]), (True, True))
         self.assertEqual(said["requests"][2]["url"], "https://github.com/example/shop/issues/20")
 
     def test_a_list_of_five_asks_github_the_same_few_times_whatever_is_in_it(self):

@@ -127,11 +127,8 @@ class Floor(Base):
     def test_bounds_are_conditional_store_writes_and_fail_closed(self):
         floor = self.floor(Answering())
         talks = floor._talks(PROJECT)
-        for n in range(intake.TALK_PER_DAY):
-            talks.reserve(ME)
-            talks.begin(1000 + n, ME, "brief")
-        with self.assertRaises(intake.TalkError):
-            talks.reserve(ME)
+        talks.reserve(ME)
+        talks.begin(1000, ME, "brief")
         value = talks.read(1000)
         talks.done(1000, len(value["turns"]) - 1, None)
         for n in range(intake.TALK_REPLIES - 1):
@@ -195,15 +192,6 @@ class TheReviewsFindings(Base):
     finished by the same version; and the remarks."""
 
     def test_a_refused_conversation_opens_nothing(self):
-        floor = self.floor(Answering())
-        talks = floor._talks(PROJECT)
-        for n in range(intake.TALK_PER_DAY):
-            talks.reserve(ME)
-        with self.assertRaises(decide.Refused) as said:
-            self.sent(floor)
-        self.assertIn("Nothing was sent", str(said.exception))
-        self.assertEqual([w for w in self.shop.wrote if w[1] == "issues"], [])
-
         class Down(stores.Memory):
             def count(self, *a, **k):
                 raise stores.Unreachable("down")

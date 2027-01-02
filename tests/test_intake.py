@@ -615,7 +615,7 @@ class KeyKinds(unittest.TestCase):
         intake.new_key(self.place, "form")
         intake.new_key(self.place, "helper", kind="agent", per_day=3, builds=2)
         form, helper = intake.keys_of(self.place)
-        self.assertEqual((form["kind"], form["per_day"], form["builds"]), ("ordinary", intake.PER_DAY, None))
+        self.assertEqual((form["kind"], form["per_day"], form["builds"]), ("ordinary", None, None))
         self.assertEqual((helper["kind"], helper["per_day"], helper["builds"]), ("agent", 3, 2))
 
     def test_kinds_and_limits_must_be_ones_the_door_knows(self):

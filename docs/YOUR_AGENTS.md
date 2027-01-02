@@ -1,12 +1,12 @@
 # Your agents
 
-Let your own agent (Claude, Codex, a script) see your factory. **It can look, and nothing else.**
+Ask your own AI (Claude Code, Codex, a script) how your factory is doing, without opening the floor: what is waiting for you, why a change was sent back, what is ready to release. **It can look, and nothing else.**
 
 From 0.157.0. **Off on every floor unless whoever runs it turns it on, and not yet run against a real GitHub or a real AWS.** Everything below is tested against made-up ones.
 
 ## Connect one
 
-1. On your factory's page, open the menu under your name and press **Your agents**.
+1. On your factory's page, open the menu beside your name, press **Settings**, and look under **Your agents**.
 2. Name it and press **Connect an agent**. GitHub is asked who you are, once.
 3. Copy the key and the address, and give both to your agent. The key is shown once.
 

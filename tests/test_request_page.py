@@ -1024,6 +1024,22 @@ class ThroughTheApp(unittest.TestCase):
                 self.floor(who={"login": "alice", "name": None}).send_request(PROJECT, {"title": "A title"})
         self.assertEqual(shop.wrote, [])
 
+    def test_the_list_asks_its_opening_questions_side_by_side(self):
+        shop, together = Shop(), threading.Barrier(4)
+        shop.issue(31)
+        asked = Writing(shop)
+
+        def four(req, timeout=None):                     # none of the first four is answered until all four are asked
+            path = asked.path(req)
+            if path in ("", "contents/factory.yml", "contents/.github/workflows/factory-builder.yml") or path.startswith("issues?"):
+                together.wait(20)
+            return asked(req, timeout)
+        with mock.patch("urllib.request.urlopen", four):
+            floor = self.floor()
+            floor._page(PROJECT)._builder_limit = lambda gh, projects: FREE
+            floor._page(PROJECT)._writes = lambda gh: lambda login: True
+            self.assertEqual([(r["number"], r["status"]) for r in floor.my_requests(PROJECT)["requests"]], [(31, "asked")])
+
     def test_a_send_through_the_floor(self):
         shop = Shop()
         with mock.patch("urllib.request.urlopen", Writing(shop)):

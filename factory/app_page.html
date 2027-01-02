@@ -940,7 +940,7 @@ function needsKey(needs) {
   a.addEventListener("click", e => { e.preventDefault(); if (!access || access.standing !== "admin") return openMyKey(); goSection("settings"); const at = document.querySelector("#keys input, #keys button"); if (at) at.focus(); });
   return add(el("p", "warn"), icon("key"), needs === "key" ? " You need to add an AI key to talk a request through first. " : " The AI key here has stopped working. ", a);
 }
-let asksAgain = null;
+let asksAgain = null, asksFirst = null;      // (asksFirst: openAtOnce)
 // (0.160.30) What is still to come in a section: grey rows, in the one loading style (`.sk`), until the answer takes their place.
 function waitRows(n) {
   const box = el("div", "sk-rows"); box.setAttribute("aria-hidden", "true");
@@ -1075,7 +1075,8 @@ function showAsk() {
   const read = async () => {
     if (!d.isConnected) return;
     let got;
-    try { got = await api("projects/" + project + "/my-requests"); }
+    const first = asksFirst; asksFirst = null;
+    try { got = first && same(first.of, project) && await first.got || await api("projects/" + project + "/my-requests"); }
     catch (e) { if (e.signIn) return askToSignIn(); if (d.isConnected) { top.replaceChildren(el("p", "warn", String(e.message || e))); if (!last) list.replaceChildren(); later(); } return; }
     if (!d.isConnected) return;
     fill(got); if (switchingOn(got)) later(15000); else if (moving(withSent(got))) later(); else clearTimeout(timer);
@@ -3895,6 +3896,8 @@ let roomKept = null;
 // (0.160.23) A project this page opens at is asked for whole, at once, in one answer; the list of projects comes behind it.
 function openAtOnce() {
   const wanted = setupNamed() ? "" : named() || recall();
+  // (0.160.36) Opened at its Requests: they are asked for beside it, not after it.
+  if (wanted && FLOOR.test(wanted) && hashParts().section === "requests") asksFirst = {of: wanted, got: api("projects/" + wanted + "/my-requests").catch(() => null)};
   return wanted && FLOOR.test(wanted) ? api("projects/" + wanted + "/open").then(r => r && r.me && r.access && r.access.project ? r : null, () => null) : null;      // (whatever is wrong is found, and said, the long way)
 }
 let opened = null;                                          // (openAtOnce) what the first reading of the page is given

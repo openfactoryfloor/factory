@@ -749,7 +749,19 @@ class Looking(Case):
         code, said = self.look("projects/example/nothing/state", key)
         self.assertEqual((code, said["link"]), (404, app.SETUP_GUIDE))
         self.agents.offers = {"set_up": "https://account.example.com/add"}
-        self.assertEqual(self.look("projects/example/nothing/state", key)[1]["link"], "https://account.example.com/add?repository=example%2Fnothing")
+        self.assertEqual(self.look("projects/example/nothing/state", key)[1]["link"], f"{lam.OWN_ADDRESS}/#example/nothing/setup")      # the floor's own page, with its one button
+
+    def test_asked_how_to_add_a_factory_it_says_the_floors_own_way(self):
+        """The account service's address is for the page's buttons: an agent told of it sent a person there to look around."""
+        key = self.connect()
+        self.assertNotIn("to_add_a_factory", self.look("repositories", key)[1])          # a floor that cannot add one: the guide
+        self.agents.offers = {"set_up": "https://account.example.com/add", "connect": "https://github.com/apps/example/installations/new"}
+        for path in ("projects", "repositories"):
+            said = self.look(path, key)[1]
+            self.assertIn(f"{lam.OWN_ADDRESS}/#OWNER ", said["to_add_a_factory"])
+            self.assertNotRegex(json.dumps(said), "account.example.com|apps/example|guides/setup")
+        for instructions in (agents.INSTRUCTIONS, agents.ASKS_TOO):
+            self.assertIn("To add a factory to a repository, use list_repositories", instructions)
 
     def test_pictures_are_a_link_and_an_agents_look_is_never_written_down_as_its_persons(self):
         from factory import hoppers, intake

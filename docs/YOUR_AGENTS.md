@@ -31,6 +31,8 @@ It has the looks on [the one list](API.md#every-address-on-one-list): your proje
 
 It cannot merge, reject, release, send back, cancel or give a go-ahead. When something needs you, its answer has one link.
 
+**Ask it how to add a factory** and it sends you to All projects on your floor, where each repository without one has an Add factory button.
+
 **What it reads goes to whoever makes it.** If your project is private, that is private work going to them.
 
 **It may use a tenth of your GitHub allowance: 500 questions in any hour**, for all your agents together, however many there are and however often they ask. GitHub gives you 5,000 for everything you do. Past the tenth an agent is told when to ask again, and your own page goes on. (From 0.159.0; from 0.159.1 also where the clocks of the floor's copies differ by a few minutes.)

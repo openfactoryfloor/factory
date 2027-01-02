@@ -429,6 +429,23 @@ class OldBuilders(unittest.TestCase):
         for off in ([], [SAFE, "main"], SAFE):                                                        # `--builder-commits none`, or a mistake
             table.put(intake.COMMITS_ITEM, {"commits": off})
             self.assertEqual(said(), intake.OUTDATED, off)
+        table.put(intake.COMMITS_ITEM, {"commits": []})
+        down = mock.patch.object(table, "get", side_effect=store.Unreachable("no"))
+        for never in (False, True):                                                                   # off, and not readable: never taken as "told nothing"
+            if never:
+                table = store.Memory()                                                                # no item ever: it cannot be told apart, so no
+                down = mock.patch.object(table, "get", side_effect=store.Unreachable("no"))
+            page = intake.Page(PROJECT, clock=lambda: NOW, environ={intake.BUILDER_COMMITS: SAFE}, store=table)
+            with down:
+                self.assertEqual([page.refusal(WORKFLOW), page.refusal(WORKFLOW)], [intake.NOT_READ] * 2)
+            self.assertEqual(page.refusal(WORKFLOW), "" if never else intake.OUTDATED)                # not remembered: read at the next look
+        later = [NOW]
+        page = intake.Page(PROJECT, clock=lambda: later[0], environ={}, store=table)
+        self.assertEqual(page.refusal(WORKFLOW), "")
+        later[0] += intake.COMMITS_SECONDS
+        with down:
+            self.assertEqual(page.refusal(WORKFLOW), "")                                              # read before: what it last gave
+        self.assertEqual(intake.Page(PROJECT, clock=lambda: NOW, environ={}).refusal(WORKFLOW), "")   # no table at all is not one that cannot be read
         table.put(intake.COMMITS_ITEM, {"commits": [OLD]})                                            # told of any: the image's line again, and that one
         self.assertEqual(said(), "")
         self.assertEqual(self.page({intake.BUILDER_COMMITS: "main"}).refusal(WORKFLOW), intake.OUTDATED)

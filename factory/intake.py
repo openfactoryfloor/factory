@@ -1232,6 +1232,7 @@ NEWER = "This change has a newer version: look again."
 NOT_SWITCHED_ON = "Requests aren't switched on for this project yet."
 OUTDATED = "This project's factory needs updating before requests can be sent."
 OUTDATED_OR_UNKNOWN = "This project's factory, or this floor, needs updating before requests can be sent."
+NOT_READ = "Whether requests can be sent could not be checked just now. Try again in a moment."
 FIRST_SAFE = "d544a89b5e0f4cf50880fe72f8a62634b2918ee1"   # v0.127.0: a pinned commit is new enough when this is in its history
 BUILDER_COMMITS = "FACTORY_BUILDER_COMMITS"             # the floor's setting: the builder commits it is told are new enough
 # (0.160.28) The same list in the floor's own table, {"commits": [...]}: it gains one with nearly every release, and a
@@ -1434,11 +1435,14 @@ class Page(Door):
         page says. By its pinned commits only: each must be on the main line this floor's image holds, at v0.127.0 or
         later, or in the set the floor is told besides (FACTORY_BUILDER_COMMITS); with neither, each must have v0.127.0
         in its history in this floor's own copy. Told an empty set (the operator's off switch, or a mistake), the floor
-        trusts nothing, its image's line included. Anything not known is no."""
+        trusts nothing, its image's line included; so too while the table that may hold that set has never been read, which
+        is asked again at the next look. Anything not known is no."""
         pins = self.pinned(text)
         if not pins:
             return OUTDATED
         trusted, line = self.trusted(), self.main_line()
+        if self.store is not None and self._told is None:     # (never read: it may be the off switch, so not "told nothing")
+            return NOT_READ
         if line and trusted != set():                     # (a commit it does not hold is newer than this floor, or no release of ours)
             left = [p for p in pins if not line.get(p) and p not in (trusted or ())]
             return "" if not left else OUTDATED if all(p in line for p in left) else OUTDATED_OR_UNKNOWN

@@ -1169,7 +1169,8 @@ class Legal(unittest.TestCase):
         text = self.text(built(), "privacy/index.html")
         for words in ("what you can see on the factory floor, private projects included", "to whoever makes or runs it",
                       "for up to six months, whether you are signed in or not", "Your agent is never given that access",
-                      'under "Your agents", press "Turn off"', "Signing out does not end it", "about a month after its last use",
+                      "It can look. Where the factory floor allows it and you have ticked it, it can also send requests, which go on GitHub under your name, and reply in them for you. It never merges, releases, sends back or bins anything.",
+                      'under "Connect your AI assistant (MCP)", press "Turn off"', "Signing out does not end it", "about a month after its last use",
                       "held in memory for ten minutes", "An agent you connect may take what it reads outside the UK"):
             self.assertIn(words, text)
         self.assertIn("they use at most a tenth of what GitHub allows you. GitHub's last answers to those questions are held in memory alone, until that running copy of our service ends", text)

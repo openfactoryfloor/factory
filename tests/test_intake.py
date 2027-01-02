@@ -38,6 +38,10 @@ class Hub:
 
     strip = None                     # a GitHub that drops what it was given (to prove the read-back)
 
+    def pages(self, path, limit):                        # the open issues, to count what is in operation: none, here
+        self.asked.append(path)
+        return []
+
     def _request(self, method, path, body=None, accept=None):
         self.asked.append((method, path))
         if method == "PATCH":
@@ -68,6 +72,9 @@ class Projects:
 
     def _config(self, project):
         return config.parse(self.rules)
+
+    def requests_most(self, project):
+        return intake.IN_OPERATION
 
     me = {"login": "example-owner"}                  # the account the server's own token is
 
@@ -111,6 +118,22 @@ class Door(unittest.TestCase):
         self.assertEqual(len(self.projects.hubs[PROJECT].opened), 1)
         code, _, _ = self.ask(self.good(id="form-2"))
         self.assertEqual((code, len(self.projects.hubs[PROJECT].opened)), (201, 2))
+
+    def test_as_many_in_operation_as_the_project_may_have_opens_nothing_nor_where_they_cannot_be_counted(self):
+        hub = self.projects.hubs[PROJECT]
+        hub.pages = lambda path, limit: [{"number": n, "body": hoppers.DOOR + "\n", "labels": [{"name": "bug"}]} for n in range(1, 6)]
+        hub.get, real = lambda path: [] if path.startswith("pulls?") else real(path), hub.get
+        code, body, _ = self.ask()
+        self.assertEqual((code, body), (429, {"error": intake.AS_MANY.format(there=5)}))
+        agents_own = intake.new_key(self.place, "helper", kind="agent")
+        four = hub.pages("", 0)[:4]
+        hub.pages = lambda path, limit: four
+        self.assertEqual(self.ask(key=agents_own)[1], {"error": intake.FOR_A_PERSON.format(there=4)})      # the last place is a person's
+        hub.pages = mock.Mock(side_effect=OSError("down"))
+        self.assertEqual(self.ask()[:2], intake.UNCOUNTED)
+        self.assertEqual(hub.opened, [])
+        del hub.pages
+        self.assertEqual(self.ask()[0], 201)
 
     def test_asked_once_is_remembered_across_a_restart(self):
         self.ask()
@@ -592,7 +615,7 @@ class KeyKinds(unittest.TestCase):
         intake.new_key(self.place, "form")
         intake.new_key(self.place, "helper", kind="agent", per_day=3, builds=2)
         form, helper = intake.keys_of(self.place)
-        self.assertEqual((form["kind"], form["per_day"], form["builds"]), ("ordinary", intake.PER_DAY, None))
+        self.assertEqual((form["kind"], form["per_day"], form["builds"]), ("ordinary", None, None))
         self.assertEqual((helper["kind"], helper["per_day"], helper["builds"]), ("agent", 3, 2))
 
     def test_kinds_and_limits_must_be_ones_the_door_knows(self):

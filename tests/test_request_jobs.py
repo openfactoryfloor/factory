@@ -42,6 +42,10 @@ class JobHub:
             return {"permission": "write"}                  # the server's own account, which opens the door's issues, may write
         raise AssertionError(path)
 
+    def pages(self, path, limit):
+        self.asked.append(path)
+        return [dict(i) for i in self.issues.values() if i["state"] == "open"]
+
     def _request(self, method, path, body=None, accept=None):
         self.asked.append((method, path))
         self.wrote.append((method, path, body))

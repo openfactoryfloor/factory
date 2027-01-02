@@ -35,7 +35,8 @@ ASKED_FOR = "A person merges what the Request page or an agent asked for."
 RISKY = "The project's rules call the change risky."
 OUTSIDER = "The change's author cannot write to the project."
 THEIR_KEYS = "Only the person can hand over an AI key, or take it away."
-PERSONS = (IDENTITY, THEIR_AGENTS, THEIR_CODE, THEIR_BROWSER, HELD, OTHERS_WORDS, ASKED_FOR, RISKY, OUTSIDER, THEIR_KEYS)
+HOW_MANY = "Only an admin of the project can say how many requests it may have in operation."
+PERSONS = (IDENTITY, THEIR_AGENTS, THEIR_CODE, THEIR_BROWSER, HELD, OTHERS_WORDS, ASKED_FOR, RISKY, OUTSIDER, THEIR_KEYS, HOW_MANY)
 
 
 class Action(NamedTuple):
@@ -103,6 +104,7 @@ ACTIONS = (
     Action(LOOK, "GET", P + "my-requests/N/pictures", "The pictures of what was built for one of them.", agent="pictures"),
 
     # Asking for work.
+    Action(PERSON, "POST", P + "requests-most", "Say how many requests may be in operation at once.", why=HOW_MANY),
     Action(ASK, "POST", P + "my-requests", "Send a request.", agent="ask"),
     Action(ASK, "POST", P + "my-requests/N/talk", "Say something about one's own request.", agent="talk"),
     Action(ASK, "POST", P + "my-requests/N/go", "Go ahead with the version agreed in the conversation.", agent="go"),

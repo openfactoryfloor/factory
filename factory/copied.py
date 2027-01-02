@@ -589,7 +589,7 @@ class Copies:
         door, now = self._door(floor, project), self.clock()
         if door is None or not listed.get("ready"):
             return
-        mine = {"at": now, **{k: listed[k] for k in ("ready", "may", "why", "today", "per_day") if k in listed},
+        mine = {"at": now, **{k: listed[k] for k in ("ready", "may", "why", "most") if k in listed},
                 "requests": [{k: one[k] for k in OF_AN_ASK if k in one and not (k == "why" and one.get("status") == "stuck")} for one in listed["requests"]]}      # (why one is stuck can name a file)
         for _ in range(3):                               # (two people at the same moment: read again, and written again)
             item = self.store.get(asks_of(door[0]))

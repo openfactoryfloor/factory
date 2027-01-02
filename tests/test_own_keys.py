@@ -100,7 +100,7 @@ class OwnKeys(unittest.TestCase):
             self.assertEqual(intake.main(["key", "list", "--project", PROJECT, "--keep", self.dir.name]), 0)
             self.assertEqual(intake.main(["key", "list", "--project", PROJECT, "--keep", self.dir.name, "--merges-by-itself"]), 2)
         listed = out.getvalue()
-        self.assertIn("me  own (the owner's: its requests are given the go-ahead), 10 a day, builds as the project allows, a person merges", listed)
+        self.assertIn("me  own (the owner's: its requests are given the go-ahead), no day's allowance (the hour's applies), builds as the project allows, a person merges", listed)
         self.assertIn("bot  own", listed)
         self.assertIn("may merge by itself", listed)
 

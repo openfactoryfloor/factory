@@ -1770,7 +1770,8 @@ class Projects:
     def _going(self, project: str, report: dict) -> dict:
         """What was pressed here and is not in the reading yet, shown as going at once: a release (0.160.26), and a merge
         (0.160.27: `merging`; or `merge_failed` when GitHub, read since, still has the change open). (0.160.43) And a change
-        rejected here, in the bin: GitHub has the label, which is all there is to come. `in_bin`: a person put it there."""
+        rejected here, in the bin: GitHub has the label, which is all there is to come. `in_bin`: a person put it there.
+        (0.160.46) `bin_unsure`: GitHub's answer to that was lost, and nobody has read it since."""
         now, lines, opened = datetime.datetime.now(datetime.timezone.utc), [], []
         for line in report.get("lines") or []:
             at = line.get("now") or {}
@@ -1782,6 +1783,9 @@ class Projects:
         binned = [*((found.get("bin") or {}).get("items") or [])]
         for change in report.get("open") or []:
             ago, read = self._pressed(project, report, "bin", change.get("number"))
+            if found.get("bin") and ago is not None and not read and self.histories[project].unsure_of_bin(change.get("number")) and change.get("number") not in by_hand(report):
+                opened.append({**change, "bin_unsure": True})
+                continue
             if found.get("bin") and ago is not None and not read and not any(i.get("number") == change.get("number") for i in binned):
                 when = now - datetime.timedelta(seconds=ago)
                 binned.append({**{k: change.get(k) for k in ("number", "title", "url")}, "since": when.strftime("%Y-%m-%dT%H:%M:%SZ"), "waited": status.age(when.strftime("%Y-%m-%dT%H:%M:%SZ"), now),

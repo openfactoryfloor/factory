@@ -109,6 +109,16 @@ class FromThePress(unittest.TestCase):
         reading["hoppers"]["bin"]["items"] = [{"number": 12, "kind": "by_hand", "change": True}]
         self.assertEqual(says(), (True, [(12, "by_hand")]))             # or there
 
+    def test_where_githubs_answer_to_the_bin_was_lost_that_is_said(self):
+        made, reading = projects(True), {**report(change={"stands": "person"}), "as_of": ago(200), "accepted": [], "closed": []}
+        made._report = lambda project: reading
+        with mock.patch.object(decide, "send", side_effect=decide.NotKnown("lost")):
+            app.act(made, "/api/v1/projects/example/shop/bin", {}, b'{"change": 12, "reason": "Too old."}')
+        says = lambda: {k: v for k, v in made.state("example/shop")["open"][0].items() if k in ("in_bin", "bin_unsure")}      # noqa: E731
+        self.assertEqual((says(), made.state("example/shop")["hoppers"]["bin"]["items"]), ({"bin_unsure": True}, []))
+        reading["hoppers"]["bin"]["items"] = [{"number": 12, "kind": "by_hand", "change": True}]
+        self.assertEqual(says(), {"in_bin": True})                      # it did reach it
+
     def test_it_is_releasing_at_once_and_a_later_reading_is_believed(self):
         made, hold = projects(True), {"what": "held", "when": "2026-01-15T10:00:00Z", "carries": [7, 9]}
         reading = {"as_of": ago(200), "open": [], "accepted": [], "closed": [], "lines": [{"line": "api", "now": hold}]}
@@ -181,6 +191,11 @@ console.log(JSON.stringify([!!press("Merge this change"), !!press("Send back…"
         self.assertIn("1 change needs", before["waits"])
         self.assertNotIn("change needs", during["waits"])
         self.assertIn("In the bin", during["text"])
+
+    def test_where_it_is_not_sure_the_row_says_so(self):
+        out = self.changes(stands="person", bin_unsure=True)
+        self.assertEqual(out["buttons"], ["See"])
+        self.assertIn("Not sure it reached GitHub", out["text"])
 
     def test_sent_to_the_bin_its_window_says_so_and_offers_only_to_take_it_out(self):
         pressing = test_floor_shell.BeforeADecidingPress()

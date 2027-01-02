@@ -1208,7 +1208,7 @@ class Projects:
                 done = decide.release_held(gh, cfg, report, mark[2], self.opener, shown=asked.get("held"))      # (0.145.0) what the person was shown
                 note = {"line": done["line"], "step": "asked_release", "carries": done["carries"], **({"head": version} if version else {})}
             elif what == "unbin":
-                done = decide.out_of_the_bin(gh, cfg, report, number, self.opener)
+                done = decide.out_of_the_bin(gh, cfg, self._going(project, report), number, self.opener)      # (one put there a moment ago too)
                 note = {"item": number, "step": "asked_unbin", "change" if done["change"] else "request": number}
             elif what in ("send-back", "bin"):
                 me = (self.login() or {}).get("login")
@@ -1769,7 +1769,8 @@ class Projects:
 
     def _going(self, project: str, report: dict) -> dict:
         """What was pressed here and is not in the reading yet, shown as going at once: a release (0.160.26), and a merge
-        (0.160.27: `merging`; or `merge_failed` when GitHub, read since, still has the change open)."""
+        (0.160.27: `merging`; or `merge_failed` when GitHub, read since, still has the change open). (0.160.43) And a change
+        rejected here, in the bin: GitHub has the label, which is all there is to come. `in_bin`: a person put it there."""
         now, lines, opened = datetime.datetime.now(datetime.timezone.utc), [], []
         for line in report.get("lines") or []:
             at = line.get("now") or {}
@@ -1777,9 +1778,21 @@ class Projects:
             if ago is not None and not read:
                 line = {**line, "now": status.releasing(at, (now - datetime.timedelta(seconds=ago)).strftime("%Y-%m-%dT%H:%M:%SZ"), now)}
             lines.append(line)
+        found = report.get("hoppers") or {}
+        binned = [*((found.get("bin") or {}).get("items") or [])]
         for change in report.get("open") or []:
+            ago, read = self._pressed(project, report, "bin", change.get("number"))
+            if found.get("bin") and ago is not None and not read and not any(i.get("number") == change.get("number") for i in binned):
+                when = now - datetime.timedelta(seconds=ago)
+                binned.append({**{k: change.get(k) for k in ("number", "title", "url")}, "since": when.strftime("%Y-%m-%dT%H:%M:%SZ"), "waited": status.age(when.strftime("%Y-%m-%dT%H:%M:%SZ"), now),
+                               "kind": "by_hand", "why": "given the bin's label", "change": True, "rule": "label"})
+            if change.get("number") in by_hand({"hoppers": {"bin": {"items": binned}}}):
+                opened.append({**change, "in_bin": True})
+                continue
             ago, read = self._pressed(project, report, "merge", change.get("number")) if change.get("stands") == "ready" else (None, False)
             opened.append({**change, "merge_failed" if read else "merging": True} if ago is not None and ago < ASKED_SECONDS else change)
+        if found.get("bin"):
+            report = {**report, "hoppers": {**found, "bin": {**found["bin"], "items": binned}}}
         return {**report, "open": opened, **({"lines": lines} if isinstance(report.get("lines"), list) else {})}
 
     def state(self, project: str) -> dict:
@@ -3698,6 +3711,11 @@ def said_page(title: str, words: list[str], ways=AGAIN, go: str = "", keep_floor
                             script=f'<script src="{SAID_JS_AT}"></script>' if go else "").encode("utf-8")
 
 
+def by_hand(report: dict) -> set:
+    """The open changes a person put in the bin: they wait for nobody's review or merge, whatever their standing."""
+    return {i.get("number") for i in ((report.get("hoppers") or {}).get("bin") or {}).get("items") or [] if i.get("change") and i.get("kind") == "by_hand"}
+
+
 # ALL PROJECTS (v0.140.0): beside each project in a person's own listing, what its newest reading this server already
 # holds says is waiting, with no question to GitHub. Only the listing's own projects get one: what GitHub lets this
 # person in to now, or the projects of a floor run for its owner. A project nobody has read yet has none.
@@ -3706,7 +3724,7 @@ def summary_of(report: dict | None) -> dict | None:
     review, releases held for a person, changes the builder is building, and when anything last happened."""
     if not isinstance(report, dict):
         return None
-    opened = [c for c in report.get("open") or [] if isinstance(c, dict)]
+    opened = [c for c in report.get("open") or [] if isinstance(c, dict) and c.get("number") not in by_hand(report)]
     ready = sum(1 for c in opened if c.get("stands") == "ready" and not c.get("draft") and not c.get("clashes") and c.get("merges_by_itself") is not True
                 and c.get("tests") != "failed")
     person = sum(1 for c in opened if c.get("stands") == "person" and not c.get("draft"))

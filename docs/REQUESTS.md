@@ -88,6 +88,7 @@ A request is in operation from when it is sent until a person deals with it. Tha
 | On GitHub | In operation? |
 |---|---|
 | Its issue is open, with the door's mark and a hopper's label: waiting, being talked over, being built, or built and waiting for a person | Yes |
+| Somebody who may not write to the project opened it, mark and label or not | No |
 | Sent back | Yes: it is being built again |
 | It failed: the factory itself put it in the bin, or stopped on it | Yes, until a person closes it, cancels it, or gives it the bin's label themselves |
 | Its issue is closed: cancelled, or closed by its merge | No |

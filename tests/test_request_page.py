@@ -89,7 +89,7 @@ class Shop:
             return []
         if path.startswith("actions/workflows/factory-builder.yml/runs?status=") and path.endswith("&per_page=20"):
             return {"workflow_runs": []}
-        if path == "collaborators/alice/permission":
+        if path in ("collaborators/alice/permission", "collaborators/robin/permission"):
             return {"permission": "write" if self.push else "read"}
         raise AssertionError(path)
 
@@ -270,6 +270,22 @@ class Sending(unittest.TestCase):
         self.assertEqual(self.shop.wrote, [])
         self.floor.most = 6                                                     # its admin's number
         self.assertTrue(self.send()["started"])
+
+    def test_a_strangers_issue_with_the_mark_and_the_label_takes_no_place(self):
+        get, asked = self.shop.get, []
+        self.shop.get = lambda path: (asked.append(path), {"permission": "read"})[1] if path == "collaborators/stranger/permission" else get(path)
+        for n in range(8):
+            self.shop.issue(10 + n, f"Mine {n}", author={"login": "stranger", "id": 9})
+        self.assertTrue(self.send()["started"])
+        self.assertEqual(len(asked), 1, "asked once for each opener")
+
+        def down(path):
+            if path == "collaborators/stranger/permission":
+                raise httperror.HTTPError(path, 403, "Forbidden", {}, io.BytesIO(b""))
+            return get(path)
+        self.shop.get = down
+        with self.assertRaises(httperror.HTTPError):                            # not known: not guessed
+            self.page._in_operation(self.gh, hoppers.settings(config.parse(ASKED)), 5)
 
     def test_what_a_person_has_dealt_with_frees_its_place_and_what_only_failed_does_not(self):
         built, gave = {}, {}

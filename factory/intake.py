@@ -49,6 +49,7 @@ from __future__ import annotations
 import argparse
 import concurrent.futures
 import datetime
+import functools
 import hashlib
 import hmac
 import json
@@ -777,7 +778,8 @@ class Door:
 
     def _in_operation(self, gh, wanted: dict, most: int) -> int:
         """How many requests the project has in operation, whoever sent them, counted as far as `most`. From GitHub alone: an
-        open issue with the door's mark, in a hopper (which only somebody who may write can put it in). It stops counting when
+        open issue with the door's mark, in a hopper, opened by somebody who may write (anybody can type the mark, and an issue
+        template can give a stranger's issue the hopper's label) or by an app (only one the project let in can). It stops counting when
         a person deals with it: it is closed (cancelled, or closed by its merge), what was built for it is merged, or a person
         gave it, or what was built for it, the bin's label. Sent back, it is being built again, and counts. What failed
         counts too: the factory's own label in the bin is no person's. Raises where GitHub cannot be read."""
@@ -788,12 +790,14 @@ class Door:
         if len(here) < most:
             return len(here)
         label, gave, count = str((wanted.get("bin") or {}).get("label") or "").lower(), self._gave(gh), 0
+        writes = functools.cache(self._writes(gh))          # (asked once for each opener, and only where the limit may be met)
 
         def by_a_person(one: dict) -> bool:
             who = gave(one["number"], label) if label and label in hoppers._labels(one) else None
             return who is not None and not who.endswith("[bot]")
         for issue in here:
-            if by_a_person(issue):
+            who = issue.get("user") or {}
+            if not (who.get("type") == "Bot" or writes(who.get("login"))) or by_a_person(issue):
                 continue
             built = self._built(gh, issue["number"])
             count += not any(p.get("merged_at") or (p.get("state") == "open" and by_a_person(p)) for p in built)

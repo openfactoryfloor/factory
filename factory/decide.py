@@ -9,6 +9,8 @@
                  (docs/REVIEW_STANDARD.md). It goes round the rework loop to whoever built it.
     bin          reject a change outright: the bin's label, and the person's reason as a comment. It lands in
                  the bin, where a person decides what happens next (docs/HOPPERS.md).
+    review now   start the project's AI reviewer on a change still waiting for its review: the same as running
+                 factory-reviewer.yml by hand with the change's number, and never with its `force`
     release      start a line's release by hand, when its gate is holding one for a person: the same as running
                  the line's release workflow on the releasing branch and typing "release" (docs/RELEASE.md),
                  into the input the line names (`release_input`; `release` when it names none)
@@ -67,7 +69,7 @@ def send(gh, path: str, body: dict | None, opener=urllib.request.urlopen, method
         why = {405: "GitHub will not merge it as it stands. The likeliest reasons, in order: it clashes with what has been merged since it was made; the project's rules for merging are not met; or the project allows only another kind of merge",
                409: "it has changed since this page read it: read the project again and look at it once more",
                401: "the access is not accepted", 403: "your account may not do this on this project", 404: "it was not found, or your account may not do this here",
-               422: "GitHub would not accept it as asked" + (" (the release workflow may not take a typed word)" if path.endswith("/dispatches")
+               422: "GitHub would not accept it as asked" + (" (the release workflow may not take a typed word)" if path.endswith("/dispatches") and REVIEWER_START not in path
                                                                else " (the label may not exist)" if path.endswith("/labels") else "")}.get(e.code, f"HTTP {e.code}")
         raise Refused(f"GitHub refused: {why}. Nothing was changed.") from e
     except (urllib.error.URLError, TimeoutError, OSError, http.client.HTTPException) as e:
@@ -419,6 +421,50 @@ def change_now(gh, cfg: dict, report: dict, number) -> dict:
         raise
     except Exception as e:  # noqa: BLE001  nothing has been sent: said in words
         raise Refused("GitHub could not be asked how that change stands just now, so nothing was sent. Try again in a moment.") from e
+
+
+REVIEWER_START = "factory-reviewer.yml"      # the starter's file, and the only one this starts: no setting and no request names another
+
+
+def review_now(gh, cfg: dict, report: dict, number: int, opener=urllib.request.urlopen, shown=None) -> dict:
+    """Start the AI reviewer on change `number`, at the version the page showed (`shown`), while GitHub says now that it
+    still waits for its review and no review is running. A review spends the project's AI key, so each doubt refuses. The
+    reviewer then looks again for itself (reviewer.plan): a version with a record is not reviewed twice."""
+    if not (cfg.get("review") or {}).get("automatic"):
+        raise Refused("No AI reviews changes on this project, so there is nothing to start.")
+    if not (isinstance(shown, str) and release_gate.SHA.fullmatch(shown)):
+        raise Refused(f"Which version of that change you were shown is not known: {CHANGED}.")
+    change = change_now(gh, cfg, report, number)
+    if change["head"] != shown:
+        raise Refused(f"That change {CHANGED}.")
+    if change.get("draft"):
+        raise Refused("That change is a draft: its author has not offered it yet.")
+    try:
+        binned = ((hoppers.settings(cfg) or {}).get("bin") or {}).get("label")
+    except hoppers.HopperError:
+        binned = None
+    if change.get("stands") not in ("waiting", "quiet") or binned and binned.lower() in (change.get("labels") or []):
+        raise Refused("That change is not waiting for its review now. Read the project again.")
+    if change.get("tests") == "failed":
+        raise Refused("That change's tests failed, so your AI would not review it.")
+    try:
+        # (The reviewer passes over an outsider's change unless forced, and this never forces. The builder's are the project's own.)
+        author = str((gh.get(f"pulls/{number}").get("user") or {}).get("login") or "")
+        ours = change.get("item") or (gh.get(f"collaborators/{urllib.parse.quote(author, safe='')}/permission") or {}).get("permission") in review_gate.WRITE_PERMISSIONS
+        # GitHub does not say which change a reviewer's run is for, so any that has not finished refuses.
+        runs = gh.get(f"actions/workflows/{REVIEWER_START}/runs?per_page=30")["workflow_runs"]
+        going = any(run.get("status") != "completed" for run in runs)
+        branch = gh.get("")["default_branch"]
+        if not (isinstance(branch, str) and branch):
+            raise ValueError("no default branch")
+    except Exception as e:  # noqa: BLE001  nothing has been sent: said in words
+        raise Refused("GitHub could not be asked about that change's review just now, so nothing was started. Try again in a moment.") from e
+    if not ours:
+        raise Refused("Its author cannot write to this project, so your AI does not review it by itself. Review it on GitHub.")
+    if going:
+        raise Refused("Your AI is reviewing now. Try again when it has finished.")
+    send(gh, f"actions/workflows/{REVIEWER_START}/dispatches", {"ref": branch, "inputs": {"pr": str(number)}}, opener)
+    return {"did": "review", "change": number, "head": shown}
 
 
 def _waiting_now(gh, cfg: dict, report: dict, number, shown) -> dict:

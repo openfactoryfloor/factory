@@ -229,6 +229,7 @@ const THEMES = [{"name": "classic", "label": "Classic", "drawing": "factory"}, {
   :is(#wins, #panel) .win .act input[type=text] { display: block; width: 100%; font: inherit; color: var(--ink); background: var(--floor); border: 1px solid var(--rule); border-radius: 6px; padding: 8px; margin: 4px 0 8px; }
   :is(#wins, #panel) .win .act label { display: block; font-weight: 600; margin-top: 6px; }
   :is(#wins, #panel) .win .asked { border-left: 3px solid var(--rule); padding: 4px 0 6px 10px; margin: 0 0 10px; } :is(#wins, #panel) .win .asked .st { font-weight: 600; } :is(#wins, #panel) .win .asked a { margin-right: 12px; }
+  :is(#wins, #panel) .win .act + .note { margin-top: 14px; }
   :is(#wins, #panel) .win .act .said { margin-top: 10px; font-weight: 600; }
   :is(#wins, #panel) .win .asked .thread { margin-top: 8px; } :is(#wins, #panel) .win .asked .thread .st { background: none; padding: 0; margin-right: 6px; } :is(#wins, #panel) .win .asked .thread .act { border-top: 0; padding-top: 0; }
   :is(#wins, #panel) .win .talk p { white-space: pre-wrap; overflow-wrap: anywhere; } :is(#wins, #panel) .win .talk .theirs { margin-left: 0; } :is(#wins, #panel) .win .act .said.stop { color: var(--stop-ink); }
@@ -1331,6 +1332,9 @@ function showPictures(d, c, shot) {
   }); };
   ask();
 }
+// A review is started by hand only for a change that has waited ten minutes: until then the AI is on its way by itself.
+const waitsForReview = c => !c.draft && !c.in_bin && !c.bin_unsure && !c.merging && !c.clashes && c.tests !== "failed" && ["waiting", "quiet"].includes(c.stands);
+const mayReview = c => waitsForReview(c) && !!c.head && mayDecide() && ((shape && shape.front_door) || []).some(st => st.kind === "review" && st.automatic_reviewer) && Date.now() - Date.parse(c.updated || c.opened) > 600000;
 function openChange(c) {
   const inBin = c.in_bin && state.hoppers.bin.items.find(i => i.change && i.number === c.number);      // (0.160.43) rejected: its window is the bin's
   if (inBin) return openStuck(inBin);
@@ -1345,6 +1349,11 @@ function openChange(c) {
     ["Sent back", c.sent_back ? plural(c.sent_back, "time") + (c.by ? ", last by " + c.by : "") : null], ["The review says", c.in_short, true],
     ["Author", c.author ? "@" + c.author : null], ["Built by the builder", c.item ? "For request #" + c.item : null]], c.url,
     waits && !c.merging && !mayDecide() && !cannotWrite() ? {items: [], note: "Merge it on GitHub."} : null,
+    mayReview(c) ? {label: "Review it now", yes: "Yes, review it",
+      confirm: ["Your AI reviews change #" + c.number + (c.title ? " “" + short(c.title, 80) + "”" : "") + ", on your AI key. It is started as " + asWho() + "."],
+      run: async () => { await send("projects/" + project + "/review", {change: c.number, head: c.head});
+        watchFor("the review of #" + c.number, st => { const x = (st.open || []).find(y => y.number === c.number); return !x || x.head !== c.head || !["waiting", "quiet"].includes(x.stands); });
+        return "Your AI is starting. It takes a few minutes."; }} :
     !mayDecide() || !atMerge ? null : [
       ...(waits ? [{label: "Merge this change", yes: "Yes, merge",
       confirm: ["Change #" + c.number + (c.title ? " “" + short(c.title, 80) + "”" : "") + (c.author ? ", by @" + c.author : "") + " is merged into “" + (shape.branch || "the main branch") + "” on GitHub, as " + asWho() + ({squash: ", squashed into one commit", rebase: ", rebased onto the branch"}[access && access.merge_kind] || "") + ".",
@@ -1364,6 +1373,9 @@ function openChange(c) {
       run: async why => { const said = await send("projects/" + project + "/bin", {change: c.number, reason: why});
         showBinned(c, said.note);      // (nothing to watch for: GitHub has the label)
         return said.note || "In the bin."; }}] : [])], "change|" + c.number);
+  // Nothing reviews it where the AI has no key: its setup page says so, and is the way out of waiting.
+  const at = d && mayReview(c) && access.standing === "admin" ? setUpLink(project) : null;
+  if (at) { const a = el("a", null, "Check its setup"); a.href = at; a.rel = "noopener"; d.append(add(el("p", "note"), el("span", null, "Still no review? Your AI may have no key. "), a)); }
   if (d && atMerge && c.item && c.head && shape.builder && shape.builder.show) showPictures(d, c, shot);
 }
 function openRequest(i, where) {
@@ -2031,6 +2043,7 @@ function sentence(s) {
   if (s.step === "asked_send_back" || s.step === "asked_bin") { const t = (past.changes[s.change] || {}).title, name = "#" + s.change + (t ? " “" + short(t, 48) + "”" : ""), what = s.step === "asked_bin" ? "sent to the bin" : "sent back";
     return s.unsure ? name + ": it was asked from the app that it be " + what + (s.by ? ", by @" + s.by : "") + ", but GitHub's answer was lost: it is not known whether it was."
       : name + " was " + what + " from the app" + (s.by ? ", by @" + s.by : "") + (s.why ? ": “" + short(s.why, 90) + "”" : "") + "."; }
+  if (s.step === "asked_review") return "#" + s.change + ": its review was " + (s.unsure ? "asked for" : "started") + " from the app" + (s.by ? ", by @" + s.by : "") + (s.unsure ? ", but GitHub's answer was lost: it is not known whether it started." : ".");
   if (s.step === "asked_merge") { const t = (past.changes[s.change] || {}).title; return "#" + s.change + (t ? " “" + short(t, 48) + "”" : "") + (s.unsure ? ": its merge was asked for from the app" + (s.by ? ", by @" + s.by : "") + ", but GitHub's answer was lost: it is not known whether it was merged."
     : " was merged from the app" + (s.by ? ", by @" + s.by : "") + "."); }
   if (s.step === "asked_release" && s.unsure) return "The release of “" + s.line + "” was asked for from the app" + (s.by ? ", by @" + s.by : "") + ", but GitHub's answer was lost: it is not known whether it started.";
@@ -2068,7 +2081,7 @@ function pastLayout(index) {
   const at_ = new Map(), tone = new Map(), gates = {}, docked = {}, completed = {}, by = carriers(), none = neededNone(), done = [], unsure = [], asked = new Map(), on = new Map();
   let leaving = null;
   for (const s of past.steps.slice(0, index + 1)) {
-    if (["go_ahead", "asked_release", "asked_merge", "asked_send_back", "asked_bin", "asked_unbin", "requested"].includes(s.step)) continue;      // a person's say-so, or a request through the door: what it led to shows in the steps after it
+    if (["go_ahead", "asked_release", "asked_merge", "asked_send_back", "asked_review", "asked_bin", "asked_unbin", "requested"].includes(s.step)) continue;      // a person's say-so, or a request through the door: what it led to shows in the steps after it
     if (s.request != null) {
       // A request: into its hopper, perhaps on into the bin, and away when it is taken up or closed.
       if (s.step === "arrived") asked.set(s.request, "hopper:" + s.hopper); else if (s.step === "binned") asked.set(s.request, "bin"); else asked.delete(s.request);
@@ -2426,7 +2439,7 @@ function arrange(layout, moving, run, step) {
   const meanwhile = {...before};
   for (const name in next.racks) if ((before[name] || []).length < next.racks[name].length) meanwhile[name] = next.racks[name];
   showRacks(moving ? meanwhile : next.racks);
-  const rides = [], about = new Set(!step || ["go_ahead", "asked_release", "asked_merge", "asked_send_back", "asked_bin", "asked_unbin", "requested"].includes(step.step) ? [] : step.request != null ? ["r" + step.request] : step.change != null ? ["c" + step.change] : (step.carries || []).map(k => "c" + k));
+  const rides = [], about = new Set(!step || ["go_ahead", "asked_release", "asked_merge", "asked_send_back", "asked_review", "asked_bin", "asked_unbin", "requested"].includes(step.step) ? [] : step.request != null ? ["r" + step.request] : step.change != null ? ["c" + step.change] : (step.carries || []).map(k => "c" + k));
   // The places where a crate changes row this time: there, the crates that only move along wait for it to go first.
   const hops = new Set(), hopping = [], alongside = {}, shown = [];
   if (moving && !reduced) for (const [id, to] of next) { const was = where.get(id); if (crates.has(id) && was && was.where === to.where && Math.abs(was.y - to.y) > 0.5) hops.add(to.where); }
@@ -4913,7 +4926,7 @@ function changeStands(c) {
   if (c.stands === "ready" && tested() && c.tests !== "passed") return ["idle", "Passed review; no test result", "See"];
   if (c.stands === "ready" && c.merge_failed) return ["stop", "Merge failed", "Merge"];
   if (c.stands === "ready") return c.merges_by_itself === true ? ["go", "Merging by itself", "See"] : ["go", "Ready to merge", "Merge"];
-  return ["idle", "Waiting for review", "See"];
+  return ["idle", "Waiting for review", mayReview(c) ? "Review it now" : "See"];
 }
 // Who made a change. "The builder" only where the factory itself can show it: the change's present version carries
 // the builder's own mark (`builder_pushed`: the status its record job sets with the workflow's token, which nobody

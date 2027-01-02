@@ -36,7 +36,8 @@ RISKY = "The project's rules call the change risky."
 OUTSIDER = "The change's author cannot write to the project."
 THEIR_KEYS = "Only the person can hand over an AI key, or take it away."
 HOW_MANY = "Only an admin of the project can say how many requests it may have in operation."
-PERSONS = (IDENTITY, THEIR_AGENTS, THEIR_CODE, THEIR_BROWSER, HELD, OTHERS_WORDS, ASKED_FOR, RISKY, OUTSIDER, THEIR_KEYS, HOW_MANY)
+STARTS_AI = "Only a person can start a review by hand: it spends the project's AI key."
+PERSONS = (IDENTITY, THEIR_AGENTS, THEIR_CODE, THEIR_BROWSER, HELD, OTHERS_WORDS, ASKED_FOR, RISKY, OUTSIDER, THEIR_KEYS, HOW_MANY, STARTS_AI)
 
 
 class Action(NamedTuple):
@@ -121,6 +122,7 @@ ACTIONS = (
     Action(DECIDE, "POST", P + "bin", "Reject a change, with a reason.", agent="reject"),
     Action(DECIDE, "POST", P + "unbin", "Take something out of the bin.", agent="take_out_of_bin",
            unless=(RISKY, ASKED_FOR, OUTSIDER, OTHERS_WORDS)),      # (a change can be merged again, a request can be built: the cases of both)
+    Action(PERSON, "POST", P + "review", "Start the AI's review of a change that waits for it.", why=STARTS_AI),
     Action(PERSON, "POST", P + "my-requests/N/accept", "Merge what was built for one's own request.", why=ASKED_FOR),
     Action(PERSON, "POST", P + "go-ahead", "Give a waiting request the go-ahead.", why=OTHERS_WORDS),
     Action(PERSON, "POST", P + "release", "Release what is held.", why=HELD),

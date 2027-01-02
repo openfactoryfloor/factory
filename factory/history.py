@@ -237,7 +237,7 @@ class History:
         """How many seconds ago this was last asked for from the app (a release of line `of`, or a go-ahead for
         request `of`), by the notes kept here. None when it never was."""
         now = now or datetime.datetime.now(datetime.timezone.utc)
-        want, field = {"release": ("asked_release", "line"), "merge": ("asked_merge", "change"), "send-back": ("asked_send_back", "change"),
+        want, field = {"release": ("asked_release", "line"), "merge": ("asked_merge", "change"), "send-back": ("asked_send_back", "change"), "review": ("asked_review", "change"),
                        "bin": ("asked_bin", "change"), "unbin": ("asked_unbin", "item")}.get(what, ("go_ahead", "request"))
         # Putting in the bin and taking out undo each other: what was asked last is what counts.
         undo = {"bin": "asked_unbin", "unbin": "asked_bin"}.get(what)

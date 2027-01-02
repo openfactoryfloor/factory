@@ -6,6 +6,7 @@ import http.client
 import http.server
 import io
 import json
+import pathlib
 import threading
 import unittest
 import urllib.parse
@@ -393,6 +394,69 @@ class OldBuilders(unittest.TestCase):
         self.assertEqual(self.page({intake.BUILDER_COMMITS: OLD}).refusal(unknown), intake.OUTDATED)     # told a set: never "update the floor"
         self.assertEqual(page.new_enough(WORKFLOW), True)
         self.assertEqual(len([a for a in asked if a[-1] == SAFE]), 1)                       # yes is remembered
+
+    def image_of(self, *line):
+        """A floor whose image holds this main line, newest first."""
+        import tempfile
+        made = tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False)
+        self.addCleanup(pathlib.Path(made.name).unlink)
+        made.write("\n".join(line) + "\n")
+        made.close()
+        held = mock.patch.object(intake, "MAIN_LINE", pathlib.Path(made.name))
+        held.start()
+        self.addCleanup(held.stop)
+
+    def test_a_hosted_floors_image_knows_every_version_up_to_its_own_and_is_told_nothing(self):
+        newer, mid = "d" * 40, "e" * 40
+        self.image_of(SAFE, mid, intake.FIRST_SAFE, OLD)
+        page = self.page({})                                                                          # (and git is not asked)
+        said = lambda a, b=None: page.refusal(JOBS.format(sha=a, ref=b or a))      # noqa: E731
+        for known in (SAFE, mid, intake.FIRST_SAFE):
+            self.assertEqual(said(known), "")
+        self.assertEqual(said(OLD), intake.OUTDATED)                                                 # before v0.127.0: the project's builder
+        self.assertEqual(said(SAFE, OLD), intake.OUTDATED)
+        for a, b in ((newer, newer), (SAFE, newer), (newer, OLD)):                                   # one it has never seen: not trusted, and perhaps the floor's fault
+            self.assertEqual(said(a, b), intake.OUTDATED_OR_UNKNOWN)
+        told = self.page({intake.BUILDER_COMMITS: newer})                                            # the odd case: told of it besides
+        self.assertEqual([told.refusal(JOBS.format(sha=c, ref=c)) for c in (newer, SAFE, OLD)], ["", "", intake.OUTDATED])
+
+    def test_told_an_empty_list_a_hosted_floor_trusts_nothing_its_image_included(self):
+        from factory import store
+        self.image_of(SAFE, intake.FIRST_SAFE)
+        table = store.Memory()
+        said = lambda: intake.Page(PROJECT, clock=lambda: NOW, environ={}, store=table).refusal(WORKFLOW)      # noqa: E731
+        self.assertEqual(said(), "")                                                                  # told nothing at all: the image's line
+        for off in ([], [SAFE, "main"], SAFE):                                                        # `--builder-commits none`, or a mistake
+            table.put(intake.COMMITS_ITEM, {"commits": off})
+            self.assertEqual(said(), intake.OUTDATED, off)
+        table.put(intake.COMMITS_ITEM, {"commits": []})
+        down = mock.patch.object(table, "get", side_effect=store.Unreachable("no"))
+        for never in (False, True):                                                                   # off, and not readable: never taken as "told nothing"
+            if never:
+                table = store.Memory()                                                                # no item ever: it cannot be told apart, so no
+                down = mock.patch.object(table, "get", side_effect=store.Unreachable("no"))
+            page = intake.Page(PROJECT, clock=lambda: NOW, environ={intake.BUILDER_COMMITS: SAFE}, store=table)
+            with down:
+                self.assertEqual([page.refusal(WORKFLOW), page.refusal(WORKFLOW)], [intake.NOT_READ] * 2)
+            self.assertEqual(page.refusal(WORKFLOW), "" if never else intake.OUTDATED)                # not remembered: read at the next look
+        later = [NOW]
+        page = intake.Page(PROJECT, clock=lambda: later[0], environ={}, store=table)
+        self.assertEqual(page.refusal(WORKFLOW), "")
+        later[0] += intake.COMMITS_SECONDS
+        with down:
+            self.assertEqual(page.refusal(WORKFLOW), "")                                              # read before: what it last gave
+        self.assertEqual(intake.Page(PROJECT, clock=lambda: NOW, environ={}).refusal(WORKFLOW), "")   # no table at all is not one that cannot be read
+        table.put(intake.COMMITS_ITEM, {"commits": [OLD]})                                            # told of any: the image's line again, and that one
+        self.assertEqual(said(), "")
+        self.assertEqual(self.page({intake.BUILDER_COMMITS: "main"}).refusal(WORKFLOW), intake.OUTDATED)
+
+    def test_a_main_line_that_cannot_be_right_is_no_main_line(self):
+        for line in ((), (SAFE,), (SAFE, "main", intake.FIRST_SAFE), (SAFE[:12], intake.FIRST_SAFE)):
+            with self.subTest(line=line):
+                self.image_of(*line)
+                self.assertEqual(intake.Page.main_line(), {})
+                self.assertEqual(self.page({}, lambda *a, **k: (_ for _ in ()).throw(OSError("no git"))).refusal(WORKFLOW), intake.OUTDATED_OR_UNKNOWN)
+        self.assertEqual(intake.Page.main_line(pathlib.Path("/nowhere/at/all")), {})
 
     def test_only_yes_is_remembered_so_a_git_pull_is_seen_at_once(self):
         answers = {"c" * 40: 128}

@@ -13,6 +13,11 @@ RUN python3 -m pip install --no-cache-dir --require-hashes --only-binary :all: -
 
 COPY factory ./factory
 
+# Open Factory Floor's main line up to this commit, for the floor's Request page (factory/intake.py, MAIN_LINE): which
+# builder versions it knows. hosting/aws_floor.py gives it. By hand: --build-arg MAIN_LINE="$(git rev-list --first-parent HEAD)"
+ARG MAIN_LINE=""
+RUN printf '%s\n' $MAIN_LINE > factory/main_line.txt
+
 # It needs no file of its own and writes none: it runs as nobody in particular.
 USER 65534:65534
 EXPOSE 8080

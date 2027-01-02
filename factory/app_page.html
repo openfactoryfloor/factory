@@ -230,6 +230,7 @@ const THEMES = [{"name": "classic", "label": "Classic", "drawing": "factory"}, {
   :is(#wins, #panel) .win .act label { display: block; font-weight: 600; margin-top: 6px; }
   :is(#wins, #panel) .win .asked { border-left: 3px solid var(--rule); padding: 4px 0 6px 10px; margin: 0 0 10px; } :is(#wins, #panel) .win .asked .st { font-weight: 600; } :is(#wins, #panel) .win .asked a { margin-right: 12px; }
   :is(#wins, #panel) .win .act .said { margin-top: 10px; font-weight: 600; }
+  :is(#wins, #panel) .win .asked .thread { margin-top: 8px; } :is(#wins, #panel) .win .asked .thread .st { background: none; padding: 0; margin-right: 6px; } :is(#wins, #panel) .win .asked .thread .act { border-top: 0; padding-top: 0; }
   :is(#wins, #panel) .win .talk p { white-space: pre-wrap; overflow-wrap: anywhere; } :is(#wins, #panel) .win .talk .theirs { margin-left: 0; } :is(#wins, #panel) .win .act .said.stop { color: var(--stop-ink); }
   :is(#wins, #panel) .win ul { margin: 0 0 6px; padding-left: 20px; } :is(#wins, #panel) .win ul.theirs { padding-left: 30px; } :is(#wins, #panel) .win li { margin: 0 0 3px; overflow-wrap: anywhere; }
   :is(#wins, #panel) .win .theirs { border-left: 3px solid var(--rule); padding-left: 10px; }
@@ -999,6 +1000,70 @@ function showAsk() {
     sentHere = sentHere.filter(r => !listed.has(r.number) && Date.now() - r.at < 600000);
     return {...got, requests: [...sentHere, ...(got.requests || [])].slice(0, Math.max(5, sentHere.length))};
   };
+  // THE WORK, TALKED ABOUT (0.160.41): under each request, what was said of it in order, and a box to say more. Your words go onto the request
+  // as you; on a change that is built, "Send back" has a new version made with them. Where an AI key works, the factory answers too.
+  const threads = new Map(), WHO = {person: "You", factory: "The factory", builder: "The builder", review: "The review"};
+  function threadOf(r, got, row) {
+    let t = threads.get(r.number);
+    if (!t) threads.set(r.number, t = startThread(r.number));
+    const built = got.may && (r.stage === "ready" || r.stage === "person") && r.pr && /^[0-9a-f]{40}$/.test(r.head || "");
+    Object.assign(t, {r, row, built});
+    t.act.hidden = !got.may || r.status === "done" || r.status === "cancelled" || r.talking === "open";
+    t.words.placeholder = built ? "What should be changed?" : "Say something about it"; t.words.setAttribute("aria-label", t.words.placeholder);
+    t.give.textContent = built ? "Send back" : "Send"; t.ask.hidden = !(built && got.talk);
+    if (row.open && !t.touched) t.on = true;
+    t.draw(); if (t.on) t.load();
+    return t.box;
+  }
+  function startThread(number) {
+    const t = {on: false, said: null, timer: null, box: el("div", "thread"), log: el("div", "talk"), act: el("div", "act"), words: el("textarea"), give: el("button", "go"), ask: el("button", null, "Ask"), told: el("p", "said"), more: el("button", null)};
+    t.words.rows = 2; t.words.maxLength = 4000; t.give.type = t.ask.type = t.more.type = "button"; t.told.setAttribute("role", "status");
+    add(t.act, t.words, t.give, t.ask, t.told); add(t.box, t.more, t.log, t.act);
+    t.more.addEventListener("click", () => { t.touched = true; t.on = !t.on; t.draw(); if (t.on) t.load(); });
+    t.draw = () => {
+      t.more.textContent = t.on ? "Hide the conversation" : "Conversation"; t.more.setAttribute("aria-expanded", String(t.on)); t.log.hidden = !t.on; t.row.shown(t.on && !!(t.said && t.said.some(one => one.who === "builder")));
+      if (!t.said) { if (!t.failed) t.log.replaceChildren(waitRows(2)); return; }
+      t.log.replaceChildren();
+      for (const one of t.said) {
+        const text = one.text || (one.sealed === false ? "…" : one.cut && !one.why ? "(The factory stopped while answering.)" : "");
+        add(t.log, add(el("p", one.who === "person" ? null : "theirs"), el("span", "st", (one.by ? "@" + one.by : WHO[one.who]) + (one.verdict ? " " + one.verdict : "") + ": "), document.createTextNode(text)), whyOf(one.why));
+      }
+      if (!t.said.length) t.log.append(el("p", "quiet", "Nothing has been said yet."));
+    };
+    const waiting = () => t.said && t.said.some(one => one.sealed === false);
+    const again = () => { clearTimeout(t.timer); if (waiting()) t.timer = setTimeout(answer, 1500); };
+    // The answer as it is written: the floor's own store, and nothing of GitHub.
+    const answer = async () => {
+      if (!d.isConnected) return;
+      if (document.hidden) return again();
+      try {
+        const [now] = (await api("projects/" + project + "/my-requests/" + number + "/talk?work=answer")).said;
+        t.said = t.said.map(one => now && one.sealed === false ? now : one); t.draw();
+        if (now && now.why) askKeys(true);
+      } catch (e) { /* asked again */ }
+      again();
+    };
+    t.load = async () => {
+      try { t.said = (await api("projects/" + project + "/my-requests/" + number + "/talk?work=1")).said; t.failed = false; }
+      catch (e) { if (!t.said) { t.failed = true; t.log.replaceChildren(el("p", "warn", String(e.message || e))); } return; }
+      if (d.isConnected) { t.draw(); again(); }
+    };
+    const say = async back => {
+      const text = t.words.value.trim();
+      if (text.length < (back ? 3 : 1)) { t.told.textContent = back ? "Say what should be changed." : "Say something first."; return; }
+      if (back && text.length > 600) { t.told.textContent = "Use 600 characters at most to send it back."; return; }
+      t.give.disabled = t.ask.disabled = true; t.told.textContent = back ? "Sending it back…" : "Sending…";
+      try {
+        const said = back ? await send("projects/" + project + "/my-requests/" + number + "/send-back", {reason: text, head: t.r.head, ...t.row.note()}) : await send("projects/" + project + "/my-requests/" + number + "/talk", {text, work: true});
+        t.words.value = ""; t.on = t.touched = true; t.told.textContent = (said.said || "Sent.") + (back ? t.row.noted(said) : "");
+        await t.load(); if (back) read();
+      } catch (e) { t.told.textContent = String(e.message || e); if (/newer version/.test(String(e.message))) read(); }
+      t.give.disabled = t.ask.disabled = false;
+    };
+    t.give.addEventListener("click", () => say(t.built)); t.ask.addEventListener("click", () => say(false));
+    t.words.addEventListener("focus", () => { if (t.built && !t.told.textContent) t.told.textContent = t.row.tell().trim(); });
+    return t;
+  }
   const fill = shown => {
     last = shown;
     const got = withSent(shown);
@@ -1016,8 +1081,9 @@ function showAsk() {
       // (v0.138.0) the title and where it stands on one line, then why, as the Changes table has them
       add(row, add(el("p", "asked-t"), el("b", null, r.title || "#" + r.number), document.createTextNode(" "), el("span", "st " + askTone(r), r.word || STAGE_WORDS[r.stage] || ASKED_WORDS[r.status] || r.status)), r.why ? el("p", "quiet", r.why) : null);
       // What was built, in the builder's own words, and what the review said: other people's words, shown as text.
-      if (r.built && (r.built.did || []).length) { add(row, el("p", "quiet", "The builder says it:")); const ul = el("ul"); for (const line of r.built.did) ul.append(el("li", null, line)); row.append(ul); }
-      if (r.built && (r.built.mended || []).length) { add(row, el("p", "quiet", "Then, after its own check failed, it says it changed:")); const ul = el("ul"); for (const line of r.built.mended) ul.append(el("li", null, line)); row.append(ul); }
+      const brief = el("div"); row.append(brief);      // (what the builder said, until the thread below says it in its place)
+      if (r.built && (r.built.did || []).length) { add(brief, el("p", "quiet", "The builder says it:")); const ul = el("ul"); for (const line of r.built.did) ul.append(el("li", null, line)); brief.append(ul); }
+      if (r.built && (r.built.mended || []).length) { add(brief, el("p", "quiet", "Then, after its own check failed, it says it changed:")); const ul = el("ul"); for (const line of r.built.mended) ul.append(el("li", null, line)); brief.append(ul); }
       if (r.built && r.built.unchecked) add(row, el("p", "quiet", "It says it could not check: " + r.built.unchecked));
       // The factory's own word, on a line of its own, apart from anything the model wrote (whatever its words end with).
       if (r.built && r.built.unchecked && r.built.check && r.built.check.verdict === "passed") add(row, el("p", "said", "The factory's own check of this version passed."));
@@ -1043,7 +1109,8 @@ function showAsk() {
         });
         add(row, show, box);
       }
-      if (r.review) add(row, el("p", "quiet", "The review " + r.review.verdict + (r.review.said && r.review.said.length ? ": " + r.review.said.join(" ") : ".")));
+      const judged = el("div"); row.append(judged);
+      if (r.review) add(judged, el("p", "quiet", "The review " + r.review.verdict + (r.review.said && r.review.said.length ? ": " + r.review.said.join(" ") : ".")));
       // The change itself on GitHub: there to look at, never needed to finish.
       for (const [words, url] of [["See the request", r.url], [r.pr ? "See the change" : "", r.pr_url], [r.resolve ? "Resolve its conflicts on GitHub" : "", r.pr_url ? r.pr_url + "/conflicts" : ""]]) {
         if (words && /^https:\/\//.test(url || "")) { const a = el("a", null, words); a.href = url; a.target = "_blank"; a.rel = "noopener noreferrer"; links.append(a); }
@@ -1060,20 +1127,6 @@ function showAsk() {
           catch (e) { saidHere.textContent = String(e.message || e); yes.disabled = false; if (/newer version/.test(String(e.message))) read(); }
         });
         acts.append(yes);
-      }
-      // Send it back: your words, as a send-back in your name; then the builder makes a new version.
-      if (got.may && (r.stage === "ready" || r.stage === "person") && r.pr && /^[0-9a-f]{40}$/.test(r.head || "")) {
-        const open = el("button", null, "Send it back…"), box = el("div", "act"), why = el("textarea"), back = el("button", null, "Send back"); open.type = back.type = "button";
-        why.rows = 3; why.maxLength = 600; why.setAttribute("aria-label", "What should be changed?"); why.placeholder = "What should be changed?"; box.hidden = true;
-        add(box, why, back);
-        open.addEventListener("click", () => { box.hidden = !box.hidden; if (!box.hidden) { saidHere.textContent = tell().trim(); why.focus(); } });
-        back.addEventListener("click", async () => {
-          if (why.value.trim().length < 3) { saidHere.textContent = "Say what should be changed."; return; }
-          back.disabled = true; saidHere.textContent = "Sending it back…";
-          try { const said = await send("projects/" + project + "/my-requests/" + r.number + "/send-back", {reason: why.value, head: r.head, ...note()}); saidHere.textContent = (said.said || "Sent back.") + noted(said); box.hidden = true; read(); }
-          catch (e) { saidHere.textContent = String(e.message || e); back.disabled = false; if (/newer version/.test(String(e.message))) read(); }
-        });
-        add(acts, open, box);
       }
       // Stuck by a person's label: the smallest action is taking it off.
       if (got.may && r.status === "stuck" && r.unbin) {
@@ -1097,6 +1150,7 @@ function showAsk() {
         });
         add(row, no, done);
       }
+      if (r.number) row.append(threadOf(r, got, {note, noted, tell, open: r === got.requests[0], shown: on => { brief.hidden = judged.hidden = on; }}));
       list.append(row);
     }
   };
@@ -1107,6 +1161,8 @@ function showAsk() {
     try { got = first && same(first.of, project) && await first.got || await api("projects/" + project + "/my-requests"); }
     catch (e) { if (e.signIn) return askToSignIn(); if (d.isConnected) { top.replaceChildren(el("p", "warn", String(e.message || e))); if (!last) list.replaceChildren(); later(); } return; }
     if (!d.isConnected) return;
+    const typing = document.activeElement;
+    if (last && typing && typing.tagName === "TEXTAREA" && typing.value && list.contains(typing)) return later(15000);      // (never drawn again under somebody's typing)
     fill(got); if (switchingOn(got)) later(15000); else if (moving(withSent(got))) later(); else clearTimeout(timer);
   };
   asksAgain = () => { if (d.isConnected && last && !last.ready) fill(last); };      // (who is looking, or the account service's address, came after the list)

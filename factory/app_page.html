@@ -373,7 +373,7 @@ const THEMES = [{"name": "classic", "label": "Classic", "drawing": "factory"}, {
   .s-opt { display: flex; gap: 10px; align-items: flex-start; padding: 6px 0; } .s-opt:not(.on) { color: var(--soft); } .s-opt.on .ico { color: var(--go-ink); }
   .s-opt .ico { flex: none; width: 16px; margin-top: 4px; }
   button.s-opt { width: calc(100% + 18px); box-sizing: border-box; font: inherit; text-align: left; background: none; border: 1px solid transparent; border-radius: 8px; padding: 6px 8px; margin: 0 -9px; cursor: pointer; } button.s-opt:hover { background: var(--floor); } button.s-opt.on { color: var(--ink); } button.s-opt.picked { border-color: var(--accent); color: var(--ink); } button.s-opt .what > * { display: block; }
-  .s-save { padding: 8px 0 10px; } .s-save p { margin: 0 0 8px; } .s-save .acts, .s-set { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; } .s-set .s-save, .s-set .s-waits { flex-basis: 100%; } .s-waits { margin: 6px 0 0; }
+  .s-save { padding: 8px 0 10px; } .s-save p { margin: 0 0 8px; } .s-save .acts, .s-set { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; } .s-set .s-save, .s-set .s-waits { flex-basis: 100%; } .s-waits { margin: 6px 0 0; } .s-waits .pill { white-space: normal; overflow-wrap: anywhere; }
   .s-set :is(input, select) { box-sizing: border-box; font: 14px var(--sans); color: var(--ink); background: var(--floor); border: 1px solid var(--rule); border-radius: 6px; padding: 6px 8px; } .s-set input { width: min(460px, 100%); }
   #floorhead, #waiting { margin: 0 22px; max-width: 1040px; } #floorhead { margin-top: 14px; } #waiting { margin-top: 12px; margin-bottom: 8px; } #floorhead:empty, #waiting:empty { display: none; }
   /* On a phone what waits for you is above the drawing, and a table's row is a block: where it stands and its button are in sight, never off the side. */
@@ -4764,8 +4764,9 @@ function mergeWords(v) {
 }
 function mergeCard() {
   const box = card("What may merge by itself"), now = settingValue("merge_by_itself"), can = settingOpen("merge_by_itself"), picked = settingPicked("merge_by_itself"), waits = settingWaits("merge_by_itself");
-  for (const [id, [title, words]] of Object.entries(MERGE_SAID)) {
-    const on = now === id, row = el(can ? "button" : "div", "s-opt" + (on ? " on" : "") + (picked && picked.value === id ? " picked" : ""));
+  const alone = (shape.front_door || []).some(st => (st.automatic_passes || []).includes("high"));      // (the AI's pass is enough for risky changes too here)
+  for (const [id, [title, usual]] of Object.entries(MERGE_SAID)) {
+    const words = id === "everything" && alone ? "Once its review and tests pass." : usual, on = now === id, row = el(can ? "button" : "div", "s-opt" + (on ? " on" : "") + (picked && picked.value === id ? " picked" : ""));
     if (can) { row.type = "button"; row.setAttribute("aria-pressed", String(picked ? picked.value === id : on)); row.addEventListener("click", () => { if (on && !waits) { settingPick = null; drawSection(); } else pickSetting("merge_by_itself", id); }); }
     box.append(add(row, on ? icon("check", "This project") : el("span", "ico"), add(el(can ? "span" : "div", "what"), el("b", null, title), el(can ? "span" : "div", "note", words))));
     if (picked && picked.value === id) box.append(settingSave("merge_by_itself", on ? "Takes back the change that is waiting." : mergeWords(id), () => id));

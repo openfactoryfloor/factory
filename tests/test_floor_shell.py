@@ -255,8 +255,8 @@ function showAsk() { asked.push("my-requests"); const d = drawer("Request a chan
 function showCost() { asked.push("cost"); return drawer("What this factory cost to run", []); }
 function lineNow(id) { return "nothing held on " + id; }
 const opened = [], sent = [], watched = [], mayDecide = () => !!(access && access.may && access.may.includes("decide"));
-const api = async path => { asked.push(path); if (!given.settings) throw new Error("made up: not asked here"); return given.settings; };
-const send = async (path, body) => { sent.push([path, body]); if (given.refused) throw new Error(given.refused); return given.done; };
+globalThis.api = async path => { asked.push(path); if (!given.settings) throw new Error("made up: not asked here"); return given.settings; };
+globalThis.send = async (path, body) => { sent.push([path, body]); if (given.refused) throw new Error(given.refused); return given.done; };
 const watchFor = what => watched.push(what), notice = () => {};
 class Option extends Node { constructor(t, v) { super("option"); this.textContent = t; this.value = v; } }
 function openChange(c) { opened.push(["change", c.number]); }

@@ -343,6 +343,20 @@ def read_yaml(text: str):
             reader.dispose()
 
 
+def positions(text: str):
+    """Where each value stands in a factory file's text: PyYAML's tree of nodes, each with its marks, read by the same
+    reader as read_yaml (project_settings.py changes one value in place by it). Nothing is built from it."""
+    reader = None
+    try:
+        reader = _Reader(text)
+        return reader.get_single_node()
+    except (yaml.YAMLError, RecursionError) as e:
+        raise ConfigError(f"{FILE} is not valid YAML") from e
+    finally:
+        if reader is not None:
+            reader.dispose()
+
+
 def parse(text: str) -> dict:
     """The factory file as {"review": the independent-review station or None, "risk": [...], "merge": how the app
     merges or None, "unattended": the `dangerously_unattended` acknowledgement or None (docs/UNATTENDED.md),

@@ -305,6 +305,11 @@ field.value = "make"; field.oninput(); button("Save").click(); await turn(); awa
             self.assertIn("npm test", out["text"])
             self.assertIn("Changing to “4”: waiting to merge", out["text"])
 
+    def test_a_persons_review_is_promised_only_where_one_is_needed(self):
+        for passes, want in ((["code"], True), (["code", "high"], False)):
+            out = self.run_("""console.log(JSON.stringify(els.panel.text()));""", shape={**shell.SHAPE, "front_door": [{"id": "qa", "kind": "review", "automatic_passes": passes}]})
+            self.assertEqual("still need a person's review" in out, want)
+
     def test_no_file_is_named(self):
         self.assertNotIn("factory.yml", shell.function("sectionSettings"))
 

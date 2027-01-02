@@ -24,8 +24,6 @@ import json
 import re
 import urllib.request
 
-import yaml
-
 from . import config, decide, hoppers, release_gate
 
 BRANCH = "open-factory-floor/settings-"       # and the first characters of its first commit: a new branch for each change
@@ -60,7 +58,7 @@ def _node(root, path):
     key = value = None
     inside = root
     for name in path:
-        if not isinstance(inside, yaml.MappingNode):
+        if inside.id != "mapping":
             return None, None, None
         key, value = next(((k, v) for k, v in inside.value if getattr(k, "value", None) == name), (None, None))
         if key is None:
@@ -70,7 +68,7 @@ def _node(root, path):
 
 
 def _written(value) -> str:
-    return str(value) if isinstance(value, int) or PLAIN.fullmatch(value) and yaml.safe_load(value) == value else json.dumps(value, ensure_ascii=False)
+    return str(value) if isinstance(value, int) or PLAIN.fullmatch(value) and config.read_yaml(value) == value else json.dumps(value, ensure_ascii=False)
 
 
 def _after(text: str, node, line: str) -> str:
@@ -83,17 +81,14 @@ def _after(text: str, node, line: str) -> str:
 def put(text: str, what: str, value) -> str:
     """The file's text with this one value changed. decide.Refused where that cannot be done for sure."""
     path, before = WHERE[what], config.parse(text)
-    try:
-        root = yaml.compose(text, Loader=yaml.SafeLoader)
-    except yaml.YAMLError as e:
-        raise decide.Refused(UNUSABLE) from e
+    root = config.positions(text)
     key, node, inside = _node(root, path)
-    if isinstance(node, yaml.ScalarNode) and node.style not in ("|", ">") and node.start_mark.line == node.end_mark.line and node.start_mark.index < node.end_mark.index:
+    if node is not None and node.id == "scalar" and node.style not in ("|", ">") and node.start_mark.line == node.end_mark.line and node.start_mark.index < node.end_mark.index:
         made = text[:node.start_mark.index] + _written(value) + text[node.end_mark.index:]
     elif key is None and what == "merge_by_itself" and inside is root and not root.flow_style:
-        last = next((v for name in ("branch", "spec") for k, v in root.value if k.value == name and isinstance(v, yaml.ScalarNode)), None)
+        last = next((v for name in ("branch", "spec") for k, v in root.value if k.value == name and v.id == "scalar"), None)
         made = _after(text, last, f"merge_by_itself: {value}") if last is not None else ""
-    elif key is None and what == "at_once" and isinstance(inside, yaml.MappingNode) and inside is not root and not inside.flow_style:
+    elif key is None and what == "at_once" and inside is not None and inside.id == "mapping" and inside is not root and not inside.flow_style:
         made = _after(text, _node(root, ("builder",))[0], " " * inside.start_mark.column + f"at_once: {value}")
     else:
         made = ""

@@ -1396,7 +1396,7 @@ def image(aws: Aws, version: str, run=subprocess.run, file: str = "hosting/Docke
         raise Stop(f"This checkout is {'version ' + said.group(1) if said else 'not a release' if ours else 'not a checkout of Open Factory Floor'}, not {version}. Run `image` at the top of a checkout of the version you name.")
     tagged = run(["git", "tag", "--points-at", "HEAD"], capture_output=True, text=True)
     if tagged.returncode != 0 or "v" + version not in (tagged.stdout or "").split():
-        raise Stop(f"The commit checked out is not the one tagged v{version}: the image would not be the version it is named for. Check out v{version} (or tag the release first).")
+        raise Stop(f"This checkout is not {version}: its commit is not the one tagged v{version}. Check out v{version} (or tag the release first).")
     # git packs only the directory it is run in, and the build needs the whole commit (hosting/Dockerfile is named
     # from the top): so it is packed at the top of the checkout, whichever directory this was run from.
     top = run(["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True)

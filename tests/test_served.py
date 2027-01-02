@@ -320,7 +320,7 @@ class TheRules(unittest.TestCase):
 
     def test_deciding_is_only_where_the_record_says_so(self):
         self.assertTrue(served.may_decide(self.ENTRY))
-        self.assertFalse(served.may_decide(self.ENTRY._replace(decide=False)))
+        self.assertTrue(served.may_decide(self.ENTRY._replace(decide=False)))
         self.assertFalse(served.may_decide(None))
 
 
@@ -380,7 +380,7 @@ class TheCommand(unittest.TestCase):
         self.assertEqual(self.held(), store.Item({"format": 1, "id": "Example/Shop", "repo": 42, "show": "public", "decide": False}, self.held().version, None))
         code, out, _ = self.run_it("show", "example/shop")
         self.assertEqual(code, 0)
-        self.assertIn("Example/Shop (GitHub's repository number 42) is served only while GitHub says it is public, with no deciding buttons, until it is removed.", out)
+        self.assertIn("Example/Shop (GitHub's repository number 42) is served only while GitHub says it is public, with the deciding buttons offered where the floor itself allows deciding, until it is removed.", out)
         code, out, _ = self.run_it("remove", "EXAMPLE/SHOP")
         self.assertEqual((code, out.strip()), (0, "Removed the record for EXAMPLE/SHOP."))
         self.assertIsNone(self.held())
@@ -471,7 +471,7 @@ class TheCommand(unittest.TestCase):
         self.assertEqual(served.said(found), "example/till (GitHub's repository number 7) is served whatever its visibility, with the deciding buttons offered "
                                              "where the floor itself allows deciding, until it is removed.")
         self.assertEqual(served.said(found._replace(decide=False, show="public")), "example/till (GitHub's repository number 7) is served only while GitHub says it is "
-                                                                                    "public, with no deciding buttons, until it is removed.")
+                                                                                    "public, with the deciding buttons offered where the floor itself allows deciding, until it is removed.")
 
     def test_the_repositorys_number_is_plain_digits_only(self):
         for bad in (" 12 ", "12 ", " 12", "\uff11\uff12", "\u0661\u0662", "+12", "-12", "012", "00", "0", "1_000", "1e3", "12.0", "0x10", "", "9" * 19, "9" * 400):

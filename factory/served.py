@@ -40,7 +40,8 @@ nothing needs to be encoded: two projects GitHub tells apart never share a name,
     repo      GitHub's own number for the repository, a whole number above 0. A repository renamed away, and another
               made later at the old name, is a different number: the newcomer is not served under the old record
     show      "always": served whatever the repository's visibility. "public": served only while GitHub says it is public
-    decide    true or false: whether the deciding buttons may be offered for it (and the floor's own --decide as well)
+    decide    true or false, and read by nothing from 0.160.44: a person may decide where the floor does (its own
+              --decide) and GitHub lets them write. Still written, so that an earlier version can read the record
     until     (only when it has a lease) when it lapses: seconds since 1970, the same as the store's own ending
 
 THE STORE'S ENDING IS THE ONE THAT COUNTS. A record put with a lease is given it as the store's `until`, so a lease
@@ -201,8 +202,9 @@ def serves_as(found: Entry | None, repository_id, is_public) -> bool:
 
 
 def may_decide(found: Entry | None) -> bool:
-    """May the deciding buttons be offered for this project? (The floor's own --decide must say so as well.)"""
-    return found is not None and found.decide is True
+    """May the deciding buttons be offered for this project? Yes, while it is served (its record's `decide` says nothing
+    of it from 0.160.44): the floor's own --decide, and what GitHub lets each person do, say the rest."""
+    return found is not None
 
 
 class Fixed:
@@ -308,9 +310,8 @@ def _when(seconds: int) -> str:
 def said(found: Entry) -> str:
     """An entry in plain words."""
     shows = "whatever its visibility" if found.show == "always" else "only while GitHub says it is public"
-    decides = "the deciding buttons offered where the floor itself allows deciding" if found.decide else "no deciding buttons"
     ends = f"until {_when(found.until)}, unless it is put again before then" if found.until is not None else "until it is removed"
-    return f"{found.id} (GitHub's repository number {found.repo}) is served {shows}, with {decides}, {ends}."
+    return f"{found.id} (GitHub's repository number {found.repo}) is served {shows}, with the deciding buttons offered where the floor itself allows deciding, {ends}."
 
 
 def _repo(text: str) -> int:
@@ -448,7 +449,7 @@ def main(argv: list[str] | None = None, environ=None, make=None, clock=time.time
     put.add_argument("project", metavar="OWNER/REPO")
     put.add_argument("--repo", type=_repo, required=True, metavar="NUMBER", help="GitHub's number for the repository (its `id`)")
     put.add_argument("--show", choices=SHOW, required=True, help="always: whatever its visibility; public: only while it is public")
-    put.add_argument("--decide", action=argparse.BooleanOptionalAction, default=False, help="whether the deciding buttons may be offered (default: no)")
+    put.add_argument("--decide", action=argparse.BooleanOptionalAction, default=False, help="no longer needed, and changes nothing: each person may do what GitHub lets them do on the project")
     lease = put.add_mutually_exclusive_group()
     lease.add_argument("--days", type=int, metavar="N", help="lapse N days from now unless put again (default: no lapse)")
     lease.add_argument("--until", metavar="DATE", help="lapse at this date (UTC) or time (with its offset)")
